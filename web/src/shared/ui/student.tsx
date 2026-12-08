@@ -6,9 +6,18 @@ import { Link, NavLink } from 'react-router-dom'
 // loud number where the design calls for one. Colours come only from the
 // theme tokens; no component here invents a hex.
 
-export function StudentShell({ children }: { children: ReactNode }) {
+// StudentShell is the pocket page. With a bottom bar, the shell gives up its
+// own bottom padding: the bar must sit on the viewport edge so its
+// safe-area padding and background cover the home-indicator strip. A padded
+// shell under a sticky bar leaves a canvas gap and floats the bar 40px up.
+export function StudentShell({ children, tabs = false }: { children: ReactNode; tabs?: boolean }) {
   return (
-    <main className="mx-auto flex min-h-[100dvh] w-full max-w-[26rem] flex-col bg-canvas px-5 pb-10 pt-8 [padding-top:max(2rem,env(safe-area-inset-top))]">
+    <main
+      className={[
+        'mx-auto flex min-h-[100dvh] w-full max-w-[26rem] flex-col bg-canvas px-5 pt-8 [padding-top:max(2rem,env(safe-area-inset-top))]',
+        tabs ? 'pb-0' : 'pb-10',
+      ].join(' ')}
+    >
       {children}
     </main>
   )
@@ -76,7 +85,7 @@ export function StudentTabs() {
   return (
     <nav
       aria-label="เมนูนักเรียน"
-      className="sticky bottom-0 z-10 -mx-5 mt-auto border-t border-line bg-canvas/90 px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5 backdrop-blur-xl backdrop-saturate-150"
+      className="sticky bottom-0 z-10 -mx-5 mt-auto border-t border-line bg-canvas/95 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1.5 shadow-[0_-1px_0_rgb(0_0_0/0.02)] backdrop-blur-xl backdrop-saturate-150"
     >
       <ul className="flex items-stretch">
         <Tab to="/student" end label="คลาส" icon={<GridIcon />} />

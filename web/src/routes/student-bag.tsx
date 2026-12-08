@@ -35,7 +35,7 @@ export function StudentBagRoute() {
   const shown = balance ?? home.data.student.balance
 
   return (
-    <StudentShell>
+    <StudentShell tabs>
       <header className="flex items-start justify-between gap-3 pt-2">
         <div>
           <p lang="th" className="text-sub text-muted">

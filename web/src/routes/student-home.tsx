@@ -58,7 +58,7 @@ export function StudentHomeRoute() {
   const error = checkIn.error instanceof ProblemError ? checkIn.error.problem.detail : null
 
   return (
-    <StudentShell>
+    <StudentShell tabs>
       <header className="flex items-center gap-3 pt-2">
         <Avatar name={name} />
         <div className="min-w-0 flex-1">
@@ -122,7 +122,7 @@ export function StudentHomeRoute() {
       ) : null}
 
       {live.length > 0 ? (
-        <section aria-label="คลาสที่เปิดอยู่" className="mt-8">
+        <section aria-label="คลาสที่เปิดอยู่" className={later.length === 0 ? 'mt-8 pb-6' : 'mt-8'}>
           <h2 lang="th" className="text-sub font-semibold uppercase tracking-wide text-muted">
             เข้าเรียนตอนนี้
           </h2>
