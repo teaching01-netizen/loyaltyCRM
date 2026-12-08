@@ -63,8 +63,8 @@ export function useStudentData(surface: StudentSurface) {
     retry: false,
   })
 
-  // A signed-in student's session ending is a redirect, here as in
-  // useStudentHome before it: an effect, never a write during render.
+  // A signed-in student's session ending is a redirect: an effect, never
+  // a write during render.
   const homeError = home.isError
   useEffect(() => {
     if (signedIn && homeError) {
