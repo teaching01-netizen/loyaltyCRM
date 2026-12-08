@@ -324,6 +324,30 @@ func (s *Server) handleStudentHome(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toHome(home))
 }
 
+// handleStudentCourseDetail is one enrolled course for the signed-in
+// student: its meta, every session, and progress counted server-side.
+func (s *Server) handleStudentCourseDetail(w http.ResponseWriter, r *http.Request) {
+	student, ok := StudentFrom(r.Context())
+	if !ok {
+		writeProblem(w, r, errs.Unauthenticated())
+		return
+	}
+
+	courseID, err := pathInt(r, "courseId")
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+
+	detail, err := s.students.CourseDetail(r.Context(), student, courseID)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, toStudentCourseDetail(detail))
+}
+
 // handleStudentCheckInClass records the check-in of a signed-in student, on the
 // class they picked, with no token involved.
 func (s *Server) handleStudentCheckInClass(w http.ResponseWriter, r *http.Request) {

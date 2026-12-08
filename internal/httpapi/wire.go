@@ -387,7 +387,7 @@ type ledgerResponse struct {
 	Total     int32       `json:"total"`
 }
 
-func toLedger(l service.Ledger) ledgerResponse {
+func toLedger(l service.LedgerView) ledgerResponse {
 	return ledgerResponse{
 		StudentID: l.Student.ID,
 		WCode:     l.Student.WCode,
@@ -752,13 +752,11 @@ type studentRewardRow struct {
 	EndsOn            string `json:"ends_on"`
 	Redeemed          bool   `json:"redeemed"`
 	InsufficientPoint bool   `json:"insufficient_point"`
-	ClassesAway       int32  `json:"classes_away"`
 }
 
 type catalogueResponse struct {
-	Balance        int32              `json:"balance"`
-	PerClassPoints int32              `json:"per_class_points"`
-	Rewards        []studentRewardRow `json:"rewards"`
+	Balance int32              `json:"balance"`
+	Rewards []studentRewardRow `json:"rewards"`
 }
 
 func toCatalogue(c service.Catalogue) catalogueResponse {
@@ -773,13 +771,11 @@ func toCatalogue(c service.Catalogue) catalogueResponse {
 			EndsOn:            rw.EndsOn.Format("2006-01-02"),
 			Redeemed:          rw.Redeemed,
 			InsufficientPoint: rw.InsufficientPoint,
-			ClassesAway:       rw.ClassesAway,
 		})
 	}
 	return catalogueResponse{
-		Balance:        c.Balance,
-		PerClassPoints: c.PerClassPoints,
-		Rewards:        rewards,
+		Balance: c.Balance,
+		Rewards: rewards,
 	}
 }
 
@@ -893,6 +889,78 @@ func toHome(h service.Home) homeResponse {
 		})
 	}
 	return homeResponse{Student: toStudentRow(h.Student), Classes: classes}
+}
+
+type studentCourseProgressRow struct {
+	Attended     int32 `json:"attended"`
+	Held         int32 `json:"held"`
+	PointsEarned int32 `json:"points_earned"`
+	Upcoming     int32 `json:"upcoming"`
+}
+
+type studentCourseDetailCourseRow struct {
+	CourseID    int64  `json:"course_id"`
+	CourseName  string `json:"course_name"`
+	TeacherName string `json:"teacher_name"`
+	StartsOn    string `json:"starts_on"`
+	EndsOn      string `json:"ends_on"`
+	Detail      string `json:"detail"`
+	ImageURL    string `json:"image_url"`
+}
+
+type studentCourseDetailSessionRow struct {
+	SessionID    int64      `json:"session_id"`
+	Seq          int16      `json:"seq"`
+	SessionName  string     `json:"session_name"`
+	Status       string     `json:"status"`
+	StartsAt     *time.Time `json:"starts_at,omitempty"`
+	EndsAt       *time.Time `json:"ends_at,omitempty"`
+	Points       int32      `json:"points"`
+	CheckedIn    bool       `json:"checked_in"`
+	PointsEarned int32      `json:"points_earned"`
+	CanCheckIn   bool       `json:"can_check_in"`
+}
+
+type studentCourseDetailResponse struct {
+	Course   studentCourseDetailCourseRow    `json:"course"`
+	Progress studentCourseProgressRow        `json:"progress"`
+	Sessions []studentCourseDetailSessionRow `json:"sessions"`
+}
+
+func toStudentCourseDetail(d service.CourseDetail) studentCourseDetailResponse {
+	sessions := make([]studentCourseDetailSessionRow, 0, len(d.Sessions))
+	for _, sess := range d.Sessions {
+		sessions = append(sessions, studentCourseDetailSessionRow{
+			SessionID:    sess.SessionID,
+			Seq:          sess.Seq,
+			SessionName:  sess.SessionName,
+			Status:       sess.Status,
+			StartsAt:     sess.StartsAt,
+			EndsAt:       sess.EndsAt,
+			Points:       sess.Points,
+			CheckedIn:    sess.CheckedIn,
+			PointsEarned: sess.PointsEarned,
+			CanCheckIn:   sess.CanCheckIn,
+		})
+	}
+	return studentCourseDetailResponse{
+		Course: studentCourseDetailCourseRow{
+			CourseID:    d.Course.ID,
+			CourseName:  d.Course.Name,
+			TeacherName: d.Course.TeacherName,
+			StartsOn:    d.Course.StartsOn.Format("2006-01-02"),
+			EndsOn:      d.Course.EndsOn.Format("2006-01-02"),
+			Detail:      d.Course.Detail,
+			ImageURL:    d.Course.ImageURL,
+		},
+		Progress: studentCourseProgressRow{
+			Attended:     d.Progress.Attended,
+			Held:         d.Progress.Held,
+			PointsEarned: d.Progress.PointsEarned,
+			Upcoming:     d.Progress.Upcoming,
+		},
+		Sessions: sessions,
+	}
 }
 
 type checkInInfoResponse struct {

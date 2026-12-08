@@ -122,7 +122,7 @@ func (r *Courses) ByID(ctx context.Context, id int64) (domain.Course, []domain.S
 // SessionsForCourse returns the class list, with counts for the disclosure row.
 func (r *Courses) SessionsForCourse(ctx context.Context, courseID int64) ([]domain.Session, error) {
 	rows, err := r.db.Query(ctx, `
-		select s.id, s.course_id, s.campaign_id, s.seq, s.name,
+		select s.id, s.course_id, c.name, s.campaign_id, s.seq, s.name,
 		       s.starts_at, s.ends_at, s.status,
 		       (select count(*) from enrollments e where e.course_id = s.course_id)::int,
 		       (select count(*) from checkins c where c.session_id = s.id)::int,
@@ -204,7 +204,7 @@ func (r *Courses) SetSessionStatus(ctx context.Context, id int64, status domain.
 // the attendance campaign id. It exists so no caller can pass the wrong pair.
 func (r *Courses) CourseSessionsForAward(ctx context.Context, q Querier, sessionID int64) (session domain.Session, err error) {
 	row := q.QueryRow(ctx, `
-		select s.id, s.course_id, s.campaign_id, s.status,
+		select s.id, s.course_id, s.campaign_id, s.name, s.status,
 		       cam.id, cam.name, cam.kind, cam.points, cam.limit_per_student, cam.is_active,
 		       c.limit_participation_points
 		from attendance_sessions s
@@ -213,7 +213,7 @@ func (r *Courses) CourseSessionsForAward(ctx context.Context, q Querier, session
 		where s.id = $1`, sessionID)
 
 	var kind string
-	err = row.Scan(&session.ID, &session.CourseID, &session.CampaignID, &session.Status,
+	err = row.Scan(&session.ID, &session.CourseID, &session.CampaignID, &session.Name, &session.Status,
 		&session.Campaign.ID, &session.Campaign.Name, &kind, &session.Campaign.Points,
 		&session.Campaign.LimitPerStudent, &session.Campaign.IsActive,
 		&session.LimitParticipationPoints)

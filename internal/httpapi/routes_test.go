@@ -56,6 +56,7 @@ var documentedRoutes = []string{
 	"GET /api/v1/sessions/{sessionID}/stream",
 	"GET /api/v1/staff",
 	"GET /api/v1/student/bag",
+	"GET /api/v1/student/courses/{courseId}",
 	"GET /api/v1/student/me",
 	"GET /api/v1/student/rewards",
 	"GET /api/v1/students",

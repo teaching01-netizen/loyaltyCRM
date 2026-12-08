@@ -8,13 +8,10 @@ package service
 
 import (
 	"context"
-	"log/slog"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
@@ -34,6 +31,7 @@ type Student struct {
 	db         *store.Store
 	qr         *qr.Generator
 	audit      *Audit
+	ledger     *Ledger
 	now        func() time.Time
 	scanTTL    time.Duration
 	loginIdle  time.Duration
@@ -45,7 +43,7 @@ type Student struct {
 // fixed; a login is remembered for loginIdle, refreshed on use, and can never
 // outlive loginMax. The three numbers are passed in so the product decision is
 // one line in cmd/api rather than a constant buried here.
-func NewStudent(db *store.Store, gen *qr.Generator, attendance *Attendance, scanTTL, loginIdle, loginMax time.Duration) *Student {
+func NewStudent(db *store.Store, gen *qr.Generator, attendance *Attendance, scanTTL, loginIdle, loginMax time.Duration, ledger *Ledger) *Student {
 	return &Student{
 		students:   store.NewStudents(db.Pool()),
 		sessions:   store.NewStudentSessions(db.Pool()),
@@ -57,6 +55,7 @@ func NewStudent(db *store.Store, gen *qr.Generator, attendance *Attendance, scan
 		db:         db,
 		qr:         gen,
 		audit:      NewAudit(db),
+		ledger:     ledger,
 		now:        time.Now,
 		scanTTL:    scanTTL,
 		loginIdle:  loginIdle,
@@ -181,6 +180,99 @@ func (s *Student) Home(ctx context.Context, student domain.Student) (Home, error
 // cannot grant different things.
 func (s *Student) CheckInClass(ctx context.Context, student domain.Student, sessionID int64) (CheckInOutcome, error) {
 	return s.attendance.CheckIn.Class(ctx, sessionID, student)
+}
+
+// CourseDetailSession is one session of one course as an enrolled student
+// sees it on the course page: every status, past and future, because the
+// page's job is the whole term, not only what can be checked into now.
+type CourseDetailSession struct {
+	SessionID    int64
+	Seq          int16
+	SessionName  string
+	Status       string
+	StartsAt     *time.Time
+	EndsAt       *time.Time
+	Points       int32
+	CheckedIn    bool
+	PointsEarned int32
+	CanCheckIn   bool
+}
+
+// CourseProgress is the term so far, counted here once so every screen
+// agrees. Held means started by now (live, closed, or a scheduled start
+// that has passed) and not cancelled; upcoming is everything not held and
+// not cancelled.
+type CourseProgress struct {
+	Attended     int32
+	Held         int32
+	PointsEarned int32
+	Upcoming     int32
+}
+
+// CourseDetail is one enrolled course with its sessions and its progress.
+type CourseDetail struct {
+	Course   domain.Course
+	Progress CourseProgress
+	Sessions []CourseDetailSession
+}
+
+// CourseDetail returns one course for an enrolled student. A course the
+// student is not enrolled in answers NotFound, the same as a course that
+// does not exist: the page is theirs, and other courses are not enumerated.
+func (s *Student) CourseDetail(ctx context.Context, student domain.Student, courseID int64) (CourseDetail, error) {
+	enrolled, err := s.students.IsEnrolled(ctx, courseID, student.ID)
+	if err != nil {
+		return CourseDetail{}, errs.Internal(err)
+	}
+	if !enrolled {
+		return CourseDetail{}, errs.NotFound("course")
+	}
+
+	course, _, err := s.courses.ByID(ctx, courseID)
+	if err != nil {
+		if store.IsNotFound(err) {
+			return CourseDetail{}, errs.NotFound("course")
+		}
+		return CourseDetail{}, errs.Internal(err)
+	}
+
+	rows, err := s.attend.CourseSessionsForStudent(ctx, courseID, student.ID)
+	if err != nil {
+		return CourseDetail{}, errs.Internal(err)
+	}
+
+	now := s.now()
+	detail := CourseDetail{Course: course, Sessions: make([]CourseDetailSession, 0, len(rows))}
+	for _, row := range rows {
+		canAward := row.LimitPoints == nil || row.Awards < *row.LimitPoints
+		detail.Sessions = append(detail.Sessions, CourseDetailSession{
+			SessionID:    row.SessionID,
+			Seq:          row.Seq,
+			SessionName:  row.SessionName,
+			Status:       string(row.Status),
+			StartsAt:     row.StartsAt,
+			EndsAt:       row.EndsAt,
+			Points:       row.Points,
+			CheckedIn:    row.CheckedIn,
+			PointsEarned: row.PointsEarned,
+			CanCheckIn:   row.Status == domain.StatusLive && !row.CheckedIn && canAward,
+		})
+
+		if row.CheckedIn {
+			detail.Progress.Attended++
+		}
+		detail.Progress.PointsEarned += row.PointsEarned
+		switch {
+		case row.Status == domain.StatusCancelled:
+			// Neither held nor upcoming: the meeting is not happening.
+		case row.Status == domain.StatusLive || row.Status == domain.StatusClosed ||
+			(row.StartsAt != nil && !row.StartsAt.After(now)):
+			detail.Progress.Held++
+		default:
+			detail.Progress.Upcoming++
+		}
+	}
+	return detail, nil
 }
 
 // Identified is what a student gets after proving their number: the raw token
@@ -343,19 +435,16 @@ func (s *Student) SignOut(ctx context.Context, token string) error {
 }
 
 // Catalogue is the student's rewards view: what they can afford, what they have
-// already taken, and their balance.
-//
-// PerClassPoints is what one class in this course pays. The screen turns it into
-// "two more classes", which the prototype showed is a plan a student can act on,
-// where "30 more points" is only a fact.
+// already taken, and their balance. How far away a reward is, is points still
+// needed; there is no per-class value, because a student in several courses
+// has several, and one picked at random would lie.
 type Catalogue struct {
-	Balance        int32
-	PerClassPoints int32
-	Rewards        []store.StudentReward
+	Balance int32
+	Rewards []store.StudentReward
 }
 
 // Rewards returns the live catalogue as one student sees it.
-func (s *Student) Rewards(ctx context.Context, token string, student domain.Student) (Catalogue, error) {
+func (s *Student) Rewards(ctx context.Context, _ string, student domain.Student) (Catalogue, error) {
 	rows, err := s.rewards.RewardsForStudent(ctx, student.ID, s.now())
 	if err != nil {
 		return Catalogue{}, errs.Internal(err)
@@ -369,153 +458,29 @@ func (s *Student) Rewards(ctx context.Context, token string, student domain.Stud
 		balance = 0
 	}
 
-	// What one class in this course pays, from the campaign the token points at.
-	// A token past its TTL leaves this at zero, and the screen then says points
-	// rather than inventing a class value.
-	perClass := int32(0)
-	if tok, verr := s.qr.Verify(token, s.now()); verr == nil {
-		if session, serr := s.courses.SessionByID(ctx, tok.SessionID); serr == nil {
-			perClass = session.Campaign.Points
-		}
-	}
-
-	// A signed-in student reaches rewards from their home, with no class token.
-	// The value of a class still exists on the courses they attend, so take it
-	// from there rather than dropping the distance back to a wall of points.
-	if perClass == 0 {
-		if classes, cerr := s.attend.MyClasses(ctx, student.ID); cerr == nil {
-			for _, row := range classes {
-				if row.Points > 0 {
-					perClass = row.Points
-					break
-				}
-			}
-		}
-	}
-
-	for i := range rows {
-		rows[i].ClassesAway = classesAway(rows[i].Points-balance, perClass)
-	}
-
-	return Catalogue{Balance: balance, PerClassPoints: perClass, Rewards: rows}, nil
-}
-
-// classesAway is how many classes a reward is away, or zero when the answer
-// would not help: an affordable reward, no class value, or a wall of classes.
-func classesAway(missing, perClass int32) int32 {
-	if missing <= 0 || perClass <= 0 {
-		return 0
-	}
-	classes := (missing + perClass - 1) / perClass
-	if classes > 5 {
-		return 0
-	}
-	return classes
+	return Catalogue{Balance: balance, Rewards: rows}, nil
 }
 
 // Redeem spends a student's points. The bot cannot do this: the student can,
-// because the points are theirs and the reward has a cost.
+// because the points are theirs and the reward has a cost. The spend, its
+// redemption row and its audit commit together in the ledger module, so a
+// failed audit rolls the spend back and a retry cannot spend twice.
 func (s *Student) Redeem(ctx context.Context, student domain.Student, rewardID int64) (Redeemed, error) {
-	out, err := redeemFor(ctx, redeemDeps{
-		db: s.db, rewards: s.rewards, points: s.points, attend: s.attend, now: s.now,
-	}, student.ID, rewardID)
+	res, err := s.ledger.Spend(ctx, student.ID, rewardID)
 	if err != nil {
 		return Redeemed{}, err
 	}
-
-	// A student is the actor, and the row says so by leaving the staff actor
-	// null rather than by naming the student as a member of staff.
-	//
-	// The ledger is authoritative and the spend is already committed. A failed
-	// audit write must not be reported as a failed redemption: the student would
-	// retry and spend twice. Log it and let the committed answer stand.
-	if err := s.audit.Record(ctx, domain.User{ID: uuid.Nil}, ActRedeem, "student",
-		student.ID.String(), nil, map[string]any{
-			"reward_id": rewardID, "points": out.Points, "redemption_id": out.RedemptionID,
-		}); err != nil {
-		slog.Warn("audit write failed after a committed redemption",
-			"err", err, "student", student.ID, "redemption", out.RedemptionID)
-	}
-	return out, nil
+	return Redeemed{RedemptionID: *res.RedemptionID, Points: -res.Points, Balance: res.Balance}, nil
 }
 
 // Cancel reverses a redemption that has not been delivered, and refunds the
 // points by correcting the spend row rather than deleting it.
 func (s *Student) Cancel(ctx context.Context, student domain.Student, redemptionID int64) (int32, error) {
-	var balance, spend int32
-
-	err := s.db.InTx(ctx, func(tx pgx.Tx) error {
-		row, err := s.rewards.RedemptionForStudent(ctx, tx, redemptionID, student.ID)
-		if err != nil {
-			switch {
-			case err == store.ErrNotYours:
-				// One message for "not yours" and "does not exist", so a student
-				// cannot enumerate other students' redemptions.
-				return errs.NotFound("redemption")
-			case store.IsNotFound(err):
-				return errs.NotFound("redemption")
-			default:
-				return err
-			}
-		}
-
-		if row.Status != domain.RedemptionAwaiting {
-			return errs.Conflict("This reward was already handled. Ask the office.")
-		}
-
-		// Lock the balance so a cancellation cannot race a spend.
-		if _, err := s.attend.LockBalance(ctx, tx, student.ID); err != nil {
-			return err
-		}
-
-		spendID, err := s.rewards.SpendEntryID(ctx, tx, redemptionID)
-		if err != nil {
-			return err
-		}
-		spend = row.Points
-
-		if err := s.rewards.SetRedemptionStatus(ctx, tx, redemptionID,
-			domain.RedemptionCancelled, "Cancelled by the student", nil); err != nil {
-			return err
-		}
-
-		// The refund is a new signed row pointing at the spend it reverses. The
-		// ledger stays append-only, so the history still shows what happened.
-		rewardID := row.RewardID
-		if _, err := s.points.AppendEntry(ctx, tx, domain.LedgerEntry{
-			StudentID:       student.ID,
-			Points:          row.Points,
-			Origin:          domain.OriginRedemption,
-			RewardID:        &rewardID,
-			RedemptionID:    &redemptionID,
-			Description:     "Cancelled: " + row.RewardName,
-			CorrectsEntryID: &spendID,
-		}); err != nil {
-			return err
-		}
-
-		newBalance, err := s.points.AddToBalance(ctx, tx, student.ID, row.Points)
-		if err != nil {
-			return err
-		}
-		balance = newBalance
-		return nil
-	})
-
+	res, err := s.ledger.Refund(ctx, student.ID, redemptionID)
 	if err != nil {
-		return 0, errs.As(err)
+		return 0, err
 	}
-
-	// Same rule as a redemption: the refund is committed, so a failed audit
-	// write is logged rather than turned into a failure the student would retry.
-	if err := s.audit.Record(ctx, domain.User{}, ActCancel, "redemption",
-		strconv.FormatInt(redemptionID, 10),
-		map[string]any{"status": "awaiting", "points": spend},
-		map[string]any{"status": "cancelled", "refunded": spend, "balance": balance}); err != nil {
-		slog.Warn("audit write failed after a committed cancellation",
-			"err", err, "redemption", redemptionID, "student", student.ID)
-	}
-	return balance, nil
+	return res.Balance, nil
 }
 
 // Profile is the student's own page: their identity, balance and what they have

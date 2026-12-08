@@ -79,6 +79,7 @@ func (s *Server) studentLoginRoutes() []route {
 func (s *Server) studentRoutes() []route {
 	return []route{
 		{http.MethodGet, "/me", s.handleStudentHome, ""},
+		{http.MethodGet, "/courses/{courseId}", s.handleStudentCourseDetail, ""},
 		{http.MethodPost, "/classes/{sessionID}/checkin", s.handleStudentCheckInClass, ""},
 		{http.MethodGet, "/rewards", s.handleStudentCatalogue, ""},
 		{http.MethodPost, "/redeem", s.handleStudentRedeem, ""},

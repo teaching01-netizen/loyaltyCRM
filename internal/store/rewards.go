@@ -62,8 +62,14 @@ func (r *Rewards) List(ctx context.Context, q string, limit int) ([]Reward, erro
 
 // RewardByID loads one reward.
 func (r *Rewards) RewardByID(ctx context.Context, id int64) (Reward, error) {
+	return r.RewardByIDTx(ctx, r.db, id)
+}
+
+// RewardByIDTx loads one reward inside the caller's transaction, so a spend
+// judges liveness on the same snapshot it writes against.
+func (r *Rewards) RewardByIDTx(ctx context.Context, q Querier, id int64) (Reward, error) {
 	var rw Reward
-	err := r.db.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select rw.id, rw.name, coalesce(rw.description, ''), coalesce(rw.image_url, ''),
 		       rw.points, rw.starts_on::timestamptz, rw.ends_on::timestamptz,
 		       rw.is_active, rw.ordering,
@@ -289,7 +295,6 @@ type StudentReward struct {
 	Balance           int32
 	Redeemed          bool
 	InsufficientPoint bool
-	ClassesAway       int32
 }
 
 // RedemptionForStudent loads one redemption and refuses it for anyone else. A

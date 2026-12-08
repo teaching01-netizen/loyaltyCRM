@@ -262,6 +262,9 @@ type ClassRow struct {
 // MyClasses lists the classes of one student's courses, the live one first,
 // because that is the class they are standing outside. It is the roster query
 // turned around: one student, many classes, instead of one class, many students.
+// The cap is generous rather than tight: Home groups these rows by course, so
+// a tight cap would silently drop whole courses, while a few hundred small
+// rows cost little. The per-course detail query has no cap concern at all.
 func (r *Attendance) MyClasses(ctx context.Context, studentID uuid.UUID) ([]ClassRow, error) {
 	rows, err := r.db.Query(ctx, `
 		select
@@ -286,7 +289,7 @@ func (r *Attendance) MyClasses(ctx context.Context, studentID uuid.UUID) ([]Clas
 			case s.status when 'live' then 0 else 1 end,
 			s.starts_at nulls last,
 			s.seq
-		limit 50`, studentID)
+		limit 200`, studentID)
 	if err != nil {
 		return nil, err
 	}
@@ -298,6 +301,66 @@ func (r *Attendance) MyClasses(ctx context.Context, studentID uuid.UUID) ([]Clas
 		var status string
 		if err := rows.Scan(&row.SessionID, &row.SessionName, &row.CourseID, &row.CourseName,
 			&status, &row.StartsAt, &row.Points, &row.LimitPoints,
+			&row.CheckedIn, &row.PointsEarned, &row.Awards); err != nil {
+			return nil, err
+		}
+		row.Status = domain.SessionStatus(status)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// CourseDetailRow is one session of one course as one enrolled student sees
+// it on the course page: every status, unlike MyClasses, because the page
+// covers the whole term including what was missed or cancelled.
+type CourseDetailRow struct {
+	SessionID    int64
+	Seq          int16
+	SessionName  string
+	Status       domain.SessionStatus
+	StartsAt     *time.Time
+	EndsAt       *time.Time
+	Points       int32
+	LimitPoints  *int32
+	CheckedIn    bool
+	PointsEarned int32
+	Awards       int32
+}
+
+// CourseSessionsForStudent returns every session of one course for one
+// student, in seq order, with the student's own check-in and class points
+// per session. Enrolment is the caller's to prove; this query only reads.
+func (r *Attendance) CourseSessionsForStudent(ctx context.Context, courseID int64, studentID uuid.UUID) ([]CourseDetailRow, error) {
+	rows, err := r.db.Query(ctx, `
+		select
+			s.id, s.seq, s.name, s.status, s.starts_at, s.ends_at,
+			cam.points, c.limit_participation_points,
+			(ch.id is not null),
+			coalesce(earned.points, 0),
+			coalesce(earned.awards, 0)
+		from enrollments e
+		join courses c on c.id = e.course_id
+		join attendance_sessions s on s.course_id = c.id
+		join campaigns cam on cam.id = s.campaign_id
+		left join checkins ch on ch.session_id = s.id and ch.student_id = $1
+		left join lateral (
+			select sum(l.points)::int as points, count(*)::int as awards
+			from points_ledger l
+			where l.session_id = s.id and l.student_id = $1 and l.origin = 'class'
+		) earned on true
+		where e.student_id = $1 and s.course_id = $2
+		order by s.seq, s.id`, studentID, courseID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]CourseDetailRow, 0, 12)
+	for rows.Next() {
+		var row CourseDetailRow
+		var status string
+		if err := rows.Scan(&row.SessionID, &row.Seq, &row.SessionName, &status,
+			&row.StartsAt, &row.EndsAt, &row.Points, &row.LimitPoints,
 			&row.CheckedIn, &row.PointsEarned, &row.Awards); err != nil {
 			return nil, err
 		}
