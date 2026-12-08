@@ -115,19 +115,28 @@ export function useStudentData(surface: StudentSurface) {
       const reward = prev.catalogue?.rewards.find((r) => r.reward_id === rewardId)
       if (reward && prev.catalogue) {
         const next = prev.catalogue.balance - reward.points
+        // Balance moves now; the row's redeemed flag flips only on success,
+        // so the pending row stays put with its spinner meanwhile.
         queryClient.setQueryData<StudentCatalogue>(catalogueKey, {
           ...prev.catalogue,
           balance: next,
-          rewards: prev.catalogue.rewards.map((r) =>
-            r.reward_id === rewardId ? { ...r, redeemed: true } : r,
-          ),
         })
         applyBalance(next)
       }
       return { prev }
     },
-    onSuccess: (data) => {
+    onSuccess: (data, rewardId) => {
       applyBalance(data.balance)
+      queryClient.setQueryData<StudentCatalogue>(catalogueKey, (old) =>
+        old
+          ? {
+              ...old,
+              rewards: old.rewards.map((r) =>
+                r.reward_id === rewardId ? { ...r, redeemed: true } : r,
+              ),
+            }
+          : old,
+      )
       void queryClient.invalidateQueries({ queryKey: bagKey })
       if (signedIn) void queryClient.invalidateQueries({ queryKey: homeKey })
     },

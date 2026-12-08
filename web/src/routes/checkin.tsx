@@ -1,17 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { animate, motion, useMotionValue, useReducedMotion, useTransform } from 'motion/react'
 import { api, post } from '../shared/api/client'
 import { qk } from '../shared/api/keys'
 import { formatPoints } from '../shared/format'
-import type {
-  CheckInInfo,
-  PublicCheckIn,
-  StudentCatalogue,
-  StudentIdentity,
-  StudentProfile,
-} from '../shared/api/types'
+import type { CheckInInfo, PublicCheckIn, StudentIdentity } from '../shared/api/types'
 import { problemInThai } from '../shared/student-copy'
+import { useStudentData, type StudentSurface } from '../shared/student-data'
 import { BagPanel, nearestRewardOf, RewardsPanel } from '../shared/student-panels'
 import {
   Avatar,
@@ -35,7 +31,6 @@ type View = 'checkin' | 'rewards' | 'bag'
 // students, so the page is Thai and nothing here is translated twice.
 export function CheckInRoute() {
   const token = useParams().token ?? ''
-  const [view, setView] = useState<View>('checkin')
   const [student, setStudent] = useState<StudentIdentity | null>(null)
   const [signInError, setSignInError] = useState<string | null>(null)
 
@@ -51,7 +46,7 @@ export function CheckInRoute() {
   // twice for the same day.
   const restored = useQuery({
     queryKey: qk.studentSession(token),
-    queryFn: () => api<StudentProfile>(`/checkin/${encodeURIComponent(token)}/me`),
+    queryFn: () => api<{ student: StudentIdentity }>(`/checkin/${encodeURIComponent(token)}/me`),
     retry: false,
     staleTime: 5 * 60_000,
   })
@@ -113,6 +108,42 @@ export function CheckInRoute() {
   }
 
   return (
+    <StudentWorkspace
+      token={token}
+      student={student}
+      sessionName={info.data.session_name}
+    />
+  )
+}
+
+function Shell({ children }: { children: React.ReactNode }) {
+  return <StudentShell>{children}</StudentShell>
+}
+
+// StudentWorkspace mounts only after identify, so the data module's queries
+// (bag via .../me, catalogue) fire against the student session the identify
+// just minted — never anonymously before it.
+function StudentWorkspace({
+  token,
+  student,
+  sessionName,
+}: {
+  token: string
+  student: StudentIdentity
+  sessionName: string
+}) {
+  const [view, setView] = useState<View>('checkin')
+  const surface: StudentSurface = {
+    base: `/checkin/${encodeURIComponent(token)}`,
+    profilePath: `/checkin/${encodeURIComponent(token)}/me`,
+    signedIn: false,
+  }
+  const { catalogue, bag, balance } = useStudentData(surface)
+  // Until the module's first snapshots land, the identify response's balance
+  // is the freshest truth we hold.
+  const shownBalance = catalogue.data || bag.data ? balance : student.balance
+
+  return (
     <Shell>
       <header className="flex items-center gap-3">
         <Avatar name={student.nickname || student.full_name} />
@@ -123,7 +154,7 @@ export function CheckInRoute() {
           <p className="num mt-0.5 text-sub text-muted">{student.wcode}</p>
         </div>
         <span className="shrink-0 rounded-full bg-subtle px-3 py-1.5 text-sub font-medium text-ink">
-          <span className="num">{formatPoints(student.balance)}</span>{' '}
+          <span className="num">{formatPoints(shownBalance)}</span>{' '}
           <span lang="th">คะแนน</span>
         </span>
       </header>
@@ -141,34 +172,12 @@ export function CheckInRoute() {
       </div>
 
       {view === 'checkin' ? (
-        <CheckInView
-          token={token}
-          sessionName={info.data.session_name}
-          onBalance={(balance) => setStudent((current) => (current ? { ...current, balance } : current))}
-        />
+        <CheckInView token={token} sessionName={sessionName} surface={surface} />
       ) : null}
-      {view === 'rewards' ? (
-        <RewardsPanel
-          base={`/checkin/${encodeURIComponent(token)}`}
-          profilePath={`/checkin/${encodeURIComponent(token)}/me`}
-          balance={student.balance}
-          onBalance={(balance) => setStudent((current) => (current ? { ...current, balance } : current))}
-        />
-      ) : null}
-      {view === 'bag' ? (
-        <BagPanel
-          base={`/checkin/${encodeURIComponent(token)}`}
-          profilePath={`/checkin/${encodeURIComponent(token)}/me`}
-          balance={student.balance}
-          onBalance={(balance) => setStudent((current) => (current ? { ...current, balance } : current))}
-        />
-      ) : null}
+      {view === 'rewards' ? <RewardsPanel surface={surface} /> : null}
+      {view === 'bag' ? <BagPanel surface={surface} /> : null}
     </Shell>
   )
-}
-
-function Shell({ children }: { children: React.ReactNode }) {
-  return <StudentShell>{children}</StudentShell>
 }
 
 function ViewTab({
@@ -190,11 +199,19 @@ function ViewTab({
       aria-selected={active}
       onClick={() => onSelect(value)}
       className={[
-        'h-11 flex-1 rounded-lg text-base transition-[background-color,color,box-shadow] duration-140',
-        active ? 'bg-surface font-semibold text-ink shadow-[0_1px_2px_rgb(0_0_0/0.08)]' : 'text-muted hover:text-ink',
+        'relative h-11 flex-1 rounded-lg text-base transition-colors duration-140',
+        active ? 'font-semibold text-ink' : 'text-muted hover:text-ink',
       ].join(' ')}
     >
-      {children}
+      {active ? (
+        <motion.span
+          layoutId="checkin-view-tab"
+          aria-hidden="true"
+          className="absolute inset-0 rounded-lg bg-surface shadow-[0_1px_2px_rgb(0_0_0/0.08)]"
+          transition={{ type: 'spring', stiffness: 420, damping: 36 }}
+        />
+      ) : null}
+      <span className="relative">{children}</span>
     </button>
   )
 }
@@ -268,42 +285,62 @@ function IdentifyForm({
   )
 }
 
+const arriveContainer = {
+  hidden: {},
+  show: { transition: { staggerChildren: 0.06 } },
+}
+
+const arriveItem = {
+  hidden: { opacity: 0, y: 10 },
+  show: { opacity: 1, y: 0, transition: { duration: 0.24, ease: [0.16, 1, 0.3, 1] as const } },
+}
+
+// CountUp is the arrival's one loud number, counted. Under reduced motion it
+// simply is the final value — the state never depends on the animation.
+function CountUp({ value }: { value: number }) {
+  const reduce = useReducedMotion()
+  const mv = useMotionValue(0)
+  const text = useTransform(mv, (v) => `+${Math.round(v)}`)
+
+  useEffect(() => {
+    if (reduce) {
+      mv.set(value)
+      return
+    }
+    const controls = animate(mv, value, { duration: 0.45, ease: 'easeOut' })
+    return () => controls.stop()
+  }, [value, reduce, mv])
+
+  return <motion.span>{text}</motion.span>
+}
+
 // CheckInView is the arrival, the one moment this surface exists for. The number
 // carries it: no card, no border, no confetti. Everything else is quiet so the
-// points are the only loud thing on the screen.
+// points are the only loud thing on the screen. The scan stays pessimistic:
+// the arrival shows server truth only, never an optimistic promise.
 function CheckInView({
   token,
   sessionName,
-  onBalance,
+  surface,
 }: {
   token: string
   sessionName: string
-  onBalance: (balance: number) => void
+  surface: StudentSurface
 }) {
   const [result, setResult] = useState<PublicCheckIn | null>(null)
   const [error, setError] = useState<string | null>(null)
   const queryClient = useQueryClient()
+  const { bag, catalogue } = useStudentData(surface)
 
-  // The state of this student in this class, which a reload reads. The scan
-  // response settles the same state, so the arrival has one source.
-  const profile = useQuery({
-    queryKey: qk.studentMe(token, ''),
-    queryFn: () => api<StudentProfile>(`/checkin/${encodeURIComponent(token)}/me`),
-    retry: false,
-    staleTime: 0,
-  })
-
-  const you = profile.data?.you
+  const you = bag.data?.you
 
   const scan = useMutation({
     mutationFn: () => post<PublicCheckIn>(`/checkin/${encodeURIComponent(token)}/scan`),
     onSuccess: (data) => {
       setError(null)
       setResult(data)
-      if (data.points) {
-        onBalance(data.points.balance)
-      }
-      void queryClient.invalidateQueries({ queryKey: qk.studentMe(token, '') })
+      void queryClient.invalidateQueries({ queryKey: qk.studentBag(surface.base) })
+      void queryClient.invalidateQueries({ queryKey: qk.studentCatalogue(surface.base) })
     },
     onError: (err) => {
       setResult(null)
@@ -315,51 +352,44 @@ function CheckInView({
   // sets it, a reload reads it, and a duplicate scan says the same thing.
   const checkedIn = result !== null || you?.checked_in === true
   const earned = result?.points?.awarded ?? you?.points_earned ?? 0
-  const balance = result?.points?.balance ?? profile.data?.student.balance ?? 0
+  const balance = result?.points?.balance ?? bag.data?.student.balance ?? 0
 
   // The nearest reward is a plan, not a fact: "อีก 2 คลาส" is something a
   // student can act on, where "อีก 30 คะแนน" is a wall.
-  const catalogue = useQuery({
-    queryKey: qk.studentRewards(token),
-    queryFn: () => api<StudentCatalogue>(`/checkin/${encodeURIComponent(token)}/rewards`),
-    enabled: checkedIn,
-    staleTime: 60_000,
-  })
-
   if (checkedIn) {
     const nearest = nearestRewardOf(catalogue.data)
 
     return (
-      <div className="mt-9">
-        <div className="arrive-fade flex items-center gap-3" style={{ ['--i' as string]: 0 }}>
+      <motion.div className="mt-9" variants={arriveContainer} initial="hidden" animate="show">
+        <motion.div variants={arriveItem} className="flex items-center gap-3">
           <CheckBadge />
           <span lang="th" className="text-base text-muted">
             {result?.already || you?.checked_in ? 'คุณเข้าเรียนแล้ว' : 'เช็คอินแล้ว'}
           </span>
-        </div>
+        </motion.div>
 
         {earned > 0 ? (
           <>
-            <div className="arrive-rise mt-5" style={{ ['--i' as string]: 1 }}>
+            <motion.div variants={arriveItem} className="mt-5">
               <p className="num text-[76px] font-semibold leading-none tracking-[-0.04em] text-ink">
-                +{earned}
+                <CountUp value={earned} />
               </p>
               <p lang="th" className="mt-3 text-md font-medium leading-relaxed text-body">
                 {sessionName}
               </p>
-            </div>
+            </motion.div>
 
-            <div className="arrive-fade mt-7 rounded-2xl border border-line bg-surface px-5 py-4 shadow-[0_1px_3px_rgb(0_0_0/0.04)]" style={{ ['--i' as string]: 2 }}>
+            <motion.div variants={arriveItem} className="mt-7 rounded-2xl border border-line bg-surface px-5 py-4 shadow-[0_1px_3px_rgb(0_0_0/0.04)]">
               <p lang="th" className="text-sub font-medium text-muted">
                 คะแนนที่มี
               </p>
               <p className="num mt-1 text-2xl font-semibold leading-none text-ink">{formatPoints(balance)}</p>
-            </div>
+            </motion.div>
           </>
         ) : null}
 
         {nearest ? (
-          <div className="arrive-fade mt-5 rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_3px_rgb(0_0_0/0.04)]" style={{ ['--i' as string]: 3 }}>
+          <motion.div variants={arriveItem} className="mt-5 rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_3px_rgb(0_0_0/0.04)]">
             <p lang="th" className="text-sub font-medium text-muted">
               ใกล้ถึงแล้ว
             </p>
@@ -378,19 +408,9 @@ function CheckInView({
                 อีก {formatPoints(nearest.points - balance)} คะแนน
               </p>
             )}
-          </div>
+          </motion.div>
         ) : null}
-
-        <style>{`
-          .arrive-rise { animation: arrive-rise 240ms cubic-bezier(0.16, 1, 0.3, 1) both; animation-delay: calc(var(--i) * 60ms); }
-          .arrive-fade { animation: arrive-fade 200ms ease-out both; animation-delay: calc(var(--i) * 60ms); }
-          @keyframes arrive-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
-          @keyframes arrive-fade { from { opacity: 0; } to { opacity: 1; } }
-          @media (prefers-reduced-motion: reduce) {
-            .arrive-rise, .arrive-fade { animation: none; opacity: 1; transform: none; }
-          }
-        `}</style>
-      </div>
+      </motion.div>
     )
   }
 

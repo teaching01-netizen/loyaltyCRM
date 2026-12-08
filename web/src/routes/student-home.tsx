@@ -1,10 +1,9 @@
 import { Link, useNavigate } from 'react-router-dom'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { post, ProblemError } from '../shared/api/client'
-import { qk } from '../shared/api/keys'
+import { post } from '../shared/api/client'
 import { formatPoints } from '../shared/format'
 import type { StudentClass } from '../shared/api/types'
-import { useStudentHome } from '../shared/student-home'
+import { problemInThai } from '../shared/student-copy'
+import { useStudentData, type StudentSurface } from '../shared/student-data'
 import {
   Avatar,
   CheckBadge,
@@ -18,18 +17,17 @@ import {
 
 // The signed-in student's own page. It exists for the visit a student makes at
 // home, so the one loud thing is the class they can walk into now.
+const HOME_SURFACE: StudentSurface = {
+  base: '/student',
+  profilePath: '/student/bag',
+  signedIn: true,
+  catalogue: false,
+  bag: false,
+}
+
 export function StudentHomeRoute() {
   const navigate = useNavigate()
-  const queryClient = useQueryClient()
-
-  const home = useStudentHome()
-
-  const checkIn = useMutation({
-    mutationFn: (sessionId: number) => post(`/student/classes/${sessionId}/checkin`),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: qk.studentHome() })
-    },
-  })
+  const { home, checkInClass } = useStudentData(HOME_SURFACE)
 
   if (home.isPending) {
     return (
@@ -55,7 +53,7 @@ export function StudentHomeRoute() {
   const name = home.data.student.nickname || home.data.student.full_name
   const live = home.data.classes.filter((row) => row.status === 'live')
   const later = home.data.classes.filter((row) => row.status !== 'live')
-  const error = checkIn.error instanceof ProblemError ? checkIn.error.problem.detail : null
+  const error = checkInClass.error ? problemInThai(checkInClass.error, 'ทำต่อไม่ได้ ลองอีกครั้ง') : null
 
   return (
     <StudentShell tabs>
@@ -128,7 +126,7 @@ export function StudentHomeRoute() {
           </h2>
           <ul className="mt-3 space-y-3">
             {live.map((row) => (
-              <ClassCard key={row.session_id} row={row} onCheckIn={checkIn.mutate} busy={checkIn.isPending} />
+              <ClassCard key={row.session_id} row={row} onCheckIn={(id) => checkInClass.mutate(id)} busy={checkInClass.isPending && checkInClass.variables === row.session_id} />
             ))}
           </ul>
         </section>
@@ -209,6 +207,11 @@ function ClassCard({
             <span lang="th" className="text-base font-medium text-ink">
               เช็คอินแล้ว
             </span>
+            {busy ? (
+              <span lang="th" className="text-sub text-muted">
+                กำลังบันทึก…
+              </span>
+            ) : null}
           </div>
         ) : row.can_check_in ? (
           <PrimaryButton type="button" onClick={() => onCheckIn(row.session_id)} disabled={busy} pending={busy} pendingLabel="กำลังเช็คอิน">

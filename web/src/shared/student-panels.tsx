@@ -1,24 +1,19 @@
-import { useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, post, del } from './api/client'
+import { useState, type ReactNode } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
 import { formatPoints } from './format'
-import type { StudentBagRow, StudentCatalogue, StudentProfile } from './api/types'
+import type { StudentBagRow, StudentCatalogue, StudentReward } from './api/types'
 import { problemInThai } from './student-copy'
-import { CheckBadge, ErrorBanner, ProgressBar } from './ui/student'
+import { useStudentData, type StudentSurface } from './student-data'
+import { CheckBadge, ErrorBanner, PrimaryButton, ProgressBar, Sheet, Spinner } from './ui/student'
 
-// The two spending views, shared by the signed-in student's home pages and by
-// the page a QR token opens. Only the base path differs: a token route carries
-// the class, a signed-in route carries the session. The copy and the states
-// must not diverge, so they live here once.
+// The two spending views, shared by the signed-in student's pages and by the
+// page a QR token opens. Both read and mutate through the student data
+// module (student-data.ts), so copy, pending states and rollback can never
+// diverge between surfaces — only the base path differs.
 //
-// `base` is the API prefix (`/checkin/{token}` or `/student`), and
-// `profilePath` is where the bag reads from (`.../me` or `/student/bag`).
-export type PanelProps = {
-  base: string
-  profilePath: string
-  balance: number
-  onBalance: (balance: number) => void
-}
+// `surface.base` is the API prefix (`/checkin/{token}` or `/student`), and
+// `surface.profilePath` is where the bag reads from (`.../me` or
+// `/student/bag`).
 
 // rewardImage is the reward's slot. An empty url keeps the slot, because a row
 // of text with no image is a row a student cannot choose with their eyes.
@@ -62,34 +57,10 @@ export function nearestRewardOf(catalogue?: StudentCatalogue): StudentCatalogue[
   return best
 }
 
-export function RewardsPanel({ base, balance, onBalance }: PanelProps) {
-  const queryClient = useQueryClient()
-  const [error, setError] = useState<string | null>(null)
-  const [reserved, setReserved] = useState<string | null>(null)
+export function RewardsPanel({ surface }: { surface: StudentSurface }) {
+  const { catalogue, balance, redeem, redeemReward } = useStudentData(surface)
 
-  const catalogue = useQuery({
-    queryKey: ['panels', base, 'rewards'],
-    queryFn: () => api<StudentCatalogue>(`${base}/rewards`),
-  })
-
-  const redeem = useMutation({
-    mutationFn: (rewardId: number) => post<{ balance: number }>(`${base}/redeem`, { reward_id: rewardId }),
-    onSuccess: (data, rewardId) => {
-      const reward = catalogue.data?.rewards.find((rw) => rw.reward_id === rewardId)
-      setError(null)
-      setReserved(reward?.name ?? null)
-      // The spend returns the authoritative balance, so the header agrees
-      // without waiting for a reload.
-      onBalance(data.balance)
-      void queryClient.invalidateQueries({ queryKey: ['panels', base, 'rewards'] })
-      void queryClient.invalidateQueries({ queryKey: ['panels', base, 'profile'] })
-      void queryClient.invalidateQueries({ queryKey: ['student', 'home'] })
-    },
-    onError: (err) => {
-      setReserved(null)
-      setError(problemInThai(err, 'ทำต่อไม่ได้ ลองอีกครั้ง'))
-    },
-  })
+  const pendingFor = (rewardId: number) => redeem.isPending && redeem.variables === rewardId
 
   if (catalogue.isPending) {
     return (
@@ -105,50 +76,64 @@ export function RewardsPanel({ base, balance, onBalance }: PanelProps) {
         <p lang="th" className="text-base text-ink">
           โหลดรางวัลไม่ได้
         </p>
-        <button type="button" onClick={() => catalogue.refetch()} className="mt-2 text-base text-blue">
+        <button type="button" onClick={() => void catalogue.refetch()} className="mt-2 min-h-[44px] text-base text-blue">
           ลองอีกครั้ง
         </button>
       </div>
     )
   }
 
-  const affordable = catalogue.data.rewards.filter((rw) => !rw.redeemed && !rw.insufficient_point)
-  const near = catalogue.data.rewards.reduce<StudentCatalogue['rewards'][number] | null>(
+  const rewards = catalogue.data.rewards
+  // Affordability derives from the live balance, not the server flag: after
+  // an optimistic spend the flag would be one step behind the money. The
+  // in-flight row is exempt: it stays in place, spinner showing, until the
+  // server confirms (then it flips to redeemed) or refuses (balance rolls
+  // back and it simply remains affordable).
+  const pendingId = redeem.isPending ? redeem.variables : undefined
+  const affordable = rewards.filter(
+    (rw) => !rw.redeemed && (rw.points <= balance || rw.reward_id === pendingId),
+  )
+  const near = rewards.reduce<StudentReward | null>(
     (best, rw) =>
-      rw.redeemed || !rw.insufficient_point
+      rw.redeemed || rw.points <= balance || rw.reward_id === pendingId
         ? best
         : best === null || rw.points < best.points
           ? rw
           : best,
     null,
   )
-  const rest = catalogue.data.rewards.filter((rw) => rw !== near && !affordable.includes(rw))
+  const rest = rewards.filter((rw) => rw !== near && !affordable.includes(rw))
 
-  if (catalogue.data.rewards.length === 0) {
-    return (
-      <div className="mt-8">
-        <p lang="th" className="text-base text-ink">
-          ยังไม่มีรางวัลให้แลก
-        </p>
-        <p lang="th" className="mt-1 text-base text-muted">
-          รางวัลจะขึ้นที่นี่เมื่อออฟฟิศเพิ่มให้
-        </p>
-      </div>
-    )
-  }
+  const reservedName =
+    redeem.isSuccess && redeem.variables !== undefined
+      ? rewards.find((rw) => rw.reward_id === redeem.variables)?.name
+      : undefined
+
+  const redeemError = redeem.error ? problemInThai(redeem.error, 'ทำต่อไม่ได้ ลองอีกครั้ง') : null
 
   return (
     <div className="mt-5">
-      {reserved ? (
+      {reservedName ? (
         <p lang="th" role="status" className="mb-4 flex items-center gap-2 rounded-xl bg-bluesoft px-4 py-3 text-base font-medium text-ink">
           <CheckBadge size={22} />
-          จอง {reserved} แล้ว รับได้ที่ออฟฟิศ
+          จอง {reservedName} แล้ว รับได้ที่ออฟฟิศ
         </p>
       ) : null}
 
-      {error ? (
+      {redeemError ? (
         <div className="mb-4">
-          <ErrorBanner message={error} />
+          <ErrorBanner message={redeemError} />
+        </div>
+      ) : null}
+
+      {rewards.length === 0 ? (
+        <div className="mt-8">
+          <p lang="th" className="text-base text-ink">
+            ยังไม่มีรางวัลให้แลก
+          </p>
+          <p lang="th" className="mt-1 text-base text-muted">
+            รางวัลจะขึ้นที่นี่เมื่อออฟฟิศเพิ่มให้
+          </p>
         </div>
       ) : null}
 
@@ -161,20 +146,41 @@ export function RewardsPanel({ base, balance, onBalance }: PanelProps) {
             {affordable.map((reward, i) => (
               <li key={reward.reward_id} className={i > 0 ? 'border-t border-line' : ''}>
                 <div className="flex items-center gap-3 px-4 py-3.5">
-                  {rewardImage(reward.image_url, 52)}
-                  <div className="min-w-0 flex-1">
-                    <p lang="th" className="truncate text-md font-semibold text-ink">
-                      {reward.name}
-                    </p>
-                    <p className="num mt-0.5 text-sub text-muted">{formatPoints(reward.points)} คะแนน</p>
-                  </div>
+                  <RewardSheet
+                    reward={reward}
+                    balance={balance}
+                    pending={pendingFor(reward.reward_id)}
+                    onRedeem={redeemReward}
+                    trigger={
+                      <button
+                        type="button"
+                        aria-label={`ดูรายละเอียด ${reward.name}`}
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                      >
+                        {rewardImage(reward.image_url, 52)}
+                        <span className="min-w-0 flex-1">
+                          <span lang="th" className="block truncate text-md font-semibold text-ink">
+                            {reward.name}
+                          </span>
+                          <span className="num mt-0.5 block text-sub text-muted">{formatPoints(reward.points)} คะแนน</span>
+                        </span>
+                      </button>
+                    }
+                  />
                   <button
                     type="button"
-                    onClick={() => redeem.mutate(reward.reward_id)}
-                    disabled={redeem.isPending}
-                    className="h-10 shrink-0 rounded-lg bg-ink px-5 text-base font-medium text-surface transition-opacity disabled:opacity-40"
+                    onClick={() => redeemReward(reward.reward_id)}
+                    disabled={pendingFor(reward.reward_id)}
+                    className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg bg-ink px-5 text-base font-medium text-surface transition-opacity disabled:opacity-40"
                   >
-                    แลก
+                    {pendingFor(reward.reward_id) ? (
+                      <>
+                        <Spinner />
+                        <span lang="th">กำลังจอง…</span>
+                      </>
+                    ) : (
+                      <span lang="th">แลก</span>
+                    )}
                   </button>
                 </div>
               </li>
@@ -188,29 +194,41 @@ export function RewardsPanel({ base, balance, onBalance }: PanelProps) {
           <p lang="th" className="text-sub font-semibold uppercase tracking-wide text-muted">
             ใกล้ถึงแล้ว
           </p>
-          <div className="mt-3 rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_3px_rgb(0_0_0/0.05)]">
-            <div className="flex items-center gap-3.5">
-              {rewardImage(near.image_url, 64)}
-              <div className="min-w-0 flex-1">
-                <p lang="th" className="text-lg font-semibold leading-snug text-ink">
-                  {near.name}
-                </p>
-                <p className="num mt-1 text-sub text-muted">{formatPoints(near.points)} คะแนน</p>
-              </div>
-            </div>
-            <div className="mt-3.5">
-              <ProgressBar value={balance} max={near.points} label={near.name} />
-            </div>
-            {near.classes_away > 0 ? (
-              <p lang="th" className="mt-2.5 text-base font-medium text-blue">
-                อีก {near.classes_away} คลาส
-              </p>
-            ) : (
-              <p lang="th" className="num mt-2.5 text-base text-muted">
-                อีก {formatPoints(near.points - balance)} คะแนน
-              </p>
-            )}
-          </div>
+          <RewardSheet
+            reward={near}
+            balance={balance}
+            pending={pendingFor(near.reward_id)}
+            onRedeem={redeemReward}
+            trigger={
+              <button
+                type="button"
+                aria-label={`ดูรายละเอียด ${near.name}`}
+                className="mt-3 block w-full rounded-2xl border border-line bg-surface p-4 text-left shadow-[0_1px_3px_rgb(0_0_0/0.05)]"
+              >
+                <span className="flex items-center gap-3.5">
+                  {rewardImage(near.image_url, 64)}
+                  <span className="min-w-0 flex-1">
+                    <span lang="th" className="block text-lg font-semibold leading-snug text-ink">
+                      {near.name}
+                    </span>
+                    <span className="num mt-1 block text-sub text-muted">{formatPoints(near.points)} คะแนน</span>
+                  </span>
+                </span>
+                <span className="mt-3.5 block">
+                  <ProgressBar value={balance} max={near.points} label={near.name} />
+                </span>
+                {near.classes_away > 0 ? (
+                  <span lang="th" className="mt-2.5 block text-base font-medium text-blue">
+                    อีก {near.classes_away} คลาส
+                  </span>
+                ) : (
+                  <span lang="th" className="num mt-2.5 block text-base text-muted">
+                    อีก {formatPoints(near.points - balance)} คะแนน
+                  </span>
+                )}
+              </button>
+            }
+          />
         </section>
       ) : null}
 
@@ -222,17 +240,29 @@ export function RewardsPanel({ base, balance, onBalance }: PanelProps) {
           <ul className="mt-3 overflow-hidden rounded-2xl border border-line bg-surface">
             {rest.map((reward, i) => (
               <li key={reward.reward_id} className={i > 0 ? 'border-t border-line' : ''}>
-                <div className="flex items-center gap-3 px-4 py-3.5">
-                  {rewardImage(reward.image_url, 48)}
-                  <div className="min-w-0 flex-1">
-                    <p lang="th" className="truncate text-base text-body">
-                      {reward.name}
-                    </p>
-                    <p lang="th" className="mt-0.5 text-sub text-muted">
-                      {reward.redeemed ? 'มีแล้ว' : `อีก ${formatPoints(reward.points - balance)} คะแนน`}
-                    </p>
-                  </div>
-                </div>
+                <RewardSheet
+                  reward={reward}
+                  balance={balance}
+                  pending={pendingFor(reward.reward_id)}
+                  onRedeem={redeemReward}
+                  trigger={
+                    <button
+                      type="button"
+                      aria-label={`ดูรายละเอียด ${reward.name}`}
+                      className="flex w-full items-center gap-3 px-4 py-3.5 text-left"
+                    >
+                      {rewardImage(reward.image_url, 48)}
+                      <span className="min-w-0 flex-1">
+                        <span lang="th" className="block truncate text-base text-body">
+                          {reward.name}
+                        </span>
+                        <span lang="th" className="mt-0.5 block text-sub text-muted">
+                          {reward.redeemed ? 'มีแล้ว' : `อีก ${formatPoints(reward.points - balance)} คะแนน`}
+                        </span>
+                      </span>
+                    </button>
+                  }
+                />
               </li>
             ))}
           </ul>
@@ -242,30 +272,113 @@ export function RewardsPanel({ base, balance, onBalance }: PanelProps) {
   )
 }
 
-export function BagPanel({ base, profilePath, onBalance }: PanelProps) {
-  const queryClient = useQueryClient()
-  const [error, setError] = useState<string | null>(null)
+// RewardSheet binds one row to its detail sheet. Open state is local per
+// row; Radix restores focus to the trigger (the row button) on close.
+function RewardSheet({
+  reward,
+  balance,
+  pending,
+  onRedeem,
+  trigger,
+}: {
+  reward: StudentReward
+  balance: number
+  pending: boolean
+  onRedeem: (rewardId: number) => void
+  trigger: ReactNode
+}) {
+  const [open, setOpen] = useState(false)
+  return (
+    <Sheet open={open} onOpenChange={setOpen} title={reward.name} trigger={trigger}>
+      <RewardDetail
+        reward={reward}
+        balance={balance}
+        pending={pending}
+        onRedeem={() => {
+          onRedeem(reward.reward_id)
+          setOpen(false)
+        }}
+      />
+    </Sheet>
+  )
+}
 
-  const profile = useQuery({
-    queryKey: ['panels', base, 'profile'],
-    queryFn: () => api<StudentProfile>(profilePath),
-  })
+// RewardDetail is the sheet a row tap opens: image, description, exact cost
+// and what the balance becomes — uncertainty resolved before the spend.
+function RewardDetail({
+  reward,
+  balance,
+  pending,
+  onRedeem,
+}: {
+  reward: StudentReward
+  balance: number
+  pending: boolean
+  onRedeem: () => void
+}) {
+  const short = reward.points - balance
+  return (
+    <div>
+      <div aria-hidden="true" className="h-44 overflow-hidden rounded-2xl border border-line bg-subtle">
+        {reward.image_url ? (
+          <img
+            src={reward.image_url}
+            alt=""
+            decoding="async"
+            onError={(event) => event.currentTarget.remove()}
+            className="h-full w-full object-cover"
+          />
+        ) : null}
+      </div>
+      <p lang="th" className="mt-4 text-lg font-semibold leading-snug text-ink">
+        {reward.name}
+      </p>
+      {reward.description ? (
+        <p lang="th" className="mt-1.5 text-base leading-relaxed text-body">
+          {reward.description}
+        </p>
+      ) : null}
+      <div className="mt-4 flex items-baseline justify-between gap-4 text-base">
+        <p className="num text-muted">
+          ใช้ <span className="font-semibold text-ink">{formatPoints(reward.points)}</span> คะแนน
+        </p>
+        <p lang="th" className="num text-muted">
+          {reward.redeemed ? (
+            'จองไว้แล้ว'
+          ) : short > 0 ? (
+            <>
+              อีก <span className="font-semibold text-ink">{formatPoints(short)}</span> คะแนน
+            </>
+          ) : (
+            <>
+              คงเหลือ <span className="font-semibold text-ink">{formatPoints(balance - reward.points)}</span> คะแนน
+            </>
+          )}
+        </p>
+      </div>
+      <div className="mt-5">
+        {reward.redeemed ? (
+          <PrimaryButton type="button" disabled>
+            <span lang="th">มีแล้ว</span>
+          </PrimaryButton>
+        ) : short > 0 ? (
+          <PrimaryButton type="button" disabled>
+            <span lang="th">คะแนนไม่พอ</span>
+          </PrimaryButton>
+        ) : (
+          <PrimaryButton type="button" onClick={onRedeem} pending={pending} pendingLabel="กำลังจอง…">
+            <span lang="th">แลกเลย</span>
+          </PrimaryButton>
+        )}
+      </div>
+    </div>
+  )
+}
 
-  const cancel = useMutation({
-    mutationFn: (redemptionId: number) => del<{ balance: number }>(`${base}/redemptions/${redemptionId}`),
-    onSuccess: (data) => {
-      setError(null)
-      onBalance(data.balance)
-      void queryClient.invalidateQueries({ queryKey: ['panels', base, 'profile'] })
-      void queryClient.invalidateQueries({ queryKey: ['panels', base, 'rewards'] })
-      void queryClient.invalidateQueries({ queryKey: ['student', 'home'] })
-    },
-    onError: (err) => {
-      setError(problemInThai(err, 'ทำต่อไม่ได้ ลองอีกครั้ง'))
-    },
-  })
+export function BagPanel({ surface }: { surface: StudentSurface }) {
+  const { bag, cancel } = useStudentData(surface)
 
-  if (profile.isPending) {
+  if (bag.isPending) {
     return (
       <p lang="th" className="mt-8 text-base text-muted">
         กำลังโหลดกระเป๋า
@@ -273,31 +386,32 @@ export function BagPanel({ base, profilePath, onBalance }: PanelProps) {
     )
   }
 
-  if (profile.isError) {
+  if (bag.isError) {
     return (
       <div className="mt-8">
         <p lang="th" className="text-base text-ink">
           โหลดกระเป๋าไม่ได้
         </p>
-        <button type="button" onClick={() => profile.refetch()} className="mt-2 text-base text-blue">
+        <button type="button" onClick={() => void bag.refetch()} className="mt-2 min-h-[44px] text-base text-blue">
           ลองอีกครั้ง
         </button>
       </div>
     )
   }
 
-  const awaiting = profile.data.bag.filter((row) => row.status === 'awaiting')
-  const others = profile.data.bag.filter((row) => row.status !== 'awaiting')
+  const awaiting = bag.data.bag.filter((row) => row.status === 'awaiting')
+  const others = bag.data.bag.filter((row) => row.status !== 'awaiting')
+  const cancelError = cancel.error ? problemInThai(cancel.error, 'ทำต่อไม่ได้ ลองอีกครั้ง') : null
 
   return (
     <div className="mt-6">
-      {error ? (
+      {cancelError ? (
         <div className="mb-4">
-          <ErrorBanner message={error} />
+          <ErrorBanner message={cancelError} />
         </div>
       ) : null}
 
-      {profile.data.bag.length === 0 ? (
+      {bag.data.bag.length === 0 ? (
         <div className="mt-2">
           <p lang="th" className="text-base text-ink">
             ยังไม่มีอะไรในกระเป๋า
@@ -313,39 +427,49 @@ export function BagPanel({ base, profilePath, onBalance }: PanelProps) {
           <p lang="th" className="text-sub font-semibold uppercase tracking-wide text-muted">
             รอรับที่ออฟฟิศ
           </p>
-          <div className="mt-3 space-y-3">
-            {awaiting.map((row) => (
-              <div key={row.redemption_id} className="rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_3px_rgb(0_0_0/0.04)]">
-                <div className="flex items-start gap-3">
-                  <CheckBadge size={32} />
-                  <div className="min-w-0 flex-1">
-                    <p lang="th" className="text-md font-semibold leading-snug text-ink">
-                      {row.reward.name}
-                    </p>
-                    <p lang="th" className="mt-1 text-base leading-relaxed text-body">
-                      รอรับที่ออฟฟิศ เปิด 9:00 ถึง 17:00
-                    </p>
-                    <p lang="th" className="num mt-1 text-sub text-muted">
-                      แลกเมื่อ {relativeDays(row.at)}
-                    </p>
+          <div className="mt-3 flex flex-col gap-3">
+            <AnimatePresence initial={false}>
+              {awaiting.map((row) => (
+                <motion.div
+                  key={row.redemption_id}
+                  layout
+                  exit={{ opacity: 0, height: 0 }}
+                  transition={{ duration: 0.2, ease: 'easeOut' }}
+                  className="overflow-hidden"
+                >
+                  <div className="rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_3px_rgb(0_0_0/0.04)]">
+                    <div className="flex items-start gap-3">
+                      <CheckBadge size={32} />
+                      <div className="min-w-0 flex-1">
+                        <p lang="th" className="text-md font-semibold leading-snug text-ink">
+                          {row.reward.name}
+                        </p>
+                        <p lang="th" className="mt-1 text-base leading-relaxed text-body">
+                          รอรับที่ออฟฟิศ เปิด 9:00 ถึง 17:00
+                        </p>
+                        <p lang="th" className="num mt-1 text-sub text-muted">
+                          แลกเมื่อ {relativeDays(row.at)}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="mt-3 border-t border-line pt-2">
+                      <button
+                        type="button"
+                        onClick={() => cancel.mutate(row)}
+                        disabled={cancel.isPending && cancel.variables?.redemption_id === row.redemption_id}
+                        className="flex min-h-[44px] items-center rounded-md px-1 text-base font-medium text-red disabled:opacity-40"
+                      >
+                        {cancel.isPending && cancel.variables?.redemption_id === row.redemption_id ? (
+                          <span lang="th">กำลังยกเลิก…</span>
+                        ) : (
+                          <span lang="th">ยกเลิก</span>
+                        )}
+                      </button>
+                    </div>
                   </div>
-                </div>
-                <div className="mt-3 border-t border-line pt-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (window.confirm(`ยกเลิกการจอง ${row.reward.name} ใช่ไหม คะแนนจะคืนให้`)) {
-                        cancel.mutate(row.redemption_id)
-                      }
-                    }}
-                    disabled={cancel.isPending}
-                    className="flex min-h-[36px] items-center rounded-md px-1 text-base font-medium text-red disabled:opacity-40"
-                  >
-                    ยกเลิก
-                  </button>
-                </div>
-              </div>
-            ))}
+                </motion.div>
+              ))}
+            </AnimatePresence>
           </div>
         </>
       ) : null}

@@ -3,7 +3,11 @@ import { vi } from 'vitest'
 // Programmable fetch for client.ts: handler inspects (path, method) and
 // returns the HTTP status + JSON body the real API would produce.
 export type StubResponse = { status: number; body: unknown }
-export type StubHandler = (path: string, method: string, body: unknown) => StubResponse
+export type StubHandler = (
+  path: string,
+  method: string,
+  body: unknown,
+) => StubResponse | Promise<StubResponse>
 
 export function stubFetch(handler: StubHandler) {
   const calls: { path: string; method: string; body: unknown }[] = []
@@ -13,7 +17,7 @@ export function stubFetch(handler: StubHandler) {
     const method = (init?.method ?? 'GET').toUpperCase()
     const body = init?.body ? JSON.parse(init.body as string) : undefined
     calls.push({ path, method, body })
-    const { status, body: responseBody } = handler(path, method, body)
+    const { status, body: responseBody } = await handler(path, method, body)
     return new Response(JSON.stringify(responseBody), {
       status,
       headers: { 'Content-Type': 'application/json' },

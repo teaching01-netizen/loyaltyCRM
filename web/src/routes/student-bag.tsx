@@ -1,22 +1,16 @@
-import { useEffect, useState } from 'react'
-import { formatPoints } from '../shared/format'
-import { useStudentHome } from '../shared/student-home'
+import { useStudentData, type StudentSurface } from '../shared/student-data'
 import { BagPanel } from '../shared/student-panels'
 import { Skeleton, StudentShell, StudentTabs } from '../shared/ui/student'
+import { formatPoints } from '../shared/format'
+
+const SURFACE: StudentSurface = { base: '/student', profilePath: '/student/bag', signedIn: true }
 
 // What the student is holding and what they already received. Reachable from
 // their own home, so a voucher does not require a live class token to find.
 export function StudentBagRoute() {
-  const home = useStudentHome()
-  const [balance, setBalance] = useState<number | null>(null)
+  const { bag, balance } = useStudentData(SURFACE)
 
-  useEffect(() => {
-    if (balance === null && home.data) {
-      setBalance(home.data.student.balance)
-    }
-  }, [balance, home.data])
-
-  if (home.isPending) {
+  if (bag.isPending) {
     return (
       <StudentShell>
         <Skeleton className="mt-6 h-7 w-24" />
@@ -28,11 +22,9 @@ export function StudentBagRoute() {
     )
   }
 
-  if (home.isError || !home.data) {
+  if (bag.isError || !bag.data) {
     return null
   }
-
-  const shown = balance ?? home.data.student.balance
 
   return (
     <StudentShell tabs>
@@ -44,12 +36,12 @@ export function StudentBagRoute() {
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-ink">กระเป๋า</h1>
         </div>
         <span className="shrink-0 rounded-full bg-subtle px-3 py-1.5 text-sub font-medium text-ink">
-          <span className="num">{formatPoints(shown)}</span>{' '}
+          <span className="num">{formatPoints(balance)}</span>{' '}
           <span lang="th">คะแนน</span>
         </span>
       </header>
 
-      <BagPanel base="/student" profilePath="/student/bag" balance={shown} onBalance={setBalance} />
+      <BagPanel surface={SURFACE} />
 
       <div className="pb-6" />
       <StudentTabs />
