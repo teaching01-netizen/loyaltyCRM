@@ -102,6 +102,10 @@ describe('BagPanel', () => {
     const { calls } = stubFetch((path, method, body) => {
       if (method === 'DELETE') return { status: 200, body: { balance: 390 } }
       if (method === 'POST' && path === '/student/redeem') return { status: 200, body: { balance: 240 } }
+      // Truthful catalogue: the reward has a bag row, so it reads redeemed
+      // until the cancel settles. The undo must still get through.
+      if (method === 'GET' && path === '/student/rewards')
+        return { status: 200, body: { ...CATALOGUE, rewards: CATALOGUE.rewards.map((r) => r.reward_id === 1 ? { ...r, redeemed: true } : r) } }
       return reads(240, [ROW])(path, method, body)
     })
     ui(<BagPanel surface={SURFACE} />)

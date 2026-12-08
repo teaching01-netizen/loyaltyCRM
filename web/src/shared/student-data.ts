@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { api, del, post } from './api/client'
 import { qk } from './api/keys'
-import type { StudentBagRow, StudentCatalogue, StudentHome, StudentProfile } from './api/types'
+import type { PublicCheckIn, StudentBagRow, StudentCatalogue, StudentHome, StudentProfile } from './api/types'
 import { snackbar } from './snackbar'
 
 // The student's data, in one place. Every pocket surface — signed-in pages
@@ -154,7 +154,12 @@ export function useStudentData(surface: StudentSurface) {
   // The ledger remains the backstop (balance can't go below zero).
   function redeemReward(rewardId: number) {
     if (inFlightRewards.current.has(rewardId)) return
-    const row = catalogue.data?.rewards.find((r) => r.reward_id === rewardId)
+    // Live cache, not the render closure: the snackbar's Undo action is
+    // stored at cancel time, when this closure's catalogue still shows
+    // the reward redeemed — reading it here would guard the undo away.
+    const row = queryClient
+      .getQueryData<StudentCatalogue>(catalogueKey)
+      ?.rewards.find((r) => r.reward_id === rewardId)
     if (row?.redeemed) return
     inFlightRewards.current.add(rewardId)
     redeem.mutate(rewardId)
@@ -206,7 +211,7 @@ export function useStudentData(surface: StudentSurface) {
   // refused server-side, so this claims attendance only.
   const checkInClass = useMutation({
     scope,
-    mutationFn: (sessionId: number) => post(`/student/classes/${sessionId}/checkin`),
+    mutationFn: (sessionId: number) => post<PublicCheckIn>(`/student/classes/${sessionId}/checkin`),
     onMutate: async (sessionId) => {
       await queryClient.cancelQueries({ queryKey: homeKey })
       const prev = capture()
@@ -220,8 +225,13 @@ export function useStudentData(surface: StudentSurface) {
       }
       return { prev }
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
+      if (data.points) applyBalance(data.points.balance)
       void queryClient.invalidateQueries({ queryKey: homeKey })
+      // The award moved the balance the catalogue and bag also carry;
+      // leaving those caches stale would price the next screen wrong.
+      void queryClient.invalidateQueries({ queryKey: catalogueKey })
+      void queryClient.invalidateQueries({ queryKey: bagKey })
     },
     onError: (_err, _id, ctx) => {
       if (ctx?.prev) restore(ctx.prev)
