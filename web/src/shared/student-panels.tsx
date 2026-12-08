@@ -217,15 +217,9 @@ export function RewardsPanel({ surface }: { surface: StudentSurface }) {
                 <span className="mt-3.5 block">
                   <ProgressBar value={balance} max={near.points} label={near.name} />
                 </span>
-                {near.classes_away > 0 ? (
-                  <span lang="th" className="mt-2.5 block text-base font-medium text-blue">
-                    อีก {near.classes_away} คลาส
-                  </span>
-                ) : (
-                  <span lang="th" className="num mt-2.5 block text-base text-muted">
-                    อีก {formatPoints(near.points - balance)} คะแนน
-                  </span>
-                )}
+                <span lang="th" className="num mt-2.5 block text-base text-muted">
+                  ขาดอีก {formatPoints(near.points - balance)} คะแนน
+                </span>
               </button>
             }
           />

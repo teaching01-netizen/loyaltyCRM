@@ -69,6 +69,12 @@ describe('RewardsPanel', () => {
     await waitFor(() => expect(screen.queryByText('กำลังจอง…')).not.toBeInTheDocument())
   })
 
+  it('shows points missing, never classes away, when the server sends a class count', async () => {
+    stubFetch(reads(240, []))
+    ui(<RewardsPanel surface={SURFACE} />)
+    expect(await screen.findByText('ขาดอีก 60 คะแนน')).toBeInTheDocument()
+    expect(screen.queryByText(/อีก 2 คลาส/)).not.toBeInTheDocument()
+  })
   it('opens the detail sheet and returns focus to the row', async () => {
     stubFetch(reads(240, []))
     ui(<RewardsPanel surface={SURFACE} />)
