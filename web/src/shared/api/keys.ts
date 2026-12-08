@@ -17,6 +17,7 @@ export const qk = {
   studentHome: () => ['student', 'home'] as const,
   studentCatalogue: (base: string) => ['student', base, 'catalogue'] as const,
   studentBag: (base: string) => ['student', base, 'bag'] as const,
+  studentCourse: (id: number) => ['student', 'course', id] as const,
   audit: (filters: Record<string, string>) => ['audit', filters] as const,
   roles: () => ['roles'] as const,
   mySessions: () => ['account', 'sessions'] as const,

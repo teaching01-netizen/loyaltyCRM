@@ -38,4 +38,14 @@ describe('chrome', () => {
     expect(screen.getByRole('link', { name: /กระเป๋า/ })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: /คลาส/ })).not.toHaveAttribute('aria-current', 'page')
   })
+
+  it('keeps the classes tab lit on a course detail push screen', () => {
+    render(
+      <MemoryRouter initialEntries={['/student/courses/5']}>
+        <StudentTabs />
+      </MemoryRouter>,
+    )
+    expect(screen.getByRole('link', { name: /คลาส/ })).toHaveClass('font-medium')
+    expect(screen.getByRole('link', { name: /รางวัล/ })).not.toHaveClass('font-medium')
+  })
 })

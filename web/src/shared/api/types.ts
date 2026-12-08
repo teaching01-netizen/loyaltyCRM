@@ -302,13 +302,41 @@ export type StudentReward = {
   ends_on: string
   redeemed: boolean
   insufficient_point: boolean
-  classes_away: number
 }
 
 export type StudentCatalogue = {
   balance: number
-  per_class_points: number
   rewards: StudentReward[]
+}
+
+// One enrolled course as the signed-in student sees it on the course page:
+// every session (past and future, closed and cancelled included) and
+// progress counted by the server. The page renders; it never recounts.
+export type StudentCourseSession = {
+  session_id: number
+  seq: number
+  session_name: string
+  status: 'scheduled' | 'live' | 'closed' | 'cancelled'
+  starts_at?: string
+  ends_at?: string
+  points: number
+  checked_in: boolean
+  points_earned: number
+  can_check_in: boolean
+}
+
+export type StudentCourseDetail = {
+  course: {
+    course_id: number
+    course_name: string
+    teacher_name: string
+    starts_on: string
+    ends_on: string
+    detail: string
+    image_url: string
+  }
+  progress: { attended: number; held: number; points_earned: number; upcoming: number }
+  sessions: StudentCourseSession[]
 }
 
 export type StudentBagRow = {

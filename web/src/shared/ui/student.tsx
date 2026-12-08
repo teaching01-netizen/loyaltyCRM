@@ -109,13 +109,17 @@ export function Spinner() {
 // They arrive from a login or a QR, not from a menu, so the navigation has to be
 // visible on every one of those pages rather than implied by a link somewhere.
 export function StudentTabs() {
+  const { pathname } = useLocation()
+  // The course detail is a push screen under the classes tab: the tab stays
+  // lit there even though /student itself is not the current path.
+  const onCourse = pathname.startsWith('/student/courses/')
   return (
     <nav
       aria-label="เมนูนักเรียน"
       className="sticky bottom-0 z-10 -mx-5 mt-auto border-t border-line bg-canvas/95 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1.5 shadow-[0_-1px_0_rgb(0_0_0/0.02)] backdrop-blur-xl backdrop-saturate-150"
     >
       <ul className="flex items-stretch">
-        <Tab to="/student" end label="คลาส" icon={<GridIcon />} />
+        <Tab to="/student" end active={onCourse} label="คลาส" icon={<GridIcon />} />
         <Tab to="/student/rewards" label="รางวัล" icon={<GiftIcon />} />
         <Tab to="/student/bag" label="กระเป๋า" icon={<BagIcon />} />
       </ul>
@@ -123,22 +127,39 @@ export function StudentTabs() {
   )
 }
 
-function Tab({ to, end, label, icon }: { to: string; end?: boolean; label: string; icon: ReactNode }) {
+function Tab({
+  to,
+  end,
+  label,
+  icon,
+  active,
+}: {
+  to: string
+  end?: boolean
+  label: string
+  icon: ReactNode
+  // Visual override only: the course detail lights the classes tab while
+  // NavLink's own matching (and aria-current) stays path-truthful.
+  active?: boolean
+}) {
   return (
     <li className="flex-1">
       <NavLink
         to={to}
         end={end}
-        className={({ isActive }) =>
-          [
+        className={({ isActive }) => {
+          const eff = active ?? isActive
+          return [
             'relative flex h-12 flex-col items-center justify-center gap-0.5 rounded-lg text-sub transition-colors duration-140',
-            isActive ? 'font-medium text-ink' : 'text-muted hover:text-body',
+            eff ? 'font-medium text-ink' : 'text-muted hover:text-body',
           ].join(' ')
-        }
+        }}
       >
-        {({ isActive }) => (
+        {({ isActive }) => {
+          const eff = active ?? isActive
+          return (
           <>
-            {isActive ? (
+            {eff ? (
               <motion.span
                 layoutId="student-tab-pill"
                 aria-hidden="true"
@@ -153,7 +174,8 @@ function Tab({ to, end, label, icon }: { to: string; end?: boolean; label: strin
               {label}
             </span>
           </>
-        )}
+          )
+        }}
       </NavLink>
     </li>
   )

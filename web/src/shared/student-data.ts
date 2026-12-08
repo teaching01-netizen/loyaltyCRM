@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { api, del, post } from './api/client'
 import { qk } from './api/keys'
-import type { PublicCheckIn, StudentBagRow, StudentCatalogue, StudentHome, StudentProfile } from './api/types'
+import type { PublicCheckIn, StudentBagRow, StudentCatalogue, StudentCourseDetail, StudentHome, StudentProfile } from './api/types'
 import { snackbar } from './snackbar'
 
 // The student's data, in one place. Every pocket surface — signed-in pages
@@ -239,4 +239,16 @@ export function useStudentData(surface: StudentSurface) {
   })
 
   return { catalogue, bag, home, balance, redeem, redeemReward, cancel, checkInClass }
+}
+
+// One enrolled course for the signed-in detail page: meta, every session,
+// server-counted progress. Kept out of useStudentData because the surfaces
+// there are catalogue/bag/home shaped; this is one course, on demand.
+export function useStudentCourseDetail(courseId: number) {
+  return useQuery({
+    queryKey: qk.studentCourse(courseId),
+    queryFn: () => api<StudentCourseDetail>(`/student/courses/${courseId}`),
+    enabled: courseId > 0,
+    retry: false,
+  })
 }

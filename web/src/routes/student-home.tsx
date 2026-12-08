@@ -199,9 +199,18 @@ export function StudentHomeRoute() {
             aria-label={group.courseName}
             className={gi === groups.length - 1 ? 'mt-8 pb-6' : 'mt-8'}
           >
-            <h2 lang="th" className="text-sub font-semibold uppercase tracking-wide text-muted">
-              {group.courseName}
-            </h2>
+            <div className="flex items-center justify-between gap-3">
+              <h2 lang="th" className="min-w-0 truncate text-sub font-semibold uppercase tracking-wide text-muted">
+                {group.courseName}
+              </h2>
+              <Link
+                to={`/student/courses/${group.courseId}`}
+                aria-label={`ดูรายละเอียด ${group.courseName}`}
+                className="flex min-h-[44px] shrink-0 items-center text-sub font-medium text-muted transition-colors hover:text-ink"
+              >
+                <span lang="th">รายละเอียดคอร์ส</span>
+              </Link>
+            </div>
             <ul className="mt-3 overflow-hidden rounded-2xl border border-line bg-surface">
               {visible.map((row, i) => (
                 <li key={row.session_id} className={i > 0 ? 'border-t border-line' : ''}>

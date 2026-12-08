@@ -140,6 +140,11 @@ describe('StudentHome multi-course', () => {
     expect(screen.getByText('สัปดาห์หน้า 4')).toBeInTheDocument()
     // Null-time future session renders in its course group.
     expect(screen.getByText('นัดพิเศษ')).toBeInTheDocument()
+    // Each course group links onward to its detail page (Phase 2).
+    expect(screen.getByRole('link', { name: /ดูรายละเอียด Science/ })).toHaveAttribute(
+      'href',
+      '/student/courses/1',
+    )
   })
 
   it('shows Thai weekday and date on upcoming rows', async () => {

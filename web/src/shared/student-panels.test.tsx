@@ -13,10 +13,9 @@ const SURFACE: StudentSurface = { base: '/student', profilePath: '/student/bag',
 
 const CATALOGUE = {
   balance: 240,
-  per_class_points: 10,
   rewards: [
-    { reward_id: 1, name: 'บัตรกาแฟ', description: 'กาแฟมูลค่า 100 บาท รับที่ร้านในสถาบัน', image_url: '', points: 150, ends_on: '2027-01-01', redeemed: false, insufficient_point: false, classes_away: 0 },
-    { reward_id: 2, name: 'บัตรหนัง', description: '', image_url: '', points: 300, ends_on: '2027-01-01', redeemed: false, insufficient_point: true, classes_away: 2 },
+    { reward_id: 1, name: 'บัตรกาแฟ', description: 'กาแฟมูลค่า 100 บาท รับที่ร้านในสถาบัน', image_url: '', points: 150, ends_on: '2027-01-01', redeemed: false, insufficient_point: false },
+    { reward_id: 2, name: 'บัตรหนัง', description: '', image_url: '', points: 300, ends_on: '2027-01-01', redeemed: false, insufficient_point: true },
   ],
 }
 
