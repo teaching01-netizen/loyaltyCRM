@@ -1,0 +1,294 @@
+/* Check-in and rewards: the token layer.
+ *
+ * Direction: Native Instrument.
+ * The system's own type. One blue. No colour-coded states. Springs, not durations.
+ * Translucent chrome. One design instead of three.
+ *
+ * Rules: no component invents a value that is not here. No hue outside section 1.
+ * Contrast: body 4.5:1 minimum, roster names and headings 7:1, focus ring 3:1 on both sides.
+ * Thai: never italic, never uppercase, body leading 1.6. Thai falls to the platform face.
+ */
+
+:root {
+  /* 1. Colour ------------------------------------------------------------- */
+  /* Two hues total: one blue, one red. Everything else is a gray.
+     Presence, absence, success and limits are never colour. They are a ring,
+     a check, ink weight and words. */
+
+  --paper: #fbfbfd;   /* page canvas */
+  --white: #ffffff;   /* cards, sheets, QR quiet zone */
+  --subtle: #f5f5f7;  /* grouped regions, table header, selected row */
+  --line: #e6e6eb;    /* the only border colour */
+  --muted: #86868b;   /* secondary text, checked-in names, placeholders */
+  --body: #424245;    /* body copy */
+  --ink: #1d1d1f;     /* headings, unmarked roster names, primary button fill */
+
+  --blue: #0066cc;    /* interactive: active route, primary action, focus, live dot */
+  --red: #d70015;     /* destructive and error. Nothing else. */
+
+  /* Semantic aliases. Components use these, never the raw values. */
+  --color-canvas: var(--paper);
+  --color-surface: var(--white);
+  --color-surface-subtle: var(--subtle);
+  --color-surface-hover: rgba(0, 0, 0, 0.03);
+  --color-surface-press: rgba(0, 0, 0, 0.06);
+  --color-border: var(--line);
+
+  --color-text: var(--ink);
+  --color-text-body: var(--body);
+  --color-text-subtle: var(--muted);
+  --color-text-inverse: var(--white);
+
+  --color-accent: var(--blue);
+  --color-accent-soft: rgba(0, 102, 204, 0.08);
+  --color-danger: var(--red);
+  --color-danger-soft: rgba(215, 0, 21, 0.06);
+  --color-focus: var(--blue);
+
+  --color-button-fill: var(--ink);
+  --color-button-fill-press: #000000;
+
+  /* 2. Materials ---------------------------------------------------------- */
+  /* Chrome is a material, not a bar. Never stack a light material on another. */
+
+  --material-chrome: rgba(251, 251, 253, 0.72);
+  --material-sheet: rgba(255, 255, 255, 0.86);
+  --material-blur: saturate(180%) blur(20px);
+  --material-edge: rgba(255, 255, 255, 0.6); /* the lit top edge of a material */
+
+  /* 3. Type --------------------------------------------------------------- */
+  /* The platform's own faces. Nothing downloads.
+     Thai resolves to the OS Thai face: Thonburi on Apple, Leelawadee UI on
+     Windows, Noto Sans Thai on Android. */
+
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display",
+    "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+    "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Apple's scale, adapted: 11 12 13 15 17 20 24 32 48 */
+  --text-xs: 0.6875rem;   /* 11 caption */
+  --text-sm: 0.75rem;     /* 12 footnote */
+  --text-sub: 0.8125rem;  /* 13 subhead */
+  --text-base: 0.9375rem; /* 15 body */
+  --text-md: 1.0625rem;   /* 17 headline */
+  --text-lg: 1.25rem;     /* 20 title3 */
+  --text-xl: 1.5rem;      /* 24 title2 */
+  --text-2xl: 2rem;       /* 32 title1 */
+  --text-display: 3rem;   /* 48 largeTitle, the roster counter only */
+
+  /* Leading tracks size inversely. Thai needs its own. */
+  --leading-display: 1.06;
+  --leading-heading: 1.18;
+  --leading-title: 1.25;
+  --leading-body: 1.47;
+  --leading-thai: 1.6;
+
+  /* Tracking is size-specific, never one value for all sizes. */
+  --track-display: -0.03em;
+  --track-title: -0.02em;
+  --track-heading: -0.01em;
+  --track-body: 0;
+  --track-small: 0.01em;
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 590; /* SF Pro's semibold reads at 590, not 600 */
+  --weight-bold: 700;
+
+  /* 4. Space -------------------------------------------------------------- */
+  /* A four-pixel base, spent generously. Space groups; lines do not. */
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-24: 96px;
+
+  --page-gutter: var(--space-6);
+  --content-max: 1120px;
+
+  /* 5. Shape -------------------------------------------------------------- */
+  /* Apple's continuous corners cannot be reproduced with border-radius.
+     Generous radii approximate the feel. This is stated, not hidden. */
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+  --radius-pill: 980px;
+
+  /* The QR image itself is always radius 0. Rounded modules break scans. */
+  --radius-qr: 0;
+
+  /* 6. Motion ------------------------------------------------------------- */
+  /* Springs, expressed as the two parameters Apple uses.
+     damping 1.0 = no overshoot. response = how fast it settles, in seconds.
+     Feedback starts on pointer-down, never on release. */
+
+  --spring-damping-ui: 1;
+  --spring-response-ui: 0.3;
+  --spring-damping-sheet: 0.85;
+  --spring-response-sheet: 0.35;
+  --spring-damping-momentum: 0.8;
+  --spring-response-momentum: 0.35;
+
+  /* The CSS approximation of a critically damped spring. This is the curve
+     used to stand in for iOS sheet and row motion where a spring library is
+     not warranted. It settles without overshoot and starts fast. */
+  --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-standard: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --dur-fast: 140ms;
+  --dur-base: 260ms;
+  --dur-sheet: 400ms;
+
+  /* 7. Sizing ------------------------------------------------------------- */
+
+  --row-height: 52px;
+  --control-height: 40px;
+  --control-height-lg: 48px;
+  --qr-size: clamp(260px, 34vw, 480px);
+  --touch-target: 44px;
+}
+
+/* 8. Base ---------------------------------------------------------------- */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  font: 100% / var(--leading-body) var(--font-ui);
+}
+
+body {
+  margin: 0;
+  background: var(--color-canvas);
+  color: var(--color-text-body);
+  font-family: var(--font-ui);
+  font-size: var(--text-base);
+  line-height: var(--leading-body);
+  letter-spacing: var(--track-body);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  color: var(--color-text);
+  font-family: var(--font-display);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-heading);
+  letter-spacing: var(--track-heading);
+}
+
+h1 {
+  font-size: var(--text-xl);
+  letter-spacing: var(--track-title);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 3px;
+  border-radius: var(--radius-sm);
+}
+
+/* Feedback on the press, not the release. */
+button {
+  -webkit-tap-highlight-color: transparent;
+  transition: transform var(--dur-fast) var(--ease-spring),
+    background-color var(--dur-fast) var(--ease-spring);
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Thai runs get their own leading and never receive case or slant.
+   The family is inherited, so the platform's Thai face is what renders. */
+:lang(th) {
+  line-height: var(--leading-thai);
+  font-style: normal;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+/* Numerals are evidence: monospaced and tabular. */
+.num,
+.wcode,
+.points,
+.timer,
+[data-numeric] {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+  letter-spacing: 0;
+}
+
+/* Scroll edge fade: content meets floating chrome without a 1px border. */
+.scroll-edge {
+  position: relative;
+}
+
+.scroll-edge::before {
+  content: "";
+  position: sticky;
+  top: 0;
+  display: block;
+  height: var(--space-4);
+  margin-bottom: calc(var(--space-4) * -1);
+  background: linear-gradient(to bottom, var(--color-canvas), transparent);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* 9. Reduced motion ------------------------------------------------------ */
+/* Not no feedback. A gentler equivalent: cross-fade instead of slide. */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 140ms !important;
+    transition-property: opacity, color, background-color, border-color !important;
+    scroll-behavior: auto !important;
+  }
+
+  button:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+/* Frostier surfaces when transparency is reduced. */
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --material-chrome: var(--white);
+    --material-sheet: var(--white);
+    --material-blur: none;
+  }
+}
+
+/* Near-solid surfaces with a defined border when more contrast is requested. */
+@media (prefers-contrast: more) {
+  :root {
+    --line: #b9b9c0;
+    --muted: #5a5a5f;
+    --material-chrome: var(--white);
+    --material-sheet: var(--white);
+    --material-blur: none;
+  }
+}

@@ -1,0 +1,334 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/warwick/checkin/internal/domain"
+)
+
+// Rewards reads rewards and manages the redemption queue.
+type Rewards struct{ db Querier }
+
+func NewRewards(db Querier) *Rewards { return &Rewards{db: db} }
+
+// Reward is a redeemable item.
+type Reward struct {
+	ID          int64
+	Name        string
+	Description string
+	ImageURL    string
+	Points      int32
+	StartsOn    time.Time
+	EndsOn      time.Time
+	IsActive    bool
+	Ordering    int32
+	Redeemed    int32
+}
+
+// List returns rewards matching a search, in display order.
+func (r *Rewards) List(ctx context.Context, q string, limit int) ([]Reward, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	rows, err := r.db.Query(ctx, `
+		select rw.id, rw.name, coalesce(rw.description, ''), coalesce(rw.image_url, ''),
+		       rw.points, rw.starts_on::timestamptz, rw.ends_on::timestamptz,
+		       rw.is_active, rw.ordering,
+		       (select count(*) from redemptions rd where rd.reward_id = rw.id)::int
+		from rewards rw
+		where ($1 = '' or rw.name ilike '%' || $1 || '%')
+		order by rw.ordering, rw.id
+		limit $2`, q, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]Reward, 0, 16)
+	for rows.Next() {
+		var rw Reward
+		if err := rows.Scan(&rw.ID, &rw.Name, &rw.Description, &rw.ImageURL,
+			&rw.Points, &rw.StartsOn, &rw.EndsOn, &rw.IsActive, &rw.Ordering, &rw.Redeemed); err != nil {
+			return nil, err
+		}
+		out = append(out, rw)
+	}
+	return out, rows.Err()
+}
+
+// RewardByID loads one reward.
+func (r *Rewards) RewardByID(ctx context.Context, id int64) (Reward, error) {
+	var rw Reward
+	err := r.db.QueryRow(ctx, `
+		select rw.id, rw.name, coalesce(rw.description, ''), coalesce(rw.image_url, ''),
+		       rw.points, rw.starts_on::timestamptz, rw.ends_on::timestamptz,
+		       rw.is_active, rw.ordering,
+		       (select count(*) from redemptions rd where rd.reward_id = rw.id)::int
+		from rewards rw where rw.id = $1`, id).
+		Scan(&rw.ID, &rw.Name, &rw.Description, &rw.ImageURL, &rw.Points,
+			&rw.StartsOn, &rw.EndsOn, &rw.IsActive, &rw.Ordering, &rw.Redeemed)
+	return rw, err
+}
+
+// RedemptionRow is one row of the fulfilment queue.
+type RedemptionRow struct {
+	ID         int64
+	StudentID  uuid.UUID
+	WCode      string
+	FullName   string
+	RewardID   int64
+	RewardName string
+	Points     int32
+	Status     domain.RedemptionStatus
+	Reason     string
+	CreatedAt  time.Time
+	ResolvedAt *time.Time
+	ResolvedBy string
+}
+
+// RedemptionFilter is the queue's filter. The zero value is "awaiting".
+type RedemptionFilter struct {
+	Status   *domain.RedemptionStatus
+	RewardID *int64
+	Query    string
+	AfterID  *int64
+	Limit    int
+}
+
+// Queue returns redemptions, oldest first, because the queue is worked from the
+// front. Cursor pagination, not offset: the queue shrinks as it is worked.
+func (r *Rewards) Queue(ctx context.Context, f RedemptionFilter) ([]RedemptionRow, error) {
+	if f.Limit <= 0 || f.Limit > 200 {
+		f.Limit = 50
+	}
+	rows, err := r.db.Query(ctx, `
+		select rd.id, rd.student_id, s.wcode, s.full_name,
+		       rd.reward_id, rw.name, rd.points, rd.status, coalesce(rd.reason, ''),
+		       rd.created_at, rd.resolved_at, coalesce(u.full_name, '')
+		from redemptions rd
+		join students s on s.id = rd.student_id
+		join rewards rw on rw.id = rd.reward_id
+		left join users u on u.id = rd.resolved_by
+		where ($1::text is null or rd.status = $1)
+		  and ($2::bigint is null or rd.reward_id = $2)
+		  and ($3 = '' or s.full_name ilike '%' || $3 || '%' or s.wcode = upper($3))
+		  and ($4::bigint is null or rd.id > $4)
+		order by rd.created_at, rd.id
+		limit $5`,
+		f.Status, f.RewardID, f.Query, f.AfterID, f.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]RedemptionRow, 0, f.Limit)
+	for rows.Next() {
+		var row RedemptionRow
+		var status string
+		if err := rows.Scan(&row.ID, &row.StudentID, &row.WCode, &row.FullName,
+			&row.RewardID, &row.RewardName, &row.Points, &status, &row.Reason,
+			&row.CreatedAt, &row.ResolvedAt, &row.ResolvedBy); err != nil {
+			return nil, err
+		}
+		row.Status = domain.RedemptionStatus(status)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// RedemptionByID loads one redemption for a status transition.
+func (r *Rewards) RedemptionByID(ctx context.Context, q Querier, id int64) (RedemptionRow, error) {
+	var row RedemptionRow
+	var status string
+	err := q.QueryRow(ctx, `
+		select rd.id, rd.student_id, s.wcode, s.full_name,
+		       rd.reward_id, rw.name, rd.points, rd.status, coalesce(rd.reason, ''),
+		       rd.created_at, rd.resolved_at, coalesce(u.full_name, '')
+		from redemptions rd
+		join students s on s.id = rd.student_id
+		join rewards rw on rw.id = rd.reward_id
+		left join users u on u.id = rd.resolved_by
+		where rd.id = $1`, id).
+		Scan(&row.ID, &row.StudentID, &row.WCode, &row.FullName,
+			&row.RewardID, &row.RewardName, &row.Points, &status, &row.Reason,
+			&row.CreatedAt, &row.ResolvedAt, &row.ResolvedBy)
+	if err != nil {
+		return RedemptionRow{}, err
+	}
+	row.Status = domain.RedemptionStatus(status)
+	return row, nil
+}
+
+// SetRedemptionStatus moves a redemption forward. The database trigger refuses
+// a transition out of a terminal state, so this cannot resurrect a delivered row.
+func (r *Rewards) SetRedemptionStatus(ctx context.Context, q Querier, id int64, status domain.RedemptionStatus, reason string, actorID *uuid.UUID) error {
+	_, err := q.Exec(ctx, `
+		update redemptions
+		set status = $2,
+		    reason = nullif($3, ''),
+		    resolved_by = $4,
+		    resolved_at = case when $2 = 'awaiting' then null else now() end
+		where id = $1`, id, string(status), reason, actorID)
+	return err
+}
+
+// CreateRedemption inserts a redemption and returns its id.
+func (r *Rewards) CreateRedemption(ctx context.Context, q Querier, studentID uuid.UUID, rewardID int64, points int32) (int64, error) {
+	var id int64
+	err := q.QueryRow(ctx, `
+		insert into redemptions (student_id, reward_id, points)
+		values ($1, $2, $3)
+		returning id`, studentID, rewardID, points).Scan(&id)
+	return id, err
+}
+
+// QueueDepth counts redemptions by status, for the nav badge and the stat strip.
+func (r *Rewards) QueueDepth(ctx context.Context) (map[domain.RedemptionStatus]int32, error) {
+	rows, err := r.db.Query(ctx, `
+		select status, count(*)::int from redemptions group by status`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[domain.RedemptionStatus]int32, 4)
+	for rows.Next() {
+		var status string
+		var n int32
+		if err := rows.Scan(&status, &n); err != nil {
+			return nil, err
+		}
+		out[domain.RedemptionStatus(status)] = n
+	}
+	return out, rows.Err()
+}
+
+// MyBag returns one student's redemptions, newest first, grouped by status in the
+// client. A student's own history is small, so there is no cursor here.
+func (r *Rewards) MyBag(ctx context.Context, studentID uuid.UUID) ([]RedemptionRow, error) {
+	rows, err := r.db.Query(ctx, `
+		select rd.id, rd.student_id, s.wcode, s.full_name,
+		       rd.reward_id, rw.name, rd.points, rd.status, coalesce(rd.reason, ''),
+		       rd.created_at, rd.resolved_at, coalesce(u.full_name, '')
+		from redemptions rd
+		join students s on s.id = rd.student_id
+		join rewards rw on rw.id = rd.reward_id
+		left join users u on u.id = rd.resolved_by
+		where rd.student_id = $1
+		order by rd.created_at desc, rd.id desc
+		limit 100`, studentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]RedemptionRow, 0, 8)
+	for rows.Next() {
+		var row RedemptionRow
+		var status string
+		if err := rows.Scan(&row.ID, &row.StudentID, &row.WCode, &row.FullName,
+			&row.RewardID, &row.RewardName, &row.Points, &status, &row.Reason,
+			&row.CreatedAt, &row.ResolvedAt, &row.ResolvedBy); err != nil {
+			return nil, err
+		}
+		row.Status = domain.RedemptionStatus(status)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// RewardsForStudent returns the live catalogue with what this student already has
+// and what they cannot afford, in one query. The two flags are computed here so
+// the catalogue cannot disagree with the spend that follows.
+func (r *Rewards) RewardsForStudent(ctx context.Context, studentID uuid.UUID, now time.Time) ([]StudentReward, error) {
+	rows, err := r.db.Query(ctx, `
+		select rw.id, rw.name, coalesce(rw.description, ''), coalesce(rw.image_url, ''),
+		       rw.points, rw.starts_on::timestamptz, rw.ends_on::timestamptz,
+		       coalesce(b.balance, 0),
+		       exists (
+		         select 1 from redemptions rd
+		         where rd.student_id = $1 and rd.reward_id = rw.id
+		           and rd.status in ('awaiting','delivered')
+		       ) as redeemed
+		from rewards rw
+		left join point_balances b on b.student_id = $1
+		where rw.is_active
+		  and rw.starts_on <= $2::date and rw.ends_on >= $2::date
+		order by rw.ordering, rw.id`, studentID, now.Format("2006-01-02"))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]StudentReward, 0, 8)
+	for rows.Next() {
+		var rw StudentReward
+		if err := rows.Scan(&rw.ID, &rw.Name, &rw.Description, &rw.ImageURL,
+			&rw.Points, &rw.StartsOn, &rw.EndsOn, &rw.Balance, &rw.Redeemed); err != nil {
+			return nil, err
+		}
+		rw.InsufficientPoint = !rw.Redeemed && rw.Balance < rw.Points
+		out = append(out, rw)
+	}
+	return out, rows.Err()
+}
+
+// StudentReward is a catalogue row as one student sees it.
+type StudentReward struct {
+	ID                int64
+	Name              string
+	Description       string
+	ImageURL          string
+	Points            int32
+	StartsOn          time.Time
+	EndsOn            time.Time
+	Balance           int32
+	Redeemed          bool
+	InsufficientPoint bool
+	ClassesAway       int32
+}
+
+// RedemptionForStudent loads one redemption and refuses it for anyone else. A
+// student id is not a capability: the lookup is what stops one student
+// cancelling another's redemption.
+func (r *Rewards) RedemptionForStudent(ctx context.Context, q Querier, id int64, studentID uuid.UUID) (RedemptionRow, error) {
+	row, err := r.RedemptionByID(ctx, q, id)
+	if err != nil {
+		return RedemptionRow{}, err
+	}
+	if row.StudentID != studentID {
+		return RedemptionRow{}, ErrNotYours
+	}
+	return row, nil
+}
+
+// ErrNotYours is returned when a redemption belongs to another student.
+var ErrNotYours = errors.New("store: redemption belongs to another student")
+
+// SpendEntryID returns the ledger row that paid for a redemption, which a
+// cancellation corrects rather than reversing by guesswork. A row written before
+// the column existed is matched by student and reward instead, which is the most
+// that history can say.
+func (r *Rewards) SpendEntryID(ctx context.Context, q Querier, redemptionID int64) (int64, error) {
+	var id int64
+	err := q.QueryRow(ctx, `
+		select l.id
+		from redemptions rd
+		join lateral (
+			select l.id
+			from points_ledger l
+			where l.student_id = rd.student_id
+			  and l.reward_id = rd.reward_id
+			  and l.points < 0
+			  and l.corrects_entry_id is null
+			  and (l.redemption_id = rd.id or l.redemption_id is null)
+			order by (l.redemption_id = rd.id) desc nulls last, l.id desc
+			limit 1
+		) l on true
+		where rd.id = $1`, redemptionID).Scan(&id)
+	return id, err
+}

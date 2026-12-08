@@ -1,0 +1,179 @@
+package httpapi
+
+import (
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/warwick/checkin/internal/domain"
+)
+
+// route is one line of the table the router is built from. Routes as data
+// rather than as a sequence of calls buys two things: a duplicate is caught when
+// the router is built, and a test can walk the table instead of guessing what
+// the router registered.
+type route struct {
+	method  string
+	pattern string
+	handler http.HandlerFunc
+	// permission is empty when the group's own middleware is the whole gate.
+	permission domain.Permission
+}
+
+// mount registers one group's routes.
+//
+// chi silently replaces a handler registered twice on the same method and
+// pattern: the second registration wins, including its permission, and nothing
+// fails. That is a permission bug that reads as a table of routes, so it panics
+// here instead, where a test building the router finds it.
+func mount(r chi.Router, routes []route) {
+	seen := make(map[string]struct{}, len(routes))
+	for _, ro := range routes {
+		key := ro.method + " " + ro.pattern
+		if _, dup := seen[key]; dup {
+			panic("httpapi: route registered twice: " + key)
+		}
+		seen[key] = struct{}{}
+
+		h := http.Handler(ro.handler)
+		if ro.permission != "" {
+			h = permission(ro.permission)(h)
+		}
+		r.Method(ro.method, ro.pattern, h)
+	}
+}
+
+// healthRoutes need no session and sit outside the timeout.
+func (s *Server) healthRoutes() []route {
+	return []route{
+		{http.MethodGet, "/healthz", s.handleHealth, ""},
+		{http.MethodGet, "/readyz", s.handleReady, ""},
+	}
+}
+
+// authRoutes are the staff door. Login is throttled inside the service.
+func (s *Server) authRoutes() []route {
+	return []route{
+		{http.MethodPost, "/auth/login", s.handleLogin, ""},
+	}
+}
+
+// authSessionRoutes read or end the session they arrive with.
+func (s *Server) authSessionRoutes() []route {
+	return []route{
+		{http.MethodPost, "/auth/logout", s.handleLogout, ""},
+		{http.MethodGet, "/auth/me", s.handleMe, ""},
+	}
+}
+
+// studentLoginRoutes are a student's own door, at home rather than in a room.
+func (s *Server) studentLoginRoutes() []route {
+	return []route{
+		{http.MethodPost, "/login", s.handleStudentLogin, ""},
+		{http.MethodPost, "/logout", s.handleStudentSignOut, ""},
+	}
+}
+
+// studentRoutes are a signed-in student's own home and their class check-in.
+func (s *Server) studentRoutes() []route {
+	return []route{
+		{http.MethodGet, "/me", s.handleStudentHome, ""},
+		{http.MethodPost, "/classes/{sessionID}/checkin", s.handleStudentCheckInClass, ""},
+	}
+}
+
+// checkInPublicRoutes are public: the QR token is the capability.
+func (s *Server) checkInPublicRoutes() []route {
+	return []route{
+		{http.MethodGet, "/", s.handleCheckInInfo, ""},
+		{http.MethodPost, "/", s.handleCheckIn, ""},
+		{http.MethodPost, "/identify", s.handleIdentify, ""},
+	}
+}
+
+// checkInStudentRoutes need the short student session that identify issues.
+func (s *Server) checkInStudentRoutes() []route {
+	return []route{
+		{http.MethodPost, "/scan", s.handleStudentCheckIn, ""},
+		{http.MethodGet, "/rewards", s.handleStudentRewards, ""},
+		{http.MethodPost, "/redeem", s.handleStudentRedeem, ""},
+		{http.MethodDelete, "/redemptions/{redemptionID}", s.handleStudentCancel, ""},
+		{http.MethodGet, "/me", s.handleStudentMe, ""},
+		{http.MethodPost, "/signout", s.handleStudentSignOut, ""},
+	}
+}
+
+// staffRoutes need a staff session and the CSRF token, both applied by the
+// group this table is mounted in.
+//
+// The permission on a route is the one the screen behind it is reached by. The
+// campaign award sheet is a campaign row action, which is why it takes
+// PermCampaign and not PermPoint: a teacher who may edit campaigns may give
+// their points.
+func (s *Server) staffRoutes() []route {
+	return []route{
+		{http.MethodGet, "/courses", s.handleCourses, ""},
+		{http.MethodGet, "/courses/{courseID}", s.handleCourse, ""},
+
+		{http.MethodPost, "/courses", s.handleCreateCourse, domain.PermCourse},
+		{http.MethodPut, "/courses/{courseID}", s.handleUpdateCourse, domain.PermCourse},
+		{http.MethodPatch, "/courses/{courseID}", s.handleToggleCourse, domain.PermCourse},
+		{http.MethodGet, "/courses/{courseID}/enrollments", s.handleEnrollments, domain.PermCourse},
+		{http.MethodPost, "/courses/{courseID}/enrollments", s.handleEnroll, domain.PermCourse},
+		{http.MethodDelete, "/courses/{courseID}/enrollments/{studentID}", s.handleUnenroll, domain.PermCourse},
+
+		{http.MethodGet, "/campaigns", s.handleCampaigns, domain.PermCampaign},
+		{http.MethodPost, "/campaigns", s.handleCreateCampaign, domain.PermCampaign},
+		{http.MethodPut, "/campaigns/{campaignID}", s.handleUpdateCampaign, domain.PermCampaign},
+		{http.MethodPost, "/campaigns/{campaignID}/awards", s.handleCampaignAwards, domain.PermCampaign},
+
+		{http.MethodPost, "/students", s.handleCreateStudent, domain.PermStudent},
+		{http.MethodPut, "/students/{studentID}", s.handleUpdateStudent, domain.PermStudent},
+		{http.MethodPost, "/students/{studentID}/terminate", s.handleTerminateStudent, domain.PermStudent},
+		{http.MethodPost, "/students/{studentID}/reactivate", s.handleReactivateStudent, domain.PermStudent},
+
+		{http.MethodGet, "/staff", s.handleStaff, domain.PermAdministrator},
+		{http.MethodPost, "/staff", s.handleCreateStaff, domain.PermAdministrator},
+		{http.MethodPatch, "/staff/{userID}", s.handlePatchStaff, domain.PermAdministrator},
+
+		{http.MethodGet, "/roles", s.handleRoles, domain.PermRolePermission},
+		{http.MethodPut, "/roles/{roleID}", s.handleUpdateRole, domain.PermRolePermission},
+
+		// The audit log names who did what, which is not a teacher's business.
+		{http.MethodGet, "/audit", s.handleAudit, domain.PermAdministrator},
+		{http.MethodGet, "/audit/actions", s.handleAuditActions, domain.PermAdministrator},
+
+		// A person's own sessions, and nothing else's.
+		{http.MethodGet, "/account/sessions", s.handleMySessions, ""},
+		{http.MethodDelete, "/account/sessions/{sessionID}", s.handleRevokeMySession, ""},
+
+		{http.MethodGet, "/sessions/{sessionID}", s.handleRoom, ""},
+		{http.MethodPost, "/sessions/{sessionID}/open", s.handleOpenRoom, ""},
+		{http.MethodPost, "/sessions/{sessionID}/close", s.handleCloseRoom, ""},
+		{http.MethodPost, "/sessions/{sessionID}/qr/rotate", s.handleRotateQR, ""},
+		{http.MethodPost, "/sessions/{sessionID}/qr/restart", s.handleRestartQR, ""},
+		{http.MethodGet, "/sessions/{sessionID}/stream", s.handleStream, ""},
+
+		{http.MethodPost, "/sessions/{sessionID}/awards", s.handleAward, ""},
+		{http.MethodPost, "/awards/{entryID}/correct", s.handleCorrect, ""},
+
+		{http.MethodGet, "/sessions/{sessionID}/absences", s.handleAbsences, ""},
+		{http.MethodGet, "/sessions/{sessionID}/absences.csv", s.handleAbsencesCSV, ""},
+		{http.MethodPost, "/sessions/{sessionID}/checkins/manual", s.handleManualCheckIn, ""},
+		{http.MethodDelete, "/sessions/{sessionID}/checkins/{studentID}", s.handleUndoManualCheckIn, ""},
+		{http.MethodPut, "/sessions/{sessionID}/absences/{studentID}", s.handleNoteAbsence, ""},
+
+		{http.MethodGet, "/students", s.handleStudents, ""},
+		{http.MethodGet, "/students/{studentID}/ledger", s.handleLedger, ""},
+		{http.MethodGet, "/students/{studentID}/ledger.csv", s.handleLedgerCSV, ""},
+		{http.MethodPost, "/students/{studentID}/adjustments", s.handleAdjustment, ""},
+
+		{http.MethodGet, "/rewards", s.handleRewards, domain.PermReward},
+		{http.MethodPost, "/rewards", s.handleCreateReward, domain.PermReward},
+		{http.MethodPut, "/rewards/{rewardID}", s.handleUpdateReward, domain.PermReward},
+
+		{http.MethodGet, "/redemptions", s.handleRedemptions, domain.PermRedemption},
+		{http.MethodPost, "/redemptions/deliver", s.handleDeliver, domain.PermRedemption},
+		{http.MethodPost, "/redemptions/{redemptionID}/reject", s.handleReject, domain.PermRedemption},
+	}
+}

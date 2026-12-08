@@ -1,0 +1,141 @@
+/* The token layer, expressed for Tailwind v4.
+ *
+ * These are the values in docs/design/tokens.css. There is one source of truth:
+ * this block. A component with a hex value in it is a bug.
+ *
+ * Names map to utilities: --color-ink gives bg-ink and text-ink, --radius-lg
+ * gives rounded-lg, --text-md gives text-md, --ease-spring gives ease-spring.
+ */
+
+@import "tailwindcss";
+
+@theme {
+  /* Two hues. Everything else is a gray. */
+  --color-canvas: #fbfbfd;
+  --color-surface: #ffffff;
+  --color-subtle: #f5f5f7;
+  --color-line: #e6e6eb;
+  --color-muted: #86868b;
+  --color-body: #424245;
+  --color-ink: #1d1d1f;
+
+  /* Interactive. Only for something pressable or live. */
+  --color-blue: #0066cc;
+  --color-bluesoft: #eaf1fb;
+
+  /* Stops. Only for destructive and error. */
+  --color-red: #d70015;
+  --color-redsoft: #fdecee;
+
+  /* The platform's own faces. Thai falls to the OS Thai face:
+     Thonburi on Apple, Leelawadee UI on Windows, Noto Sans Thai on Android. */
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+    "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display",
+    "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Apple's scale, 11 to 48. */
+  --text-xs: 0.6875rem;
+  --text-sm: 0.75rem;
+  --text-sub: 0.8125rem;
+  --text-base: 0.9375rem;
+  --text-md: 1.0625rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.5rem;
+  --text-2xl: 2rem;
+  --text-display: 3rem;
+
+  /* One radius scale. The QR image is the only 0-radius object. */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+
+  /* A spring, approximated. Settles without overshoot and starts fast. */
+  --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+
+  /* Three breakpoints, not modes. */
+  --breakpoint-md: 48rem;
+  --breakpoint-lg: 64rem;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    font: 100% / 1.47 var(--font-ui);
+  }
+
+  body {
+    margin: 0;
+    background: var(--color-canvas);
+    color: var(--color-body);
+    font-family: var(--font-ui);
+    font-size: var(--text-base);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1,
+  h2,
+  h3 {
+    margin: 0;
+    color: var(--color-ink);
+    font-family: var(--font-display);
+    font-weight: 590;
+    line-height: 1.18;
+    letter-spacing: -0.01em;
+  }
+
+  /* A button is pressable, so a pointer says so before the press. */
+  button:not(:disabled),
+  [role='button']:not([aria-disabled='true']) {
+    cursor: pointer;
+  }
+
+  /* Feedback on the press, not the release. */
+  button {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-blue);
+    outline-offset: 3px;
+    border-radius: var(--radius-sm);
+  }
+
+  /* Thai runs get their own leading and never receive case or slant. */
+  :lang(th) {
+    line-height: 1.6;
+    font-style: normal;
+    text-transform: none;
+    letter-spacing: 0;
+  }
+
+  /* Numbers are evidence: monospaced and tabular. */
+  .num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 140ms !important;
+    transition-property: opacity, color, background-color, border-color !important;
+    scroll-behavior: auto !important;
+  }
+
+  button:active:not(:disabled) {
+    transform: none;
+  }
+}

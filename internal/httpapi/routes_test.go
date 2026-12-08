@@ -1,0 +1,143 @@
+package httpapi
+
+import (
+	"log/slog"
+	"net/http"
+	"os"
+	"slices"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/warwick/checkin/internal/config"
+	"github.com/warwick/checkin/internal/domain"
+)
+
+// testRouter builds a router whose handlers are never called: mounting only
+// registers them, so the nil services in Deps are enough. A handler that needed
+// one to be constructed would fail here, which is the point.
+func testRouter(t *testing.T) chi.Routes {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	handler := New(Deps{Config: &config.Config{}, Log: log}).Router()
+	routes, ok := handler.(chi.Routes)
+	if !ok {
+		t.Fatalf("router is %T, not chi.Routes", handler)
+	}
+	return routes
+}
+
+// The routes the API serves. This list is the contract: a route added, removed
+// or moved fails, so the tables in routes.go and the router built from them
+// cannot drift apart without somebody editing both.
+var documentedRoutes = []string{
+	"DELETE /api/v1/account/sessions/{sessionID}",
+	"DELETE /api/v1/checkin/{token}/redemptions/{redemptionID}",
+	"DELETE /api/v1/courses/{courseID}/enrollments/{studentID}",
+	"DELETE /api/v1/sessions/{sessionID}/checkins/{studentID}",
+	"GET /api/v1/account/sessions",
+	"GET /api/v1/audit",
+	"GET /api/v1/audit/actions",
+	"GET /api/v1/auth/me",
+	"GET /api/v1/campaigns",
+	"GET /api/v1/checkin/{token}/",
+	"GET /api/v1/checkin/{token}/me",
+	"GET /api/v1/checkin/{token}/rewards",
+	"GET /api/v1/courses",
+	"GET /api/v1/courses/{courseID}",
+	"GET /api/v1/courses/{courseID}/enrollments",
+	"GET /api/v1/redemptions",
+	"GET /api/v1/rewards",
+	"GET /api/v1/roles",
+	"GET /api/v1/sessions/{sessionID}",
+	"GET /api/v1/sessions/{sessionID}/absences",
+	"GET /api/v1/sessions/{sessionID}/absences.csv",
+	"GET /api/v1/sessions/{sessionID}/stream",
+	"GET /api/v1/staff",
+	"GET /api/v1/student/me",
+	"GET /api/v1/students",
+	"GET /api/v1/students/{studentID}/ledger",
+	"GET /api/v1/students/{studentID}/ledger.csv",
+	"GET /healthz",
+	"GET /readyz",
+	"PATCH /api/v1/courses/{courseID}",
+	"PATCH /api/v1/staff/{userID}",
+	"POST /api/v1/auth/login",
+	"POST /api/v1/auth/logout",
+	"POST /api/v1/awards/{entryID}/correct",
+	"POST /api/v1/campaigns",
+	"POST /api/v1/campaigns/{campaignID}/awards",
+	"POST /api/v1/checkin/{token}/",
+	"POST /api/v1/checkin/{token}/identify",
+	"POST /api/v1/checkin/{token}/redeem",
+	"POST /api/v1/checkin/{token}/scan",
+	"POST /api/v1/checkin/{token}/signout",
+	"POST /api/v1/courses",
+	"POST /api/v1/courses/{courseID}/enrollments",
+	"POST /api/v1/redemptions/deliver",
+	"POST /api/v1/redemptions/{redemptionID}/reject",
+	"POST /api/v1/rewards",
+	"POST /api/v1/sessions/{sessionID}/awards",
+	"POST /api/v1/sessions/{sessionID}/checkins/manual",
+	"POST /api/v1/sessions/{sessionID}/close",
+	"POST /api/v1/sessions/{sessionID}/open",
+	"POST /api/v1/sessions/{sessionID}/qr/restart",
+	"POST /api/v1/sessions/{sessionID}/qr/rotate",
+	"POST /api/v1/staff",
+	"POST /api/v1/student/classes/{sessionID}/checkin",
+	"POST /api/v1/student/login",
+	"POST /api/v1/student/logout",
+	"POST /api/v1/students",
+	"POST /api/v1/students/{studentID}/adjustments",
+	"POST /api/v1/students/{studentID}/reactivate",
+	"POST /api/v1/students/{studentID}/terminate",
+	"PUT /api/v1/campaigns/{campaignID}",
+	"PUT /api/v1/courses/{courseID}",
+	"PUT /api/v1/rewards/{rewardID}",
+	"PUT /api/v1/roles/{roleID}",
+	"PUT /api/v1/sessions/{sessionID}/absences/{studentID}",
+	"PUT /api/v1/students/{studentID}",
+}
+
+// TestRoutesAreMountedOnce builds the router. mount panics on a duplicate
+// method and pattern, which chi's own registration accepts silently: the later
+// handler replaces the earlier one, including its permission.
+func TestRoutesAreMountedOnce(t *testing.T) {
+	testRouter(t)
+}
+
+// TestRoutesMatchTheTable walks the built router against the list above.
+func TestRoutesMatchTheTable(t *testing.T) {
+	var got []string
+	err := chi.Walk(testRouter(t),
+		func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+			got = append(got, method+" "+route)
+			return nil
+		})
+	if err != nil {
+		t.Fatalf("walk: %v", err)
+	}
+
+	slices.Sort(got)
+	want := slices.Clone(documentedRoutes)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("routes differ from the table\n got: %v\nwant: %v", got, want)
+	}
+}
+
+// TestCampaignAwardTakesCampaignPermission is the regression this table
+// exists for: the route was registered twice and the second gate won, so a
+// teacher with only the campaign permission lost the sheet the sidebar offered.
+func TestCampaignAwardTakesCampaignPermission(t *testing.T) {
+	for _, ro := range (&Server{}).staffRoutes() {
+		if ro.method != http.MethodPost || ro.pattern != "/campaigns/{campaignID}/awards" {
+			continue
+		}
+		if ro.permission != domain.PermCampaign {
+			t.Fatalf("the campaign award takes %q, not the campaign permission", ro.permission)
+		}
+		return
+	}
+	t.Fatal("the campaign award route is not in the staff table")
+}

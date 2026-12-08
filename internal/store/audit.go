@@ -1,0 +1,118 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Audit reads and writes the intent log. It is not CDC: a row says a person did
+// something, which is what a coordinator can be asked about months later.
+type Audit struct{ db Querier }
+
+func NewAudit(db Querier) *Audit { return &Audit{db: db} }
+
+// Entry is one recorded act.
+type Entry struct {
+	ID        int64           `json:"entry_id"`
+	ActorID   *uuid.UUID      `json:"actor_id,omitempty"`
+	ActorName string          `json:"actor_name,omitempty"`
+	Action    string          `json:"action"`
+	Entity    string          `json:"entity"`
+	EntityID  string          `json:"entity_id"`
+	Before    json.RawMessage `json:"before,omitempty"`
+	After     json.RawMessage `json:"after,omitempty"`
+	At        time.Time       `json:"at"`
+}
+
+// Write appends one row. A nil actor is written as null, because an import is
+// not a person.
+func (r *Audit) Write(ctx context.Context, q Querier, actor *uuid.UUID, action, entity, entityID string, before, after any) error {
+	var beforeJSON, afterJSON []byte
+	var err error
+
+	if before != nil {
+		if beforeJSON, err = json.Marshal(before); err != nil {
+			return err
+		}
+	}
+	if after != nil {
+		if afterJSON, err = json.Marshal(after); err != nil {
+			return err
+		}
+	}
+
+	_, err = q.Exec(ctx, `
+		insert into audit_log (actor_id, action, entity, entity_id, before, after)
+		values ($1, $2, $3, $4, $5, $6)`,
+		actor, action, entity, entityID, beforeJSON, afterJSON)
+	return err
+}
+
+// ListFilter narrows the log. Every field is optional, so one screen can answer
+// "what happened to this student" and "what did this person do".
+type ListFilter struct {
+	Entity   string
+	EntityID string
+	ActorID  *uuid.UUID
+	Action   string
+	AfterID  *int64
+	Limit    int
+}
+
+// List returns the log newest first, cursor paginated.
+func (r *Audit) List(ctx context.Context, f ListFilter) ([]Entry, error) {
+	if f.Limit <= 0 || f.Limit > 200 {
+		f.Limit = 50
+	}
+
+	rows, err := r.db.Query(ctx, `
+		select a.id, a.actor_id, coalesce(u.full_name, ''), a.action,
+		       a.entity, a.entity_id, a.before, a.after, a.at
+		from audit_log a
+		left join users u on u.id = a.actor_id
+		where ($1 = '' or a.entity = $1)
+		  and ($2 = '' or a.entity_id = $2)
+		  and ($3::uuid is null or a.actor_id = $3)
+		  and ($4 = '' or a.action = $4)
+		  and ($5::bigint is null or a.id < $5)
+		order by a.id desc
+		limit $6`,
+		f.Entity, f.EntityID, f.ActorID, f.Action, f.AfterID, f.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]Entry, 0, f.Limit)
+	for rows.Next() {
+		var e Entry
+		if err := rows.Scan(&e.ID, &e.ActorID, &e.ActorName, &e.Action,
+			&e.Entity, &e.EntityID, &e.Before, &e.After, &e.At); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// Actions is the filter's vocabulary: every action the services write.
+func (r *Audit) Actions(ctx context.Context) ([]string, error) {
+	rows, err := r.db.Query(ctx, `select distinct action from audit_log order by action`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}

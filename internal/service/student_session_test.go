@@ -1,0 +1,535 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/time/rate"
+
+	"github.com/warwick/checkin/internal/domain"
+	"github.com/warwick/checkin/internal/errs"
+	"github.com/warwick/checkin/internal/qr"
+	"github.com/warwick/checkin/internal/store"
+)
+
+// The session rules are the promise the product makes to a student: a scan
+// lasts one class, a login is remembered. These tests use a real database and
+// an injected clock, because an expiry is a comparison against a time, not a
+// field to assert.
+//
+// TEST_DATABASE_URL is required, exactly as for the award race test. Without it
+// the tests skip, so a developer without Postgres still gets a green suite.
+
+type testClock struct{ at time.Time }
+
+func (c *testClock) now() time.Time { return c.at }
+
+func sessionService(t *testing.T, pool *pgxpool.Pool, clock *testClock) *Student {
+	t.Helper()
+	db := store.New(pool)
+	gen := qr.New([]byte("test-secret-test-secret-test-secret"), 45*time.Second)
+	s := NewStudent(db, gen, nil, 30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour)
+	s.now = clock.now
+	s.limiter.now = clock.now
+	return s
+}
+
+// nextWCode returns a six-digit W-code nobody has used in this test database.
+func nextWCode(t *testing.T, pool *pgxpool.Pool) string {
+	t.Helper()
+	var n int64
+	if err := pool.QueryRow(context.Background(),
+		`select nextval('test_wcode_seq')`).Scan(&n); err != nil {
+		t.Fatalf("wcode sequence: %v", err)
+	}
+	return fmt.Sprintf("W%06d", n%1000000)
+}
+
+// newSessionStudent inserts a fresh student so repeated runs never collide.
+func newSessionStudent(t *testing.T, pool *pgxpool.Pool, phone string) (uuid.UUID, string) {
+	t.Helper()
+	for attempt := 0; ; attempt++ {
+		wcode := nextWCode(t, pool)
+		var id uuid.UUID
+		err := pool.QueryRow(context.Background(), `
+			insert into students (wcode, first_name_en, last_name_en, phone)
+			values ($1, 'Session', 'Test', nullif($2, '')) returning id`,
+			wcode, phone).Scan(&id)
+		if err == nil {
+			return id, wcode
+		}
+		if !store.IsUniqueViolation(err, "students_wcode_key") || attempt >= 5 {
+			t.Fatalf("student: %v", err)
+		}
+	}
+}
+
+func countSessions(t *testing.T, pool *pgxpool.Pool, studentID uuid.UUID, kind string) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), `
+		select count(*) from student_sessions where student_id = $1 and kind = $2`,
+		studentID, kind).Scan(&n); err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	return n
+}
+
+func TestScanSessionIsFixedAtThirtyMinutes(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
+	svc := sessionService(t, pool, clock)
+	studentID, _ := newSessionStudent(t, pool, "")
+
+	identified, err := svc.newSession(ctx, store.SessionScan, studentID, "10.0.0.1", "test")
+	if err != nil {
+		t.Fatalf("create scan session: %v", err)
+	}
+	if identified.Kind != store.SessionScan {
+		t.Fatalf("kind: got %q, want %q", identified.Kind, store.SessionScan)
+	}
+
+	hash := store.HashToken(identified.Token)
+	var firstExpiry time.Time
+	if err := pool.QueryRow(ctx, `select expires_at from student_sessions where token_hash = $1`, hash).
+		Scan(&firstExpiry); err != nil {
+		t.Fatalf("read expiry: %v", err)
+	}
+
+	clock.at = clock.at.Add(29 * time.Minute)
+	for i := 0; i < 3; i++ {
+		if _, _, err := svc.Authenticate(ctx, identified.Token); err != nil {
+			t.Fatalf("authenticate at 29m (call %d): %v", i, err)
+		}
+	}
+
+	var afterCalls time.Time
+	if err := pool.QueryRow(ctx, `select expires_at from student_sessions where token_hash = $1`, hash).
+		Scan(&afterCalls); err != nil {
+		t.Fatalf("read expiry after use: %v", err)
+	}
+	if !afterCalls.Equal(firstExpiry) {
+		t.Fatalf("scan expiry moved: got %s, want %s", afterCalls, firstExpiry)
+	}
+
+	// The kind guard in Renew is what makes the next assertion true. Remove it
+	// and this test fails, which is the point of testing a promise.
+	if _, renewed, err := svc.Renew(ctx, identified.Token); err != nil {
+		t.Fatalf("renew scan: %v", err)
+	} else if renewed {
+		t.Fatal("a scan session was renewed; its 30 minutes must be fixed")
+	}
+
+	clock.at = clock.at.Add(2 * time.Minute)
+	_, _, err = svc.Authenticate(ctx, identified.Token)
+	if err == nil || errs.As(err).Code != errs.CodeUnauthenticated {
+		t.Fatalf("scan at 31m: got %v, want UNAUTHENTICATED", err)
+	}
+}
+
+func TestLoginSlidesAndHasAnAbsoluteCap(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
+	svc := sessionService(t, pool, clock)
+	studentID, _ := newSessionStudent(t, pool, "")
+
+	identified, err := svc.newSession(ctx, store.SessionLogin, studentID, "", "")
+	if err != nil {
+		t.Fatalf("create login session: %v", err)
+	}
+	created := clock.at
+
+	clock.at = created.Add(179 * 24 * time.Hour)
+	if _, _, err := svc.Authenticate(ctx, identified.Token); err != nil {
+		t.Fatalf("login at 179 days: %v", err)
+	}
+
+	expiry, renewed, err := svc.Renew(ctx, identified.Token)
+	if err != nil {
+		t.Fatalf("renew: %v", err)
+	}
+	if !renewed {
+		t.Fatal("a login with a day left was not renewed")
+	}
+	if want := clock.at.Add(180 * 24 * time.Hour); !expiry.Equal(want) {
+		t.Fatalf("renewed expiry: got %s, want %s", expiry, want)
+	}
+
+	// A second call inside the same hour is throttled by the row itself.
+	if _, again, err := svc.Renew(ctx, identified.Token); err != nil {
+		t.Fatalf("second renew: %v", err)
+	} else if again {
+		t.Fatal("renew ran twice inside the refresh interval")
+	}
+
+	// The absolute cap is five years from creation, not five years from the
+	// last renewal.
+	clock.at = created.Add(5*365*24*time.Hour + time.Second)
+	if _, _, err := svc.Authenticate(ctx, identified.Token); err == nil {
+		t.Fatal("a login outlived its absolute cap")
+	}
+}
+
+// TestRenewNeverExceedsTheAbsoluteCap isolates the least() in the UPDATE: a
+// renewal late in the fifth year must clamp to the cap, not add another window.
+func TestRenewNeverExceedsTheAbsoluteCap(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
+	svc := sessionService(t, pool, clock)
+	studentID, _ := newSessionStudent(t, pool, "")
+
+	token := "cap-" + uuid.NewString()
+	created := clock.at
+	cap := created.Add(5 * 365 * 24 * time.Hour)
+	if err := svc.sessions.Create(ctx, store.StudentSession{
+		Hash: store.HashToken(token), StudentID: studentID, Kind: store.SessionLogin,
+		ExpiresAt: cap.Add(-24 * time.Hour), AbsoluteExpiresAt: cap,
+	}); err != nil {
+		t.Fatalf("create near-cap login: %v", err)
+	}
+
+	clock.at = cap.Add(-25 * time.Hour)
+	expiry, renewed, err := svc.Renew(ctx, token)
+	if err != nil {
+		t.Fatalf("renew: %v", err)
+	}
+	if !renewed {
+		t.Fatal("a login with a day left was not renewed")
+	}
+	if !expiry.Equal(cap) {
+		t.Fatalf("renewed expiry: got %s, want the cap %s", expiry, cap)
+	}
+
+	// At the cap there is nothing left to extend, so the row is not rewritten.
+	clock.at = cap.Add(-23 * time.Hour)
+	if _, again, err := svc.Renew(ctx, token); err != nil {
+		t.Fatalf("renew at cap: %v", err)
+	} else if again {
+		t.Fatal("a capped session was rewritten")
+	}
+
+	clock.at = cap.Add(time.Second)
+	if _, _, err := svc.Authenticate(ctx, token); err == nil {
+		t.Fatal("a login outlived its absolute cap")
+	}
+}
+
+func TestLoginIsRememberedAndStoredHashed(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
+	svc := sessionService(t, pool, clock)
+	studentID, wcode := newSessionStudent(t, pool, "0812345678")
+
+	identified, err := svc.Login(ctx, wcode, "0812345678", "10.0.0.1", "test-agent")
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	if identified.Kind != store.SessionLogin {
+		t.Fatalf("kind: got %q, want %q", identified.Kind, store.SessionLogin)
+	}
+
+	var raw, hashed int
+	if err := pool.QueryRow(ctx,
+		`select count(*) from student_sessions where token_hash = $1`, identified.Token).
+		Scan(&raw); err != nil {
+		t.Fatalf("raw count: %v", err)
+	}
+	if err := pool.QueryRow(ctx,
+		`select count(*) from student_sessions where token_hash = $1`, store.HashToken(identified.Token)).
+		Scan(&hashed); err != nil {
+		t.Fatalf("hash count: %v", err)
+	}
+	if raw != 0 || hashed != 1 {
+		t.Fatalf("token at rest: raw=%d hashed=%d, want raw=0 hashed=1", raw, hashed)
+	}
+
+	// The login retires the scan capability this browser held. A fresh student
+	// has none, so this also proves the delete is scoped to scan rows.
+	if n := countSessions(t, pool, studentID, store.SessionScan); n != 0 {
+		t.Fatalf("scan rows after login: got %d, want 0", n)
+	}
+}
+
+func TestLoginRetiresAnExistingScanSession(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
+	svc := sessionService(t, pool, clock)
+	studentID, wcode := newSessionStudent(t, pool, "0812345678")
+
+	if _, err := svc.newSession(ctx, store.SessionScan, studentID, "", ""); err != nil {
+		t.Fatalf("scan session: %v", err)
+	}
+	if n := countSessions(t, pool, studentID, store.SessionScan); n != 1 {
+		t.Fatalf("scan rows before login: got %d, want 1", n)
+	}
+
+	if _, err := svc.Login(ctx, wcode, "0812345678", "", ""); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	if n := countSessions(t, pool, studentID, store.SessionScan); n != 0 {
+		t.Fatalf("scan rows after login: got %d, want 0", n)
+	}
+	if n := countSessions(t, pool, studentID, store.SessionLogin); n != 1 {
+		t.Fatalf("login rows: got %d, want 1", n)
+	}
+}
+
+func TestScanReusesALoginInsteadOfMintingAnOrphan(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
+	svc := sessionService(t, pool, clock)
+	fx := newRaceFixture(t, pool, nil)
+
+	var wcode string
+	if err := pool.QueryRow(ctx, `select wcode from students where id = $1`, fx.studentID).
+		Scan(&wcode); err != nil {
+		t.Fatalf("wcode: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into qr_rotations (session_id, rotation, issued_at, expires_at)
+		values ($1, 0, $2, $3)`, fx.sessionID, clock.at, clock.at.Add(45*time.Second)); err != nil {
+		t.Fatalf("rotation: %v", err)
+	}
+	token := svc.qr.Issue(fx.sessionID, 0, clock.at)
+
+	login, err := svc.newSession(ctx, store.SessionLogin, fx.studentID, "", "")
+	if err != nil {
+		t.Fatalf("login session: %v", err)
+	}
+
+	identified, err := svc.Identify(ctx, token, wcode, "10.0.0.1", "test", login.Token)
+	if err != nil {
+		t.Fatalf("identify: %v", err)
+	}
+	if identified.Token != login.Token {
+		t.Fatal("scan replaced a live login instead of reusing it")
+	}
+	if identified.Kind != store.SessionLogin {
+		t.Fatalf("kind: got %q, want %q", identified.Kind, store.SessionLogin)
+	}
+	if n := countSessions(t, pool, fx.studentID, store.SessionLogin); n != 1 {
+		t.Fatalf("login rows: got %d, want 1", n)
+	}
+	if n := countSessions(t, pool, fx.studentID, store.SessionScan); n != 0 {
+		t.Fatalf("orphan scan rows: got %d, want 0", n)
+	}
+}
+
+func TestRenewIsRaceSafeAndThrottled(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
+	svc := sessionService(t, pool, clock)
+	studentID, _ := newSessionStudent(t, pool, "")
+
+	identified, err := svc.newSession(ctx, store.SessionLogin, studentID, "", "")
+	if err != nil {
+		t.Fatalf("login session: %v", err)
+	}
+	created := clock.at
+
+	// Outside the refresh interval, nothing should be written.
+	if _, renewed, err := svc.Renew(ctx, identified.Token); err != nil || renewed {
+		t.Fatalf("renew at creation: renewed=%v err=%v, want false", renewed, err)
+	}
+
+	clock.at = created.Add(2 * time.Hour)
+
+	const racers = 16
+	var renewedCount int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < racers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, renewed, err := svc.Renew(ctx, identified.Token); err == nil && renewed {
+				atomic.AddInt32(&renewedCount, 1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if got := atomic.LoadInt32(&renewedCount); got != 1 {
+		t.Fatalf("concurrent renewals that wrote: got %d, want 1", got)
+	}
+}
+
+func TestPurgeRemovesBothKinds(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
+	svc := sessionService(t, pool, clock)
+	studentID, _ := newSessionStudent(t, pool, "")
+
+	if _, err := svc.newSession(ctx, store.SessionScan, studentID, "", ""); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if _, err := svc.newSession(ctx, store.SessionLogin, studentID, "", ""); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+
+	clock.at = clock.at.Add(31 * time.Minute)
+	if _, err := svc.sessions.Purge(ctx, clock.at); err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+	if n := countSessions(t, pool, studentID, store.SessionScan); n != 0 {
+		t.Fatalf("scan rows after purge: got %d, want 0", n)
+	}
+	if n := countSessions(t, pool, studentID, store.SessionLogin); n != 1 {
+		t.Fatalf("login rows after purge: got %d, want 1", n)
+	}
+
+	// An abandoned login dies at its absolute cap, not at its sliding window.
+	if _, err := pool.Exec(ctx,
+		`update student_sessions set absolute_expires_at = $2 where student_id = $1`,
+		studentID, clock.at.Add(-time.Minute)); err != nil {
+		t.Fatalf("age login: %v", err)
+	}
+	if _, err := svc.sessions.Purge(ctx, clock.at); err != nil {
+		t.Fatalf("purge capped: %v", err)
+	}
+	if n := countSessions(t, pool, studentID, store.SessionLogin); n != 0 {
+		t.Fatalf("capped login rows: got %d, want 0", n)
+	}
+}
+
+func TestSignOutEndsTheSession(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
+	svc := sessionService(t, pool, clock)
+	studentID, _ := newSessionStudent(t, pool, "")
+
+	identified, err := svc.newSession(ctx, store.SessionLogin, studentID, "", "")
+	if err != nil {
+		t.Fatalf("login session: %v", err)
+	}
+	if err := svc.SignOut(ctx, identified.Token); err != nil {
+		t.Fatalf("sign out: %v", err)
+	}
+	if _, _, err := svc.Authenticate(ctx, identified.Token); err == nil {
+		t.Fatal("a signed-out token still authenticated")
+	}
+}
+
+func TestExpiredAccountIsRefused(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
+	svc := sessionService(t, pool, clock)
+	studentID, wcode := newSessionStudent(t, pool, "0812345678")
+
+	if _, err := pool.Exec(ctx,
+		`update students set expires_at = $2 where id = $1`,
+		studentID, clock.at.Add(-time.Hour)); err != nil {
+		t.Fatalf("expire student: %v", err)
+	}
+
+	if _, err := svc.Login(ctx, wcode, "0812345678", "", ""); err == nil ||
+		errs.As(err).Code != errs.CodeAccountExpired {
+		t.Fatalf("login for an expired account: got %v, want ACCOUNT_EXPIRED", err)
+	}
+
+	// A session minted before the expiry must stop working too.
+	scan, err := svc.newSession(ctx, store.SessionScan, studentID, "", "")
+	if err != nil {
+		t.Fatalf("scan session: %v", err)
+	}
+	if _, _, err := svc.Authenticate(ctx, scan.Token); err == nil ||
+		errs.As(err).Code != errs.CodeAccountExpired {
+		t.Fatalf("authenticate for an expired account: got %v, want ACCOUNT_EXPIRED", err)
+	}
+}
+
+// TestLoginCheckInRecordsItsSource makes the two doors distinguishable in the
+// record. Without this, the page's claim that a login proves presence less has
+// no evidence behind it.
+func TestLoginCheckInRecordsItsSource(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	attend := newRaceAttendance(pool)
+	fx := newRaceFixture(t, pool, nil)
+
+	student := domain.Student{ID: fx.studentID, IsActive: true}
+	if _, err := attend.CheckIn.Class(ctx, fx.sessionID, student); err != nil {
+		t.Fatalf("check in: %v", err)
+	}
+
+	var source string
+	if err := pool.QueryRow(ctx,
+		`select source from checkins where session_id = $1 and student_id = $2`,
+		fx.sessionID, fx.studentID).Scan(&source); err != nil {
+		t.Fatalf("read source: %v", err)
+	}
+	if source != "login" {
+		t.Fatalf("source: got %q, want %q", source, "login")
+	}
+}
+
+// TestTerminationEndsSessions closes the account and the device in one act.
+func TestTerminationEndsSessions(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
+	svc := sessionService(t, pool, clock)
+	studentID, _ := newSessionStudent(t, pool, "0812345678")
+
+	if _, err := svc.newSession(ctx, store.SessionLogin, studentID, "", ""); err != nil {
+		t.Fatalf("login session: %v", err)
+	}
+	if n := countSessions(t, pool, studentID, store.SessionLogin); n != 1 {
+		t.Fatalf("login rows before termination: got %d, want 1", n)
+	}
+
+	admin := NewAdmin(store.New(pool))
+	if err := admin.Terminate(ctx, studentID); err != nil {
+		t.Fatalf("terminate: %v", err)
+	}
+	if n := countSessions(t, pool, studentID, store.SessionLogin); n != 0 {
+		t.Fatalf("login rows after termination: got %d, want 0", n)
+	}
+}
+
+// TestLoginLimiterIsPerKey is the regression for the school-wide bucket: two
+// people, or the same person from two IPs, must not share ten attempts.
+func TestLoginLimiterIsPerKey(t *testing.T) {
+	clock := &testClock{at: time.Unix(0, 0)}
+	l := newLoginLimiter(clock.now)
+	l.perKey = 1 // one attempt a minute, for a readable test
+	l.burst = 2
+	l.global = rate.NewLimiter(rate.Inf, 10)
+
+	if !l.Allow("10.0.0.1", "W123456") || !l.Allow("10.0.0.1", "W123456") {
+		t.Fatal("first two attempts for one key were refused")
+	}
+	if l.Allow("10.0.0.1", "W123456") {
+		t.Fatal("a third attempt passed a burst of two")
+	}
+	// Each dimension is enforced on its own, so a new IP cannot rescue an
+	// exhausted W-code, and a new W-code cannot rescue an exhausted IP.
+	if l.Allow("10.0.0.2", "W123456") {
+		t.Fatal("an exhausted W-code was rescued by a new IP")
+	}
+	if l.Allow("10.0.0.1", "W654321") {
+		t.Fatal("an exhausted IP was rescued by a new W-code")
+	}
+	// A pair with headroom on both dimensions still passes.
+	if !l.Allow("10.0.0.3", "W654321") {
+		t.Fatal("an independent pair was throttled by someone else's bucket")
+	}
+}

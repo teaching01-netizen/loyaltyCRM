@@ -1,0 +1,1449 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Student Slide — architecture &amp; user flow</title>
+<style>
+  :root {
+    --canvas: #fbfbfd;
+    --surface: #ffffff;
+    --subtle: #f5f5f7;
+    --line: #e6e6eb;
+    --muted: #86868b;
+    --body: #424245;
+    --ink: #1d1d1f;
+    --blue: #0066cc;
+    --blue-soft: #eef5fd;
+    --red: #d70015;
+
+    --radius-sm: 8px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --radius-xl: 20px;
+
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+
+    --shadow: 0 1px 2px rgba(0, 0, 0, .04);
+    color-scheme: light;
+  }
+
+  * { box-sizing: border-box; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    margin: 0;
+    background: var(--canvas);
+    color: var(--ink);
+    font-family: var(--font-ui);
+    font-size: 16px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+  .wrap {
+    width: 100%;
+    max-width: 1060px;
+    margin: 0 auto;
+    padding: 0 24px;
+  }
+
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+  code, .chip {
+    font-family: var(--font-mono);
+    font-size: .82em;
+    background: var(--subtle);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 2px 6px;
+    white-space: nowrap;
+    color: var(--ink);
+  }
+
+  /* ---------- hero ---------- */
+
+  .hero {
+    padding: 88px 0 56px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+  }
+
+  .eyebrow {
+    margin: 0 0 18px;
+    font-size: 13px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .hero h1 {
+    margin: 0;
+    font-size: clamp(2.5rem, 6vw, 4rem);
+    line-height: 1.02;
+    letter-spacing: -.045em;
+    font-weight: 600;
+    max-width: 16ch;
+  }
+
+  .hero h1 em { font-style: normal; color: var(--blue); }
+
+  .lede {
+    margin: 24px 0 0;
+    max-width: 60ch;
+    font-size: 18px;
+    line-height: 1.6;
+    color: var(--body);
+  }
+
+  .facts {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 1px;
+    margin: 44px 0 0;
+    padding: 0;
+    list-style: none;
+    background: var(--line);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+  }
+
+  .facts li {
+    background: var(--surface);
+    padding: 18px 20px;
+  }
+
+  .facts b {
+    display: block;
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: -.02em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .facts span {
+    display: block;
+    margin-top: 2px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  /* ---------- toc ---------- */
+
+  .toc {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: rgba(251, 251, 253, .92);
+    backdrop-filter: saturate(180%) blur(12px);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .toc ul {
+    display: flex;
+    gap: 4px;
+    margin: 0;
+    padding: 10px 24px;
+    list-style: none;
+    overflow-x: auto;
+    scrollbar-width: none;
+    max-width: 1060px;
+    margin: 0 auto;
+  }
+
+  .toc ul::-webkit-scrollbar { display: none; }
+
+  .toc a {
+    display: block;
+    padding: 5px 10px;
+    border-radius: 999px;
+    font-size: 13px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .toc a:hover { background: var(--subtle); color: var(--ink); text-decoration: none; }
+
+  /* ---------- sections ---------- */
+
+  section { padding: 72px 0; border-bottom: 1px solid var(--line); }
+
+  .sec-head {
+    display: flex;
+    align-items: baseline;
+    gap: 14px;
+    margin-bottom: 10px;
+  }
+
+  .sec-num {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  h2 {
+    margin: 0;
+    font-size: clamp(1.5rem, 3.2vw, 2rem);
+    line-height: 1.15;
+    letter-spacing: -.03em;
+    font-weight: 600;
+  }
+
+  .sub {
+    margin: 0 0 36px;
+    max-width: 68ch;
+    font-size: 16px;
+    color: var(--body);
+  }
+
+  h3 {
+    margin: 0 0 8px;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -.01em;
+  }
+
+  p { margin: 0 0 14px; }
+  p:last-child { margin-bottom: 0; }
+
+  /* ---------- diagram: two doors ---------- */
+
+  .doors {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+  }
+
+  .door {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    padding: 22px;
+    box-shadow: var(--shadow);
+  }
+
+  .door .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 12px;
+  }
+
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink); }
+  .dot.blue { background: var(--blue); }
+
+  .door h3 { font-size: 18px; letter-spacing: -.02em; }
+
+  .door .route {
+    display: block;
+    margin: 8px 0 12px;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    color: var(--blue);
+  }
+
+  .door p { font-size: 14px; color: var(--body); }
+
+  .door .needs {
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  .join {
+    display: grid;
+    place-items: center;
+    gap: 6px;
+    padding: 22px 0 18px;
+    color: var(--muted);
+    font-size: 12px;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+  }
+
+  .join svg { display: block; }
+
+  .core {
+    background: var(--ink);
+    color: #fff;
+    border-radius: var(--radius-lg);
+    padding: 24px 26px;
+    display: grid;
+    grid-template-columns: 1.2fr 1fr;
+    gap: 24px;
+    align-items: center;
+  }
+
+  .core h3 { color: #fff; font-size: 17px; }
+  .core p { color: rgba(255, 255, 255, .68); font-size: 14px; margin: 0; }
+
+  .core .layers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: flex-end;
+  }
+
+  .core .layers span {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: rgba(255, 255, 255, .86);
+    border: 1px solid rgba(255, 255, 255, .22);
+    border-radius: 999px;
+    padding: 4px 10px;
+  }
+
+  /* ---------- flow lists ---------- */
+
+  .flow {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    counter-reset: step;
+    display: grid;
+    gap: 0;
+  }
+
+  .flow > li {
+    position: relative;
+    display: grid;
+    grid-template-columns: 34px 1fr;
+    gap: 16px;
+    padding: 0 0 26px;
+  }
+
+  .flow > li:last-child { padding-bottom: 0; }
+
+  .flow > li::before {
+    counter-increment: step;
+    content: counter(step);
+    position: relative;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    margin-top: 2px;
+    border-radius: 50%;
+    background: var(--surface);
+    border: 1px solid var(--ink);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--ink);
+  }
+
+  .flow > li::after {
+    content: "";
+    position: absolute;
+    left: 13px;
+    top: 30px;
+    bottom: 0;
+    width: 1px;
+    background: var(--line);
+  }
+
+  .flow > li:last-child::after { display: none; }
+
+  .flow .what { font-weight: 600; font-size: 15px; }
+  .flow .api {
+    display: inline-block;
+    margin: 5px 0 6px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--blue);
+  }
+  .flow .why { font-size: 14px; color: var(--body); margin: 0; }
+
+  /* ---------- pipeline ---------- */
+
+  .pipeline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .pipeline li {
+    flex: 1 1 128px;
+    min-width: 128px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    padding: 12px 14px;
+    position: relative;
+  }
+
+  .pipeline li:not(:last-child)::after {
+    content: "→";
+    position: absolute;
+    right: -13px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--muted);
+    font-size: 13px;
+    z-index: 2;
+    background: var(--canvas);
+    padding: 0 2px;
+  }
+
+  .pipeline .k {
+    display: block;
+    font-size: 11px;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 3px;
+  }
+
+  .pipeline .v { font-size: 13.5px; font-weight: 500; }
+
+  .pipeline li.own { border-color: var(--blue); background: var(--blue-soft); }
+  .pipeline li.db { background: var(--ink); border-color: var(--ink); }
+  .pipeline li.db .v { color: #fff; }
+  .pipeline li.db .k { color: rgba(255, 255, 255, .55); }
+
+  .note {
+    margin-top: 18px;
+    padding: 14px 16px;
+    border-left: 2px solid var(--blue);
+    background: var(--blue-soft);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    font-size: 14px;
+    color: var(--body);
+  }
+
+  .note b { color: var(--ink); font-weight: 600; }
+
+  /* ---------- tables ---------- */
+
+  .table-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 14px; min-width: 560px; }
+
+  th {
+    text-align: left;
+    font-size: 11px;
+    letter-spacing: .07em;
+    text-transform: uppercase;
+    color: var(--muted);
+    font-weight: 500;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+  }
+
+  td {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+    color: var(--body);
+  }
+
+  tr:last-child td { border-bottom: 0; }
+  td.mono { font-family: var(--font-mono); font-size: 12.5px; color: var(--ink); white-space: nowrap; }
+  td.thai { color: var(--ink); }
+  td:first-child { color: var(--ink); }
+
+  .pill {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: .03em;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .pill.pub { color: var(--blue); border-color: rgba(0, 102, 204, .3); background: var(--blue-soft); }
+  .pill.ses { color: var(--ink); border-color: var(--line); background: var(--subtle); }
+
+  /* ---------- table cards ---------- */
+
+  .tables {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+  }
+
+  .table-card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    padding: 16px;
+  }
+
+  .table-card h4 {
+    margin: 0 0 10px;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .table-card ul { margin: 0; padding: 0; list-style: none; }
+
+  .table-card li {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 4px 0;
+    font-size: 12px;
+    border-bottom: 1px dotted var(--line);
+    color: var(--body);
+  }
+
+  .table-card li:last-child { border-bottom: 0; }
+  .table-card li span:first-child { font-family: var(--font-mono); color: var(--muted); }
+  .table-card li span:last-child { text-align: right; }
+
+  .tables-foot {
+    margin-top: 14px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  /* ---------- rules ---------- */
+
+  .rules {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1px;
+    background: var(--line);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .rules li {
+    background: var(--surface);
+    padding: 22px;
+  }
+
+  .rules .n {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 8px;
+  }
+
+  .rules h3 { font-size: 15px; margin-bottom: 6px; }
+  .rules p { font-size: 13.5px; color: var(--body); margin: 0; }
+
+  /* ---------- phone mocks ---------- */
+
+  .phones {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px;
+    align-items: start;
+  }
+
+  .phone-wrap { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+
+  .phone {
+    width: 100%;
+    max-width: 268px;
+    min-height: 430px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 30px;
+    padding: 22px 20px 24px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, .05);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .phone .url {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--muted);
+    text-align: center;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 18px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .phone .kicker { font-size: 12px; color: var(--muted); }
+  .phone .big {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 64px;
+    line-height: .95;
+    letter-spacing: -.045em;
+    margin: 8px 0 0;
+  }
+  .phone .class { font-size: 14px; font-weight: 500; margin-top: 12px; color: var(--ink); }
+  .phone .bal { font-family: var(--font-mono); font-size: 22px; margin-top: 22px; letter-spacing: -.02em; }
+  .phone .cap { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .phone .div { border-top: 1px solid var(--line); margin: 22px 0 14px; }
+  .phone .near-label { font-size: 12px; color: var(--muted); }
+  .phone .near { font-size: 14px; font-weight: 500; margin-top: 4px; }
+  .phone .away { font-size: 13px; color: var(--blue); margin-top: 3px; }
+
+  .phone .row { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .phone .row:last-child { border-bottom: 0; }
+  .phone .row .grow { flex: 1; min-width: 0; }
+  .phone .row .name { font-size: 14px; font-weight: 500; }
+  .phone .row .meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+  .phone .btn {
+    display: inline-grid;
+    place-items: center;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 7px;
+    background: var(--ink);
+    color: #fff;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .phone .quiet { font-size: 12px; color: var(--muted); }
+  .phone .switcher {
+    display: flex;
+    gap: 4px;
+    background: var(--subtle);
+    padding: 4px;
+    border-radius: 9px;
+    margin: 18px 0 6px;
+  }
+  .phone .switcher span {
+    flex: 1;
+    text-align: center;
+    font-size: 11.5px;
+    padding: 5px 0;
+    border-radius: 6px;
+    color: var(--muted);
+  }
+  .phone .switcher .on { background: var(--surface); color: var(--ink); font-weight: 500; }
+
+  .phone .bag-title { font-size: 12px; color: var(--muted); }
+  .phone .bag-obj {
+    margin-top: 16px;
+    padding: 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+  }
+  .phone .bag-obj .where { font-size: 13px; color: var(--ink); }
+  .phone .bag-obj .hours { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .phone .bag-obj .vname { font-size: 13px; font-weight: 500; margin-top: 12px; }
+  .phone .bag-obj .when { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .phone .bag-obj .cancel { font-size: 11.5px; color: var(--red); margin-top: 10px; }
+
+  .phone .check {
+    width: 22px; height: 22px;
+    border-radius: 50%;
+    background: var(--ink);
+    display: inline-grid;
+    place-items: center;
+    margin-right: 7px;
+    vertical-align: -5px;
+  }
+
+  .phone-caption { max-width: 260px; text-align: center; }
+  .phone-caption b { display: block; font-size: 14px; margin-bottom: 3px; }
+  .phone-caption span { font-size: 12.5px; color: var(--muted); }
+
+  /* ---------- code map ---------- */
+
+  .map {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+  }
+
+  .map-col {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    padding: 20px;
+  }
+
+  .map-col h3 {
+    font-size: 12px;
+    letter-spacing: .07em;
+    text-transform: uppercase;
+    color: var(--muted);
+    font-weight: 500;
+    margin-bottom: 14px;
+  }
+
+  .map-col dl { margin: 0; display: grid; gap: 12px; }
+
+  .map-col dt {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .map-col dd { margin: 2px 0 0; font-size: 13px; color: var(--body); }
+
+  /* ---------- footer ---------- */
+
+  footer {
+    padding: 40px 0 64px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  footer p { margin-bottom: 6px; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; }
+
+  /* ---------- responsive ---------- */
+
+  @media (max-width: 860px) {
+    .facts { grid-template-columns: 1fr 1fr; }
+    .doors { grid-template-columns: 1fr; }
+    .core { grid-template-columns: 1fr; }
+    .core .layers { justify-content: flex-start; }
+    .tables { grid-template-columns: 1fr 1fr; }
+    .rules { grid-template-columns: 1fr; }
+    .phones { grid-template-columns: 1fr; justify-items: center; }
+    .phone-wrap { width: 100%; }
+    .map { grid-template-columns: 1fr; }
+  }
+
+  @media (max-width: 560px) {
+    .hero { padding: 56px 0 40px; }
+    section { padding: 52px 0; }
+    .facts { grid-template-columns: 1fr 1fr; }
+    .tables { grid-template-columns: 1fr; }
+    .pipeline li { flex: 1 1 100%; }
+    .pipeline li:not(:last-child)::after {
+      content: "↓";
+      right: auto;
+      left: 50%;
+      top: auto;
+      bottom: -15px;
+      transform: translateX(-50%);
+    }
+    .pipeline { gap: 16px; }
+  }
+
+  @media print {
+    .toc { display: none; }
+    body { background: #fff; }
+    section { break-inside: avoid; padding: 32px 0; }
+    .phone { box-shadow: none; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="eyebrow">Check-in · Student surface</p>
+    <h1>The student slide, <em>explained.</em></h1>
+    <p class="lede">
+      How a student gets from a QR code on a classroom screen (or a phone number at home)
+      to a check-in, a points balance and a reward — and what happens inside the system
+      between each tap.
+    </p>
+    <ul class="facts">
+      <li><b>2</b><span>doors in: QR token, number + phone</span></li>
+      <li><b>1</b><span>attendance core both doors share</span></li>
+      <li><b>0</b><span>passwords a student must remember</span></li>
+      <li><b>0</b><span>SSE streams; the slide is plain queries</span></li>
+    </ul>
+  </div>
+</header>
+
+<nav class="toc" aria-label="Sections">
+  <ul>
+    <li><a href="#map">The map</a></li>
+    <li><a href="#account">หนึ่งบัญชี สองประตู</a></li>
+    <li><a href="#scan">Door A · scan</a></li>
+    <li><a href="#login">Door B · login</a></li>
+    <li><a href="#request">Inside a request</a></li>
+    <li><a href="#state">Where state lives</a></li>
+    <li><a href="#rules">Rules</a></li>
+    <li><a href="#errors">Failures</a></li>
+    <li><a href="#screens">Screens</a></li>
+    <li><a href="#code">Code map</a></li>
+  </ul>
+</nav>
+
+<main>
+
+  <!-- 1 -->
+  <section id="map">
+    <div class="wrap">
+      <div class="sec-head"><span class="sec-num">01</span><h2>Two doors, one room</h2></div>
+      <p class="sub">
+        The student surface is not a smaller staff console. It is a separate, public-facing
+        shell — no staff navigation, no staff session — that reaches the same attendance and
+        points services the teacher's room screen uses. That is the whole architecture in one
+        sentence: <strong>different doors, identical rules.</strong>
+      </p>
+
+      <div class="doors">
+        <article class="door">
+          <span class="tag"><span class="dot"></span> Door A · in a corridor</span>
+          <h3>Scan the code the teacher has open</h3>
+          <span class="route">/checkin/:token</span>
+          <p>
+            The QR encodes a short-lived HMAC token. The token is the capability: it names a
+            class, never a student. The student proves who they are once with their W-code.
+          </p>
+          <p class="needs">One field · no password · token TTL + 10s grace · one scan is idempotent</p>
+        </article>
+
+        <article class="door">
+          <span class="tag"><span class="dot blue"></span> Door B · at home</span>
+          <h3>Sign in with student number and phone</h3>
+          <span class="route">/student/login → /student</span>
+          <p>
+            The identity the school already holds: the number on the student card and a phone
+            registered with the office. It exists for points and rewards when no teacher is
+            showing a code.
+          </p>
+          <p class="needs">Same answer for a wrong number and a wrong phone · throttled after 10 tries</p>
+        </article>
+      </div>
+
+      <div class="join" aria-hidden="true">
+        <svg width="18" height="26" viewBox="0 0 18 26" fill="none">
+          <path d="M9 0v22M9 22l-5-5M9 22l5-5" stroke="#86868b" stroke-width="1.2"/>
+        </svg>
+        both issue the same <code style="font-size:11px">student_sid</code> cookie · different lifetimes
+      </div>
+
+      <div class="core">
+        <div>
+          <h3>One attendance core</h3>
+          <p>
+            A check-in by scan and a check-in by login run the same enrolment, session and
+            points rules. There is no second implementation for the second door, so the two
+            can never disagree about who was in class.
+          </p>
+        </div>
+        <div class="layers" aria-label="Stack layers">
+          <span>React 19 · Vite</span>
+          <span>TanStack Query</span>
+          <span>Go · chi</span>
+          <span>service</span>
+          <span>pgx</span>
+          <span>PostgreSQL</span>
+        </div>
+      </div>
+
+      <div class="note">
+        <b>Why the student slide has no live stream.</b> The teacher's room uses SSE because
+        eighteen scans must settle without a refresh. The student page is one person acting on
+        their own tap, so it reads on load, mutates, and re-reads. Adding a socket here would be
+        a second transport earning nothing.
+      </div>
+    </div>
+  </section>
+
+  <!-- 2 -->
+  <section id="account">
+    <div class="wrap">
+      <div class="sec-head"><span class="sec-num">02</span><h2 lang="th">หนึ่งบัญชี สองประตู</h2></div>
+      <p class="sub">
+        <strong>One account, two proofs.</strong> The login is not a second identity and not a
+        safer copy of the scan. Every student has one account — the record the school already
+        holds — and no password to set, reset or forget. The door does not decide who the student
+        is. It decides what the system can prove about them.
+      </p>
+
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr><th>&nbsp;</th><th>A · scan</th><th>B · number + phone</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>ต้องมีอะไร</td>
+              <td>The live code on the teacher's screen (45 seconds by default) and a student number</td>
+              <td>A student number and a phone — the student's own or a parent's</td>
+            </tr>
+            <tr>
+              <td>What the server checks</td>
+              <td>Token signature, rotation and TTL; the class is still open; the number is enrolled on this course; the student is active</td>
+              <td>The number and phone match one record; the student is active. No token, no class</td>
+            </tr>
+            <tr>
+              <td>What it proves well</td>
+              <td>Someone who could see the live code is where that screen is — or was sent it seconds ago</td>
+              <td>This person holds that student's record</td>
+            </tr>
+            <tr>
+              <td>What it cannot prove</td>
+              <td>That the phone belongs to that student. A classmate who knows the number can check them in once, and gains nothing by it</td>
+              <td>That the student is in the room. A live class can be checked into from home, because the server supplies the current rotation itself</td>
+            </tr>
+            <tr>
+              <td>ใช้ตอนไหน</td>
+              <td>In a corridor, during the class, on the way in</td>
+              <td>At home, at night, whenever no code is on a screen</td>
+            </tr>
+            <tr>
+              <td>อายุของ session</td>
+              <td><strong>30 minutes, fixed.</strong> It does not slide: <code>expires_at</code> is written once and no read ever moves it</td>
+              <td><strong>Until the student signs out.</strong> 180 days of idle, renewed on use and capped at five years, so a browser's own cookie cap cannot quietly log them out</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note">
+        <b>The inversion.</b> The door that proves identity more strongly is the door that proves
+        attendance least. A scan proves presence and takes the number on trust; a login proves the
+        number and takes presence on trust. That is why the product needs both, and why neither is
+        the “real” door.
+      </div>
+
+      <div class="doors">
+        <article class="door">
+          <h3>Why the phone sits on the login door</h3>
+          <p>
+            The two doors do not carry the same risk. Faking a scan wins a classmate a check-in
+            they were going to earn anyway, once per class, and the points cannot be transferred.
+            Faking a login spends someone else's balance on a reward, from anywhere, as often as
+            the balance allows. The second factor goes where the money is.
+          </p>
+        </article>
+        <article class="door">
+          <h3>Why the scan still takes one field</h3>
+          <p>
+            Asking for a phone at the scan would add a field and a tap to the one moment that has
+            to take ten seconds, to stop a harm already bounded by
+            <code>(session_id, student_id)</code>. It is a decision, not an omission — recorded as
+            A13 so the next reader does not “fix” it.
+          </p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3 -->
+  <section id="scan">
+    <div class="wrap">
+      <div class="sec-head"><span class="sec-num">03</span><h2>Door A: the scan, step by step</h2></div>
+      <p class="sub">
+        The student points a camera at the classroom screen. Everything after that is the
+        browser asking the Go server five small questions, in order.
+      </p>
+
+      <ol class="flow">
+        <li>
+          <div>
+            <span class="what">The token is opened</span>
+            <span class="api">GET /api/v1/checkin/{token}</span>
+            <p class="why">
+              The page asks what this code is. The server verifies the HMAC, checks the rotation
+              and TTL, and answers with the course and class name — nothing personal, because
+              nobody has proved an identity yet.
+            </p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <span class="what">The student identifies once</span>
+            <span class="api">POST /api/v1/checkin/{token}/identify · { wcode }</span>
+            <p class="why">
+              The W-code is matched to an enrolled student. A short server-side student session is
+              created and set as the <code>student_sid</code> cookie, so the number is not retyped
+              on the next screen or after a reload.
+            </p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <span class="what">The page restores any existing state</span>
+            <span class="api">GET /api/v1/checkin/{token}/me</span>
+            <p class="why">
+              The response carries <code>you</code>: whether this student is already checked in,
+              when, from which source, how many points the class earned and whether they may
+              check in. This is what makes a reload show the arrival instead of the button again.
+            </p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <span class="what">The scan lands</span>
+            <span class="api">POST /api/v1/checkin/{token}/scan</span>
+            <p class="why">
+              The W-code is taken from the session, not the body, so the scan belongs to the phone
+              holding it. The insert is <code>ON CONFLICT DO NOTHING</code>: a first scan is
+              <code>201</code>, a repeat is <code>200</code> with <code>already: true</code>.
+              Class points are credited through the same ledger path as every other award.
+            </p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <span class="what">The room is told after the commit</span>
+            <span class="api">SSE → /api/v1/sessions/{id}/stream</span>
+            <p class="why">
+              The teacher's roster patches in place. The event is published only after the
+              transaction commits; a rollback must never announce a check-in that did not happen.
+            </p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <span class="what">The slide shows distance, not just a balance</span>
+            <span class="api">GET /api/v1/checkin/{token}/rewards</span>
+            <p class="why">
+              Each reward comes back with <code>classes_away</code>, computed from the attendance
+              campaign's points. “อีก 2 คลาส” is a plan; “อีก 30 คะแนน” is a wall. Above five
+              classes the copy falls back to points, because a large class count is also a wall.
+            </p>
+          </div>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- 4 -->
+  <section id="login">
+    <div class="wrap">
+      <div class="sec-head"><span class="sec-num">04</span><h2>Door B: points from home</h2></div>
+      <p class="sub">
+        No QR, no teacher, no class token. The student proves identity with the pair the school
+        already has on file, then sees the classes they can walk into now.
+      </p>
+
+      <ol class="flow">
+        <li>
+          <div>
+            <span class="what">Number and phone</span>
+            <span class="api">POST /api/v1/student/login · { wcode, phone }</span>
+            <p class="why">
+              Either the student's phone or a parent's phone is accepted. A wrong number and a
+              wrong phone return the same 401 with one sentence, so a stranger cannot learn which
+              number exists by comparing answers. Ten attempts, then one every six seconds.
+            </p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <span class="what">The same cookie, a longer life</span>
+            <span class="api">Set-Cookie: student_sid · HttpOnly · SameSite=Lax</span>
+            <p class="why">
+              It is the same cookie the scan issues, with a different lifetime: this copy is
+              remembered on the phone, renewed on every visit until the student signs out, while
+              the scan's copy dies with the class. It reaches no staff endpoint, and a staff session reaches no student
+              endpoint — the two middleware paths are separate on purpose.
+            </p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <span class="what">The home page loads</span>
+            <span class="api">GET /api/v1/student/me</span>
+            <p class="why">
+              The one loud thing is the class that is live now: <code>status: "live"</code>,
+              its points value, and whether the student is already in. Everything else — the
+              balance, the next classes — recedes. If the session expired, the client sends the
+              student back to the login page instead of showing an empty shell.
+            </p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <span class="what">Check in on the chosen class</span>
+            <span class="api">POST /api/v1/student/classes/{sessionID}/checkin</span>
+            <p class="why">
+              No token is involved; the session id is the class the student tapped. The same
+              attendance service runs the enrolment, open/closed and duplicate rules, then returns
+              <code>201</code> for a new check-in or <code>200</code> for one that already exists.
+            </p>
+          </div>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- 5 -->
+  <section id="request">
+    <div class="wrap">
+      <div class="sec-head"><span class="sec-num">05</span><h2>Inside one request</h2></div>
+      <p class="sub">
+        Every student action takes the same path through the Go binary. The slide's own
+        middleware is the student session; CSRF and permissions belong to the staff side.
+      </p>
+
+      <ul class="pipeline">
+        <li><span class="k">Client</span><span class="v">React route</span></li>
+        <li><span class="k">Router</span><span class="v">chi</span></li>
+        <li><span class="k">Guard</span><span class="v">requestID · recoverer</span></li>
+        <li><span class="k">Log</span><span class="v">slog</span></li>
+        <li class="own"><span class="k">Gate</span><span class="v">requireStudent</span></li>
+        <li><span class="k">Handler</span><span class="v">decode · validate</span></li>
+        <li class="own"><span class="k">Rules</span><span class="v">attendance / students</span></li>
+        <li><span class="k">SQL</span><span class="v">store · pgx</span></li>
+        <li class="db"><span class="k">Storage</span><span class="v">PostgreSQL</span></li>
+      </ul>
+
+      <div class="note">
+        <b>A handler does four things and nothing else.</b> Decode, validate, call one service
+        method, encode. `requireStudent` resolves the cookie into a student on the context before
+        the handler runs, which is why no handler reads a cookie itself. Errors leave as
+        problem+json with a stable code — the client owns the Thai sentence.
+      </div>
+    </div>
+  </section>
+
+  <!-- 6 -->
+  <section id="state">
+    <div class="wrap">
+      <div class="sec-head"><span class="sec-num">06</span><h2>Where the state lives</h2></div>
+      <p class="sub">
+        The slide holds almost no state of its own. Identity is a cookie, the class is a token or
+        a session id, and the answers are rows. Reloading loses nothing that matters.
+      </p>
+
+      <div class="tables">
+        <div class="table-card">
+          <h4>students</h4>
+          <ul>
+            <li><span>wcode</span><span>W + 6 digits</span></li>
+            <li><span>full_name</span><span>generated</span></li>
+            <li><span>nickname</span><span>what they see</span></li>
+            <li><span>phone</span><span>login proof</span></li>
+          </ul>
+        </div>
+        <div class="table-card">
+          <h4>attendance_sessions</h4>
+          <ul>
+            <li><span>id</span><span>the class</span></li>
+            <li><span>course_id</span><span>the course</span></li>
+            <li><span>campaign_id</span><span>the point rule</span></li>
+            <li><span>status</span><span>scheduled → closed</span></li>
+          </ul>
+        </div>
+        <div class="table-card">
+          <h4>checkins</h4>
+          <ul>
+            <li><span>session_id</span><span>+ student_id unique</span></li>
+            <li><span>source</span><span>qr · manual · import</span></li>
+            <li><span>qr_rotation</span><span>which code</span></li>
+            <li><span>actor_id / note</span><span>manual only</span></li>
+          </ul>
+        </div>
+        <div class="table-card">
+          <h4>points_ledger</h4>
+          <ul>
+            <li><span>points</span><span>signed, never 0</span></li>
+            <li><span>origin</span><span>class · campaign · …</span></li>
+            <li><span>corrects_entry_id</span><span>undo link</span></li>
+            <li><span>append-only</span><span>trigger enforced</span></li>
+          </ul>
+        </div>
+        <div class="table-card">
+          <h4>point_balances</h4>
+          <ul>
+            <li><span>student_id</span><span>primary key</span></li>
+            <li><span>balance</span><span>check ≥ 0</span></li>
+            <li><span>updated_at</span><span>same transaction</span></li>
+          </ul>
+        </div>
+        <div class="table-card">
+          <h4>redemptions</h4>
+          <ul>
+            <li><span>points</span><span>price snapshot</span></li>
+            <li><span>status</span><span>awaiting → delivered</span></li>
+            <li><span>reason</span><span>required to reject</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <p class="tables-foot">
+        Eight tables, four of them read-only on this surface. The student never writes a balance
+        directly: a check-in or a redemption appends to the ledger and the balance follows in the
+        same transaction. Cancelling a redemption refunds by correction, not by deletion.
+      </p>
+    </div>
+  </section>
+
+  <!-- 7 -->
+  <section id="rules">
+    <div class="wrap">
+      <div class="sec-head"><span class="sec-num">07</span><h2>The rules that hold it together</h2></div>
+      <p class="sub">
+        These are the decisions a future change is most likely to break. Each one is enforced in
+        code or in the database, not only written down.
+      </p>
+
+      <ul class="rules">
+        <li>
+          <span class="n">01</span>
+          <h3>The token is the capability</h3>
+          <p>
+            The QR identifies a class and a rotation, never a student. It is HMAC-signed,
+            short-lived, and grants one kind of action. Leaking it costs one check-in window, not
+            an account.
+          </p>
+        </li>
+        <li>
+          <span class="n">02</span>
+          <h3>A duplicate scan is silent success</h3>
+          <p>
+            The unique pair <code>(session_id, student_id)</code> plus <code>ON CONFLICT DO
+            NOTHING</code> turns a second tap into the same answer. The page says
+            “คุณเข้าเรียนแล้ว” and moves no number.
+          </p>
+        </li>
+        <li>
+          <span class="n">03</span>
+          <h3>Points are events, balances are a cache</h3>
+          <p>
+            A correction is a new signed row pointing at the original. The ledger refuses
+            <code>UPDATE</code> and <code>DELETE</code> with a trigger, and the balance refuses to
+            go below zero.
+          </p>
+        </li>
+        <li>
+          <span class="n">04</span>
+          <h3>A redemption remembers its price</h3>
+          <p>
+            The points spent are copied onto the redemption row, so raising a reward's price
+            later cannot rewrite what a student already paid.
+          </p>
+        </li>
+        <li>
+          <span class="n">05</span>
+          <h3>Two sessions, two universes</h3>
+          <p>
+            <code>sid</code> is staff. <code>student_sid</code> is a student. Separate middleware,
+            separate routes, no path from one to the other, even if both cookies exist in the same
+            browser.
+          </p>
+        </li>
+        <li>
+          <span class="n">06</span>
+          <h3>The server writes codes; the page writes Thai</h3>
+          <p>
+            Problem details ship an English detail and a stable code. The student surface maps
+            each code to its own sentence, because a code has no locale and this page is Thai.
+          </p>
+        </li>
+        <li>
+          <span class="n">07</span>
+          <h3>One loud thing per state</h3>
+          <p>
+            Arrival: the number. Rewards: the nearest reward. Bag: the voucher in hand. A screen
+            with two loud things has no loud thing, and the student has to read instead of glance.
+          </p>
+        </li>
+        <li>
+          <span class="n">08</span>
+          <h3>No gamification, ever</h3>
+          <p>
+            No confetti, sound, streak, leaderboard, mascot or progress ring. A leaderboard in a
+            school is a cruelty with data attached, and the students at the bottom are fourteen.
+          </p>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- 8 -->
+  <section id="errors">
+    <div class="wrap">
+      <div class="sec-head"><span class="sec-num">08</span><h2>What the student reads when it fails</h2></div>
+      <p class="sub">
+        A failure on this surface is a sentence with a next step, never “something went wrong”.
+        The mapping lives in the client, keyed by the server's code.
+      </p>
+
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr><th>Code</th><th>When</th><th>What the slide says</th></tr>
+          </thead>
+          <tbody>
+            <tr><td class="mono">QR_EXPIRED</td><td>The rotation moved on past the grace window</td><td class="thai" lang="th">โค้ดหมดอายุแล้ว ขอโค้ดใหม่จากครู</td></tr>
+            <tr><td class="mono">QR_CYCLE_EXHAUSTED</td><td>All five rotations of the cycle are used</td><td class="thai" lang="th">โค้ดชุดนี้จบแล้ว ขอโค้ดใหม่จากครู</td></tr>
+            <tr><td class="mono">SESSION_CLOSED</td><td>The class was closed by a teacher</td><td class="thai" lang="th">คลาสนี้ปิดแล้ว</td></tr>
+            <tr><td class="mono">NOT_ENROLLED</td><td>The student is not on this course</td><td class="thai" lang="th">คุณไม่ได้ลงทะเบียนในคลาสนี้</td></tr>
+            <tr><td class="mono">ALREADY_CHECKED_IN</td><td>A second check-in on the same class</td><td class="thai" lang="th">คุณเช็คอินคลาสนี้แล้ว</td></tr>
+            <tr><td class="mono">INSUFFICIENT_POINTS</td><td>A redemption the balance cannot cover</td><td class="thai" lang="th">คะแนนไม่พอสำหรับรางวัลนี้</td></tr>
+            <tr><td class="mono">STUDENT_TERMINATED</td><td>The account was closed by the office</td><td class="thai" lang="th">บัญชีของคุณปิดอยู่ สอบถามที่ออฟฟิศ</td></tr>
+            <tr><td class="mono">ACCOUNT_EXPIRED</td><td>The student's term has ended</td><td class="thai" lang="th">บัญชีนักเรียนหมดอายุ สอบถามที่ออฟฟิศ</td></tr>
+            <tr><td class="mono">UNAUTHENTICATED</td><td>The student session expired</td><td class="thai" lang="th">เซสชันหมดอายุ ใส่เลขนักเรียนอีกครั้ง</td></tr>
+            <tr><td class="mono">RATE_LIMITED</td><td>Too many login attempts</td><td class="thai" lang="th">ลองหลายครั้งเกินไป รอสักครู่แล้วลองอีกครั้ง</td></tr>
+            <tr><td class="mono">VALIDATION</td><td>A malformed number or body</td><td class="thai" lang="th">ข้อมูลไม่ถูกต้อง ลองอีกครั้ง</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 9 -->
+  <section id="screens">
+    <div class="wrap">
+      <div class="sec-head"><span class="sec-num">09</span><h2>The three moments on screen</h2></div>
+      <p class="sub">
+        The page is not a set of screens. It is three moments — arriving, coming back to spend,
+        picking up — and everything else is a list.
+      </p>
+
+      <div class="phones">
+        <div class="phone-wrap">
+          <div class="phone" aria-label="Arrival screen mock">
+            <div class="url">/checkin/8f3a…</div>
+            <div>
+              <span class="check" aria-hidden="true">
+                <svg width="11" height="9" viewBox="0 0 12 10"><path d="M1 5.2l3.1 3.1L11 1.3" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+              <span class="kicker" lang="th">เช็คอินแล้ว</span>
+            </div>
+            <p class="big">+10</p>
+            <p class="class">Class Attendance 1</p>
+            <p class="bal">130</p>
+            <p class="cap" lang="th">คะแนนที่มี</p>
+            <div class="div"></div>
+            <p class="near-label" lang="th">ใกล้ถึงแล้ว</p>
+            <p class="near" lang="th">บัตรกำนัลเครื่องเขียน 150 บาท</p>
+            <p class="away" lang="th">อีก 2 คลาส</p>
+          </div>
+          <p class="phone-caption"><b>In</b><span>The number is the only loud thing. No card, no border, no confetti.</span></p>
+        </div>
+
+        <div class="phone-wrap">
+          <div class="phone" aria-label="Student home screen mock">
+            <div class="url">/student</div>
+            <div class="row" style="border-bottom: 0; padding-top: 0;">
+              <div class="grow"><span class="name">Latte</span></div>
+              <span class="quiet" lang="th">ออก</span>
+            </div>
+            <p class="quiet" style="margin-top: 2px;">W000000 · <span class="mono">130</span> <span lang="th">คะแนน</span></p>
+
+            <div class="row" style="margin-top: 16px;">
+              <div class="grow">
+                <div class="name">ACT Science PPP</div>
+                <div class="meta" lang="th">Class Attendance 1 · 10 คะแนน</div>
+              </div>
+              <span class="btn" lang="th">เช็คอิน</span>
+            </div>
+            <div class="row">
+              <div class="grow">
+                <div class="name" style="color: var(--muted);">Class Attendance 2</div>
+                <div class="meta">ยังไม่เปิด</div>
+              </div>
+            </div>
+
+            <p class="near-label" style="margin-top: 22px;" lang="th">คลาสถัดไป</p>
+            <p class="quiet" style="margin-top: 4px;">Class Attendance 3</p>
+          </div>
+          <p class="phone-caption"><b>Close</b><span>The live class is the exception, so it is loud; the rest recede into a list.</span></p>
+        </div>
+
+        <div class="phone-wrap">
+          <div class="phone" aria-label="Bag screen mock">
+            <div class="url">/checkin/8f3a… · กระเป๋า</div>
+            <div class="switcher" aria-hidden="true">
+              <span lang="th">เช็คอิน</span><span lang="th">รางวัล</span><span class="on" lang="th">กระเป๋า</span>
+            </div>
+            <p class="bag-title" lang="th">รอรับที่ออฟฟิศ</p>
+            <div class="bag-obj">
+              <p class="where" lang="th">ออฟฟิศ Warwick</p>
+              <p class="hours" lang="th">เปิด 9:00 ถึง 17:00</p>
+              <p class="vname" lang="th">บัตรกำนัล KAMU 100 บาท</p>
+              <p class="when" lang="th">แลกเมื่อ 3 วันที่แล้ว</p>
+              <p class="cancel" lang="th">ยกเลิก</p>
+            </div>
+          </div>
+          <p class="phone-caption"><b>Pick up</b><span>A voucher is an object you hold: where, when, and one quiet red way out.</span></p>
+        </div>
+      </div>
+
+      <div class="note" style="margin-top: 32px;">
+        <b>State of the build.</b> The arrival and the student home are implemented. The three tabs
+        (เช็คอิน · รางวัล · กระเป๋า) are still on the page; the design argues for replacing them
+        with one quiet line, and that interaction is deliberately not built until it is prototyped.
+        The bag above is the designed direction — pickup place and hours are a config decision the
+        school still owns.
+      </div>
+    </div>
+  </section>
+
+  <!-- 10 -->
+  <section id="code">
+    <div class="wrap">
+      <div class="sec-head"><span class="sec-num">10</span><h2>Where to look in the code</h2></div>
+      <p class="sub">
+        Four front-end files and two Go files carry the whole surface. Everything else it uses is
+        shared with the staff app.
+      </p>
+
+      <div class="map">
+        <div class="map-col">
+          <h3>Frontend · web/src</h3>
+          <dl>
+            <dt>routes/landing.tsx</dt>
+            <dd>The front door: scan instructions in Thai, staff login as one quiet line.</dd>
+            <dt>routes/checkin.tsx</dt>
+            <dd>The public token page: identify, arrival, rewards, bag, cancel.</dd>
+            <dt>routes/student-login.tsx</dt>
+            <dd>Number and phone, one error message for both wrong answers.</dd>
+            <dt>routes/student-home.tsx</dt>
+            <dd>Live classes first, check-in without a token, next classes muted.</dd>
+            <dt>app/router.tsx</dt>
+            <dd>Student routes sit outside <code>AppShell</code>: different audience, no chrome.</dd>
+          </dl>
+        </div>
+
+        <div class="map-col">
+          <h3>Backend · internal</h3>
+          <dl>
+            <dt>httpapi/student.go</dt>
+            <dd>Identify, scan, me, rewards, redeem, cancel, login, home, logout. The student cookie is resolved by <code>requireStudent</code>, separate from staff auth.</dd>
+            <dt>httpapi/routes.go</dt>
+            <dd>The route table: public check-in routes, token-session routes, and <code>/student/*</code>, each group mounted separately.</dd>
+            <dt>service/attendance</dt>
+            <dd>The rules both doors share: enrolment, session state, duplicate check-in, class points.</dd>
+            <dt>service/students</dt>
+            <dd>Identity and the student's own data: identify, login, home, rewards, redeem, cancel.</dd>
+            <dt>docs/design/05-student-surface.md</dt>
+            <dd>The reasoning behind the scale, the Thai copy, the distance rule and what is refused.</dd>
+          </dl>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Warwick Check-in · student surface · architecture and user flow</p>
+    <p>Sources: <span class="mono" style="font-size:12px">docs/design/05-student-surface.md</span> · <span class="mono" style="font-size:12px">docs/architecture/*</span> · route and handler code</p>
+  </div>
+</footer>
+
+</body>
+</html>

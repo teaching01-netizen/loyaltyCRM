@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+web/node_modules/
+
+# Build output
+web/dist/
+webui/dist/
+bin/
+*.test
+
+# Local tooling state
+.freebuff/
+
+# Local Go module cache (kept inside the project so the sandbox can write it)
+.gocache/
+
+# Local environment
+.env
+.env.local
+
+# Editor and OS
+.DS_Store
+.idea/
+.vscode/
+*.tsbuildinfo
