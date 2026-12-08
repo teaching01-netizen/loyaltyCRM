@@ -1,4 +1,4 @@
-import { NavLink, Navigate, Outlet } from 'react-router-dom'
+import { NavLink, Navigate, Outlet, ScrollRestoration } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { meQuery } from '../shared/api/me'
 import type { Permission } from '../shared/api/types'
@@ -21,6 +21,7 @@ export function AppShell() {
 
   return (
     <div className="flex min-h-[100dvh] bg-canvas">
+      <ScrollRestoration />
       <aside className="sticky top-0 hidden h-[100dvh] w-[13.5rem] shrink-0 flex-col border-r border-line bg-canvas/80 px-3 pb-4 pt-4 backdrop-blur-xl backdrop-saturate-150 md:flex">
         <NavLink
           to="/courses"

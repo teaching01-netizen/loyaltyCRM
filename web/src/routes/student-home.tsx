@@ -10,9 +10,8 @@ import {
   ErrorBanner,
   LivePill,
   PrimaryButton,
+  BalanceNumber,
   Skeleton,
-  StudentShell,
-  StudentTabs,
 } from '../shared/ui/student'
 
 // The signed-in student's own page. It exists for the visit a student makes at
@@ -31,7 +30,7 @@ export function StudentHomeRoute() {
 
   if (home.isPending) {
     return (
-      <StudentShell>
+      <div>
         <div className="flex items-center gap-3 pt-2">
           <Skeleton className="h-11 w-11 rounded-full" />
           <div className="flex-1 space-y-2">
@@ -44,7 +43,7 @@ export function StudentHomeRoute() {
         <p lang="th" className="mt-6 text-base text-muted">
           กำลังโหลด
         </p>
-      </StudentShell>
+      </div>
     )
   }
 
@@ -56,7 +55,7 @@ export function StudentHomeRoute() {
   const error = checkInClass.error ? problemInThai(checkInClass.error, 'ทำต่อไม่ได้ ลองอีกครั้ง') : null
 
   return (
-    <StudentShell tabs>
+    <div>
       <header className="flex items-center gap-3 pt-2">
         <Avatar name={name} />
         <div className="min-w-0 flex-1">
@@ -80,8 +79,8 @@ export function StudentHomeRoute() {
             <p lang="th" className="text-sub font-medium text-muted">
               คะแนนที่มี
             </p>
-            <p className="num mt-1 text-[44px] font-semibold leading-none tracking-tight text-ink">
-              {formatPoints(home.data.student.balance)}
+            <p className="mt-1 text-[44px] font-semibold leading-none tracking-tight text-ink">
+              <BalanceNumber value={home.data.student.balance} />
               <span lang="th" className="ml-2 font-sans text-base font-normal text-muted">
                 คะแนน
               </span>
@@ -156,8 +155,7 @@ export function StudentHomeRoute() {
         </section>
       ) : null}
 
-      <StudentTabs />
-    </StudentShell>
+    </div>
   )
 }
 

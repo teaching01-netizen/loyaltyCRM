@@ -1,4 +1,5 @@
-import { createBrowserRouter } from 'react-router-dom'
+import { createBrowserRouter, Outlet, ScrollRestoration } from 'react-router-dom'
+import { StudentShell, StudentTabs } from '../shared/ui/student'
 import { AppShell } from './shell'
 import { LoginRoute } from '../routes/login'
 import { CoursesRoute } from '../routes/courses'
@@ -36,16 +37,15 @@ export const router = createBrowserRouter([
     element: <StudentLoginRoute />,
   },
   {
-    path: '/student',
-    element: <StudentHomeRoute />,
-  },
-  {
-    path: '/student/rewards',
-    element: <StudentRewardsRoute />,
-  },
-  {
-    path: '/student/bag',
-    element: <StudentBagRoute />,
+    // The pivot frame: one shell and tab bar across the three pocket pages,
+    // so the tab pill can glide and scroll restores per page. Pages render
+    // content only.
+    element: <PocketFrame />,
+    children: [
+      { path: '/student', element: <StudentHomeRoute /> },
+      { path: '/student/rewards', element: <StudentRewardsRoute /> },
+      { path: '/student/bag', element: <StudentBagRoute /> },
+    ],
   },
   {
     path: '/checkin/:token',
@@ -77,6 +77,18 @@ export const router = createBrowserRouter([
   },
   { path: '*', element: <NotFound /> },
 ])
+
+function PocketFrame() {
+  return (
+    <>
+      <StudentShell tabs>
+        <Outlet />
+        <StudentTabs />
+      </StudentShell>
+      <ScrollRestoration />
+    </>
+  )
+}
 
 function RouteError() {
   return (

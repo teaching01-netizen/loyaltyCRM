@@ -11,6 +11,7 @@ import { useStudentData, type StudentSurface } from '../shared/student-data'
 import { BagPanel, nearestRewardOf, RewardsPanel } from '../shared/student-panels'
 import {
   Avatar,
+  BalanceNumber,
   CheckBadge,
   ErrorBanner,
   Field,
@@ -154,7 +155,7 @@ function StudentWorkspace({
           <p className="num mt-0.5 text-sub text-muted">{student.wcode}</p>
         </div>
         <span className="shrink-0 rounded-full bg-subtle px-3 py-1.5 text-sub font-medium text-ink">
-          <span className="num">{formatPoints(shownBalance)}</span>{' '}
+          <BalanceNumber value={shownBalance} />{' '}
           <span lang="th">คะแนน</span>
         </span>
       </header>

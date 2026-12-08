@@ -1,7 +1,8 @@
-import type { ReactNode } from 'react'
-import { Link, NavLink } from 'react-router-dom'
+import { useEffect, useRef, type ReactNode } from 'react'
+import { Link, NavLink, useLocation, useNavigationType } from 'react-router-dom'
 import * as Dialog from '@radix-ui/react-dialog'
-import { motion } from 'motion/react'
+import { AnimatePresence, motion } from 'motion/react'
+import { formatPoints } from '../format'
 
 // Student-surface primitives, in one module so the pocket surfaces share one
 // voice: one column, generous touch targets, quiet surfaces, and a single
@@ -13,14 +14,38 @@ import { motion } from 'motion/react'
 // safe-area padding and background cover the home-indicator strip. A padded
 // shell under a sticky bar leaves a canvas gap and floats the bar 40px up.
 export function StudentShell({ children, tabs = false }: { children: ReactNode; tabs?: boolean }) {
+  const location = useLocation()
+  const navigationType = useNavigationType()
+  const mainRef = useRef<HTMLElement>(null)
+
+  // Push navigations land focus on the page heading; back/forward (POP)
+  // restores scroll instead and never steals focus.
+  useEffect(() => {
+    if (navigationType !== 'PUSH') return
+    const heading = mainRef.current?.querySelector<HTMLElement>('h1')
+    if (heading) {
+      heading.tabIndex = -1
+      heading.focus({ preventScroll: true })
+    }
+  }, [location.pathname, navigationType])
+
   return (
     <main
+      ref={mainRef}
       className={[
         'mx-auto flex min-h-[100dvh] w-full max-w-[26rem] flex-col bg-canvas px-5 pt-8 [padding-top:max(2rem,env(safe-area-inset-top))]',
         tabs ? 'pb-0' : 'pb-10',
       ].join(' ')}
     >
-      {children}
+      <motion.div
+        key={location.pathname}
+        initial={{ opacity: 0, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.18, ease: 'easeOut' }}
+        className="flex flex-1 flex-col"
+      >
+        {children}
+      </motion.div>
     </main>
   )
 }
@@ -106,13 +131,29 @@ function Tab({ to, end, label, icon }: { to: string; end?: boolean; label: strin
         end={end}
         className={({ isActive }) =>
           [
-            'flex h-12 flex-col items-center justify-center gap-0.5 rounded-lg text-sub transition-colors duration-140',
+            'relative flex h-12 flex-col items-center justify-center gap-0.5 rounded-lg text-sub transition-colors duration-140',
             isActive ? 'font-medium text-ink' : 'text-muted hover:text-body',
           ].join(' ')
         }
       >
-        <span aria-hidden="true">{icon}</span>
-        <span lang="th">{label}</span>
+        {({ isActive }) => (
+          <>
+            {isActive ? (
+              <motion.span
+                layoutId="student-tab-pill"
+                aria-hidden="true"
+                className="absolute inset-0 rounded-lg bg-subtle"
+                transition={{ type: 'spring', stiffness: 420, damping: 36 }}
+              />
+            ) : null}
+            <span aria-hidden="true" className="relative">
+              {icon}
+            </span>
+            <span lang="th" className="relative">
+              {label}
+            </span>
+          </>
+        )}
       </NavLink>
     </li>
   )
@@ -339,5 +380,27 @@ export function ProgressBar({ value, max, label }: { value: number; max: number;
         <div className="h-full rounded-full bg-blue transition-[width] duration-300 ease-spring" style={{ width: `${pct}%` }} />
       </div>
     </div>
+  )
+}
+
+// BalanceNumber crossfades when the value moves — a quiet acknowledge that
+// the money changed, without counting (counting would imply a precision
+// the optimistic state does not have yet). The arrival number in
+// checkin.tsx is the one counted exception.
+export function BalanceNumber({ value }: { value: number }) {
+  return (
+    <span className="num inline-flex overflow-hidden align-baseline">
+      <AnimatePresence mode="popLayout" initial={false}>
+        <motion.span
+          key={value}
+          initial={{ y: 10, opacity: 0 }}
+          animate={{ y: 0, opacity: 1 }}
+          exit={{ y: -10, opacity: 0 }}
+          transition={{ duration: 0.16, ease: 'easeOut' }}
+        >
+          {formatPoints(value)}
+        </motion.span>
+      </AnimatePresence>
+    </span>
   )
 }
