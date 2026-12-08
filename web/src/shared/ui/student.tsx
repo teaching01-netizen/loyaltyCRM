@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, NavLink } from 'react-router-dom'
 
 // Student-surface primitives, in one module so the pocket surfaces share one
 // voice: one column, generous touch targets, quiet surfaces, and a single
@@ -65,6 +65,74 @@ export function Spinner() {
     <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" className="animate-spin">
       <circle cx="9" cy="9" r="7.5" fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
       <path d="M16.5 9a7.5 7.5 0 0 0-7.5-7.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+// StudentTabs is how a signed-in student moves between their own three places.
+// They arrive from a login or a QR, not from a menu, so the navigation has to be
+// visible on every one of those pages rather than implied by a link somewhere.
+export function StudentTabs() {
+  return (
+    <nav
+      aria-label="เมนูนักเรียน"
+      className="sticky bottom-0 z-10 -mx-5 mt-auto border-t border-line bg-canvas/90 px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5 backdrop-blur-xl backdrop-saturate-150"
+    >
+      <ul className="flex items-stretch">
+        <Tab to="/student" end label="คลาส" icon={<GridIcon />} />
+        <Tab to="/student/rewards" label="รางวัล" icon={<GiftIcon />} />
+        <Tab to="/student/bag" label="กระเป๋า" icon={<BagIcon />} />
+      </ul>
+    </nav>
+  )
+}
+
+function Tab({ to, end, label, icon }: { to: string; end?: boolean; label: string; icon: ReactNode }) {
+  return (
+    <li className="flex-1">
+      <NavLink
+        to={to}
+        end={end}
+        className={({ isActive }) =>
+          [
+            'flex h-12 flex-col items-center justify-center gap-0.5 rounded-lg text-sub transition-colors duration-140',
+            isActive ? 'font-medium text-ink' : 'text-muted hover:text-body',
+          ].join(' ')
+        }
+      >
+        <span aria-hidden="true">{icon}</span>
+        <span lang="th">{label}</span>
+      </NavLink>
+    </li>
+  )
+}
+
+function GridIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round">
+      <rect x="3" y="3" width="5.6" height="5.6" rx="1.4" />
+      <rect x="11.4" y="3" width="5.6" height="5.6" rx="1.4" />
+      <rect x="3" y="11.4" width="5.6" height="5.6" rx="1.4" />
+      <rect x="11.4" y="11.4" width="5.6" height="5.6" rx="1.4" />
+    </svg>
+  )
+}
+
+function GiftIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="7.5" width="14" height="9.5" rx="1.6" />
+      <path d="M3 11h14M10 7.5V17" />
+      <path d="M10 7.5S8.5 3 6.4 3.5C4.9 3.9 5 6.4 6.9 6.9 8.2 7.3 10 7.5 10 7.5ZM10 7.5s1.5-4.5 3.6-4C15.1 3.9 15 6.4 13.1 6.9 11.8 7.3 10 7.5 10 7.5Z" />
+    </svg>
+  )
+}
+
+function BagIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4.5 6.5h11l-1 11h-9l-1-11Z" />
+      <path d="M7.3 8V5.4a2.7 2.7 0 0 1 5.4 0V8" />
     </svg>
   )
 }
@@ -171,10 +239,7 @@ export function QrIcon() {
 export function LivePill() {
   return (
     <span lang="th" className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-bluesoft px-2.5 py-1 text-sub font-medium text-blue">
-      <span aria-hidden="true" className="relative flex h-2 w-2">
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue opacity-50" />
-        <span className="relative inline-flex h-2 w-2 rounded-full bg-blue" />
-      </span>
+      <span aria-hidden="true" className="relative flex h-2 w-2 rounded-full bg-blue" />
       กำลังเปิด
     </span>
   )

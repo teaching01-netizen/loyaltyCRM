@@ -1,10 +1,10 @@
-import { useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, post, ProblemError } from '../shared/api/client'
+import { Link, useNavigate } from 'react-router-dom'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { post, ProblemError } from '../shared/api/client'
 import { qk } from '../shared/api/keys'
 import { formatPoints } from '../shared/format'
-import type { StudentClass, StudentHome } from '../shared/api/types'
+import type { StudentClass } from '../shared/api/types'
+import { useStudentHome } from '../shared/student-home'
 import {
   Avatar,
   CheckBadge,
@@ -13,6 +13,7 @@ import {
   PrimaryButton,
   Skeleton,
   StudentShell,
+  StudentTabs,
 } from '../shared/ui/student'
 
 // The signed-in student's own page. It exists for the visit a student makes at
@@ -21,11 +22,7 @@ export function StudentHomeRoute() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
 
-  const home = useQuery({
-    queryKey: qk.studentHome(),
-    queryFn: () => api<StudentHome>('/student/me'),
-    retry: false,
-  })
+  const home = useStudentHome()
 
   const checkIn = useMutation({
     mutationFn: (sessionId: number) => post(`/student/classes/${sessionId}/checkin`),
@@ -33,11 +30,6 @@ export function StudentHomeRoute() {
       void queryClient.invalidateQueries({ queryKey: qk.studentHome() })
     },
   })
-
-  // A redirect is an effect, not a write during render.
-  useEffect(() => {
-    if (home.isError) navigate('/student/login', { replace: true })
-  }, [home.isError, navigate])
 
   if (home.isPending) {
     return (
@@ -85,15 +77,25 @@ export function StudentHomeRoute() {
       </header>
 
       <section aria-label="คะแนน" className="mt-7 rounded-2xl border border-line bg-surface px-5 py-5 shadow-[0_1px_3px_rgb(0_0_0/0.05)]">
-        <p lang="th" className="text-sub font-medium text-muted">
-          คะแนนที่มี
-        </p>
-        <p className="num mt-1 text-[44px] font-semibold leading-none tracking-tight text-ink">
-          {formatPoints(home.data.student.balance)}
-          <span lang="th" className="ml-2 font-sans text-base font-normal text-muted">
-            คะแนน
-          </span>
-        </p>
+        <div className="flex items-end justify-between gap-4">
+          <div>
+            <p lang="th" className="text-sub font-medium text-muted">
+              คะแนนที่มี
+            </p>
+            <p className="num mt-1 text-[44px] font-semibold leading-none tracking-tight text-ink">
+              {formatPoints(home.data.student.balance)}
+              <span lang="th" className="ml-2 font-sans text-base font-normal text-muted">
+                คะแนน
+              </span>
+            </p>
+          </div>
+          <Link
+            to="/student/rewards"
+            className="flex h-10 shrink-0 items-center rounded-lg border border-line px-3.5 text-base font-medium text-ink transition-colors hover:border-muted"
+          >
+            <span lang="th">แลกรางวัล</span>
+          </Link>
+        </div>
       </section>
 
       {error ? (
@@ -133,7 +135,7 @@ export function StudentHomeRoute() {
       ) : null}
 
       {later.length > 0 ? (
-        <section aria-label="คลาสถัดไป" className="mt-8">
+        <section aria-label="คลาสถัดไป" className="mt-8 pb-6">
           <h2 lang="th" className="text-sub font-semibold uppercase tracking-wide text-muted">
             คลาสถัดไป
           </h2>
@@ -155,6 +157,8 @@ export function StudentHomeRoute() {
           </ul>
         </section>
       ) : null}
+
+      <StudentTabs />
     </StudentShell>
   )
 }

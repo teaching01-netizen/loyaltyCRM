@@ -1053,8 +1053,8 @@
             <span class="api">Set-Cookie: student_sid · HttpOnly · SameSite=Lax</span>
             <p class="why">
               It is the same cookie the scan issues, with a different lifetime: this copy is
-              remembered on the phone, renewed on every visit until the student signs out, while
-              the scan's copy dies with the class. It reaches no staff endpoint, and a staff session reaches no student
+              remembered on the phone, renewed as it is used (at most once an hour) until the
+              student signs out, while the scan's copy dies with the class. It reaches no staff endpoint, and a staff session reaches no student
               endpoint — the two middleware paths are separate on purpose.
             </p>
           </div>
@@ -1079,6 +1079,29 @@
               No token is involved; the session id is the class the student tapped. The same
               attendance service runs the enrolment, open/closed and duplicate rules, then returns
               <code>201</code> for a new check-in or <code>200</code> for one that already exists.
+            </p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <span class="what">Rewards, without a class token</span>
+            <span class="api">GET /api/v1/student/rewards · POST /api/v1/student/redeem</span>
+            <p class="why">
+              The catalogue belongs to the student, not to a code a teacher happened to project.
+              With no token the class value is read from the courses the student attends, so
+              “อีก 2 คลาส” still reads as a plan rather than a wall of points.
+            </p>
+          </div>
+        </li>
+        <li>
+          <div>
+            <span class="what">The bag, without a class token</span>
+            <span class="api">GET /api/v1/student/bag · DELETE /api/v1/student/redemptions/{id}</span>
+            <p class="why">
+              The same profile the token route returns, minus <code>you</code>: what is waiting at
+              the office, and the refunded balance when a reservation is cancelled. A student page
+              carries one bottom bar — <code>คลาส · รางวัล · กระเป๋า</code> — so spending is never
+              hidden behind a class code.
             </p>
           </div>
         </li>

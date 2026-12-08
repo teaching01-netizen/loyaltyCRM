@@ -57,6 +57,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     // attempt, which is why a wrong password looked like nothing happened.
     if (
       !path.startsWith('/checkin/') &&
+      path !== '/student' &&
       !path.startsWith('/student/') &&
       path !== '/auth/login' &&
       path !== '/auth/me'

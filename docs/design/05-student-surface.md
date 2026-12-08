@@ -231,6 +231,8 @@ The QR is the door a student uses in a corridor. It is not the door for the stud
 | Ten attempts, then one every six seconds | A number and a ten-digit phone are guessable given enough tries, and a login needs a speed limit |
 | It is a second door, not a replacement | Scanning stays the visit a student makes in a corridor, and it must not require an account first |
 | `/student` is their home, live classes first | The one loud thing is the class they can walk into now; the rest recede |
+| One bottom bar: `คลาส · รางวัล · กระเป๋า` on every signed-in page | After a login the student arrives with no menu; spending must not depend on a class code that only exists during a lesson |
+| Rewards and the bag read from `/student/rewards` and `/student/bag` | The catalogue belongs to the student. With no token the class value comes from their own courses, so `อีก 2 คลาส` still works |
 | Check-in by login runs the same rules as a scan | One `Attendance` service is shared, so the two doors cannot grant different things |
 
 Verified: a wrong phone and an unknown number both return 401 with one message, a short phone returns 422, and the correct pair returns the student. Then `/student` lists live classes with `เช็คอิน`, the check-in returns 201, a second one 200, the balance moves to 10, and the row reads `เช็คอินแล้ว`.

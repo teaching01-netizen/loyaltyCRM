@@ -9,6 +9,8 @@ import { AccountRoute } from '../routes/account'
 import { LandingRoute } from '../routes/landing'
 import { StudentLoginRoute } from '../routes/student-login'
 import { StudentHomeRoute } from '../routes/student-home'
+import { StudentRewardsRoute } from '../routes/student-rewards'
+import { StudentBagRoute } from '../routes/student-bag'
 import { RewardsRoute } from '../routes/rewards'
 import { RedemptionsRoute } from '../routes/redemptions'
 import { AdminCoursesRoute, EnrolRoute } from '../routes/admin-courses'
@@ -36,6 +38,14 @@ export const router = createBrowserRouter([
   {
     path: '/student',
     element: <StudentHomeRoute />,
+  },
+  {
+    path: '/student/rewards',
+    element: <StudentRewardsRoute />,
+  },
+  {
+    path: '/student/bag',
+    element: <StudentBagRoute />,
   },
   {
     path: '/checkin/:token',

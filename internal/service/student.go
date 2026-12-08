@@ -379,6 +379,20 @@ func (s *Student) Rewards(ctx context.Context, token string, student domain.Stud
 		}
 	}
 
+	// A signed-in student reaches rewards from their home, with no class token.
+	// The value of a class still exists on the courses they attend, so take it
+	// from there rather than dropping the distance back to a wall of points.
+	if perClass == 0 {
+		if classes, cerr := s.attend.MyClasses(ctx, student.ID); cerr == nil {
+			for _, row := range classes {
+				if row.Points > 0 {
+					perClass = row.Points
+					break
+				}
+			}
+		}
+	}
+
 	for i := range rows {
 		rows[i].ClassesAway = classesAway(rows[i].Points-balance, perClass)
 	}

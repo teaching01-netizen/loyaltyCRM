@@ -209,6 +209,43 @@ func (s *Server) handleStudentMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toProfile(profile))
 }
 
+// handleStudentBag is the same profile without a class token: the bag and the
+// ledger belong to the student, not to a code a teacher happened to project.
+func (s *Server) handleStudentBag(w http.ResponseWriter, r *http.Request) {
+	student, ok := StudentFrom(r.Context())
+	if !ok {
+		writeProblem(w, r, errs.Unauthenticated())
+		return
+	}
+
+	profile, err := s.students.Me(r.Context(), student, "", r.URL.Query().Get("month"))
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, toProfile(profile))
+}
+
+// handleStudentCatalogue is the rewards list from the student's own home, where
+// no class token exists. The service falls back to the class value of their
+// enrolled courses, so the distance still reads in classes.
+func (s *Server) handleStudentCatalogue(w http.ResponseWriter, r *http.Request) {
+	student, ok := StudentFrom(r.Context())
+	if !ok {
+		writeProblem(w, r, errs.Unauthenticated())
+		return
+	}
+
+	catalogue, err := s.students.Rewards(r.Context(), "", student)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, toCatalogue(catalogue))
+}
+
 func (s *Server) handleStudentSignOut(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(studentCookie); err == nil {
 		_ = s.students.SignOut(r.Context(), cookie.Value)
