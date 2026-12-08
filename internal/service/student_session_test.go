@@ -81,6 +81,16 @@ func countSessions(t *testing.T, pool *pgxpool.Pool, studentID uuid.UUID, kind s
 	return n
 }
 
+// A student surface must be constructible without a later nil check: the audit
+// service was missing once, and every redemption panicked after the spend had
+// already committed, which reads to the student as "failed" and invites a retry.
+func TestStudentServiceWiresAudit(t *testing.T) {
+	svc := sessionService(t, testPool(t), &testClock{at: time.Now()})
+	if svc.audit == nil {
+		t.Fatal("audit is nil: a redemption would panic after committing the spend")
+	}
+}
+
 func TestScanSessionIsFixedAtThirtyMinutes(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()

@@ -8,6 +8,7 @@ package service
 
 import (
 	"context"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -55,6 +56,7 @@ func NewStudent(db *store.Store, gen *qr.Generator, attendance *Attendance, scan
 		courses:    store.NewCourses(db.Pool()),
 		db:         db,
 		qr:         gen,
+		audit:      NewAudit(db),
 		now:        time.Now,
 		scanTTL:    scanTTL,
 		loginIdle:  loginIdle,
@@ -409,11 +411,16 @@ func (s *Student) Redeem(ctx context.Context, student domain.Student, rewardID i
 
 	// A student is the actor, and the row says so by leaving the staff actor
 	// null rather than by naming the student as a member of staff.
+	//
+	// The ledger is authoritative and the spend is already committed. A failed
+	// audit write must not be reported as a failed redemption: the student would
+	// retry and spend twice. Log it and let the committed answer stand.
 	if err := s.audit.Record(ctx, domain.User{ID: uuid.Nil}, ActRedeem, "student",
 		student.ID.String(), nil, map[string]any{
 			"reward_id": rewardID, "points": out.Points, "redemption_id": out.RedemptionID,
 		}); err != nil {
-		return Redeemed{}, err
+		slog.Warn("audit write failed after a committed redemption",
+			"err", err, "student", student.ID, "redemption", out.RedemptionID)
 	}
 	return out, nil
 }
@@ -485,11 +492,14 @@ func (s *Student) Cancel(ctx context.Context, student domain.Student, redemption
 		return 0, errs.As(err)
 	}
 
+	// Same rule as a redemption: the refund is committed, so a failed audit
+	// write is logged rather than turned into a failure the student would retry.
 	if err := s.audit.Record(ctx, domain.User{}, ActCancel, "redemption",
 		strconv.FormatInt(redemptionID, 10),
 		map[string]any{"status": "awaiting", "points": spend},
 		map[string]any{"status": "cancelled", "refunded": spend, "balance": balance}); err != nil {
-		return 0, err
+		slog.Warn("audit write failed after a committed cancellation",
+			"err", err, "redemption", redemptionID, "student", student.ID)
 	}
 	return balance, nil
 }

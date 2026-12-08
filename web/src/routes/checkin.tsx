@@ -146,8 +146,19 @@ export function CheckInRoute() {
           onBalance={(balance) => setStudent((current) => (current ? { ...current, balance } : current))}
         />
       ) : null}
-      {view === 'rewards' ? <RewardsView token={token} balance={student.balance} /> : null}
-      {view === 'bag' ? <BagView token={token} /> : null}
+      {view === 'rewards' ? (
+        <RewardsView
+          token={token}
+          balance={student.balance}
+          onBalance={(balance) => setStudent((current) => (current ? { ...current, balance } : current))}
+        />
+      ) : null}
+      {view === 'bag' ? (
+        <BagView
+          token={token}
+          onBalance={(balance) => setStudent((current) => (current ? { ...current, balance } : current))}
+        />
+      ) : null}
     </Shell>
   )
 }
@@ -472,7 +483,15 @@ function nearestRewardOf(catalogue?: StudentCatalogue): StudentCatalogue['reward
   return best
 }
 
-function RewardsView({ token, balance }: { token: string; balance: number }) {
+function RewardsView({
+  token,
+  balance,
+  onBalance,
+}: {
+  token: string
+  balance: number
+  onBalance: (balance: number) => void
+}) {
   const queryClient = useQueryClient()
   const [error, setError] = useState<string | null>(null)
   const [reserved, setReserved] = useState<string | null>(null)
@@ -484,11 +503,14 @@ function RewardsView({ token, balance }: { token: string; balance: number }) {
 
   const redeem = useMutation({
     mutationFn: (rewardId: number) =>
-      post(`/checkin/${encodeURIComponent(token)}/redeem`, { reward_id: rewardId }),
-    onSuccess: (_data, rewardId) => {
+      post<{ balance: number }>(`/checkin/${encodeURIComponent(token)}/redeem`, { reward_id: rewardId }),
+    onSuccess: (data, rewardId) => {
       const reward = catalogue.data?.rewards.find((rw) => rw.reward_id === rewardId)
       setError(null)
       setReserved(reward?.name ?? null)
+      // The spend returns the authoritative balance, so the header agrees
+      // without waiting for a reload.
+      onBalance(data.balance)
       void queryClient.invalidateQueries({ queryKey: qk.studentRewards(token) })
       void queryClient.invalidateQueries({ queryKey: ['checkin', token, 'me'] })
     },
@@ -561,86 +583,97 @@ function RewardsView({ token, balance }: { token: string; balance: number }) {
         </div>
       ) : null}
 
-      {near ? (
-        <div className="rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_3px_rgb(0_0_0/0.05)]">
-          <p lang="th" className="text-sub font-medium text-muted">
-            ใกล้ถึงที่สุด
+      {affordable.length > 0 ? (
+        <section aria-label="รางวัลที่แลกได้" className="mt-1">
+          <p lang="th" className="text-sub font-semibold uppercase tracking-wide text-muted">
+            แลกได้เลย
           </p>
-          <div className="mt-2.5 flex items-center gap-3.5">
-            {rewardImage(near.image_url, 64)}
-            <div className="min-w-0 flex-1">
-              <p lang="th" className="text-lg font-semibold leading-snug text-ink">
-                {near.name}
-              </p>
-              <p className="num mt-1 text-sub text-muted">{formatPoints(near.points)} คะแนน</p>
+          <ul className="mt-3 overflow-hidden rounded-2xl border border-line bg-surface">
+            {affordable.map((reward, i) => (
+              <li key={reward.reward_id} className={i > 0 ? 'border-t border-line' : ''}>
+                <div className="flex items-center gap-3 px-4 py-3.5">
+                  {rewardImage(reward.image_url, 52)}
+                  <div className="min-w-0 flex-1">
+                    <p lang="th" className="truncate text-md font-semibold text-ink">
+                      {reward.name}
+                    </p>
+                    <p className="num mt-0.5 text-sub text-muted">{formatPoints(reward.points)} คะแนน</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => redeem.mutate(reward.reward_id)}
+                    disabled={redeem.isPending}
+                    className="h-10 shrink-0 rounded-lg bg-ink px-5 text-base font-medium text-surface transition-opacity disabled:opacity-40"
+                  >
+                    แลก
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {near ? (
+        <section aria-label="รางวัลใกล้ถึง" className="mt-6">
+          <p lang="th" className="text-sub font-semibold uppercase tracking-wide text-muted">
+            ใกล้ถึงแล้ว
+          </p>
+          <div className="mt-3 rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_3px_rgb(0_0_0/0.05)]">
+            <div className="flex items-center gap-3.5">
+              {rewardImage(near.image_url, 64)}
+              <div className="min-w-0 flex-1">
+                <p lang="th" className="text-lg font-semibold leading-snug text-ink">
+                  {near.name}
+                </p>
+                <p className="num mt-1 text-sub text-muted">{formatPoints(near.points)} คะแนน</p>
+              </div>
             </div>
-          </div>
-          <div className="mt-3.5">
-            <ProgressBar value={balance} max={near.points} label={near.name} />
-          </div>
-          <div className="mt-3 flex items-center justify-between gap-3">
+            <div className="mt-3.5">
+              <ProgressBar value={balance} max={near.points} label={near.name} />
+            </div>
             {near.classes_away > 0 ? (
-              <p lang="th" className="text-base font-medium text-blue">
+              <p lang="th" className="mt-2.5 text-base font-medium text-blue">
                 อีก {near.classes_away} คลาส
               </p>
             ) : (
-              <p lang="th" className="num text-base text-muted">
+              <p lang="th" className="num mt-2.5 text-base text-muted">
                 อีก {formatPoints(near.points - balance)} คะแนน
               </p>
             )}
-            <button
-              type="button"
-              onClick={() => redeem.mutate(near.reward_id)}
-              disabled={redeem.isPending || near.insufficient_point}
-              className="h-10 shrink-0 rounded-lg bg-ink px-5 text-base font-medium text-surface transition-opacity disabled:opacity-40"
-            >
-              แลก
-            </button>
           </div>
-        </div>
+        </section>
       ) : null}
 
-      <ul className="mt-4 overflow-hidden rounded-2xl border border-line bg-surface">
-        {rest.map((reward, i) => (
-          <li key={reward.reward_id} className={i > 0 ? 'border-t border-line' : ''}>
-            <div className="flex items-center gap-3 px-4 py-3.5">
-              {rewardImage(reward.image_url, 48)}
-              <div className="min-w-0 flex-1">
-                <p lang="th" className="truncate text-base text-ink">
-                  {reward.name}
-                </p>
-                <p
-                  lang="th"
-                  className={
-                    reward.redeemed
-                      ? 'mt-0.5 text-sub text-muted'
-                      : 'num mt-0.5 text-sub text-muted'
-                  }
-                >
-                  {reward.redeemed
-                    ? 'มีแล้ว'
-                    : `อีก ${formatPoints(reward.points - balance)} คะแนน`}
-                </p>
-              </div>
-              {!reward.redeemed && !reward.insufficient_point ? (
-                <button
-                  type="button"
-                  onClick={() => redeem.mutate(reward.reward_id)}
-                  disabled={redeem.isPending}
-                  className="h-10 shrink-0 rounded-lg border border-line px-4 text-base font-medium text-ink transition-colors hover:border-muted disabled:opacity-40"
-                >
-                  แลก
-                </button>
-              ) : null}
-            </div>
-          </li>
-        ))}
-      </ul>
+      {rest.length > 0 ? (
+        <section aria-label="รางวัลอื่น ๆ" className="mt-6">
+          <p lang="th" className="text-sub font-semibold uppercase tracking-wide text-muted">
+            รางวัลอื่น ๆ
+          </p>
+          <ul className="mt-3 overflow-hidden rounded-2xl border border-line bg-surface">
+            {rest.map((reward, i) => (
+              <li key={reward.reward_id} className={i > 0 ? 'border-t border-line' : ''}>
+                <div className="flex items-center gap-3 px-4 py-3.5">
+                  {rewardImage(reward.image_url, 48)}
+                  <div className="min-w-0 flex-1">
+                    <p lang="th" className="truncate text-base text-body">
+                      {reward.name}
+                    </p>
+                    <p lang="th" className="mt-0.5 text-sub text-muted">
+                      {reward.redeemed ? 'มีแล้ว' : `อีก ${formatPoints(reward.points - balance)} คะแนน`}
+                    </p>
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
     </div>
   )
 }
 
-function BagView({ token }: { token: string }) {
+function BagView({ token, onBalance }: { token: string; onBalance: (balance: number) => void }) {
   const queryClient = useQueryClient()
   const [error, setError] = useState<string | null>(null)
 
@@ -651,9 +684,10 @@ function BagView({ token }: { token: string }) {
 
   const cancel = useMutation({
     mutationFn: (redemptionId: number) =>
-      del(`/checkin/${encodeURIComponent(token)}/redemptions/${redemptionId}`),
-    onSuccess: () => {
+      del<{ balance: number }>(`/checkin/${encodeURIComponent(token)}/redemptions/${redemptionId}`),
+    onSuccess: (data) => {
       setError(null)
+      onBalance(data.balance)
       void queryClient.invalidateQueries({ queryKey: ['checkin', token, 'me'] })
       void queryClient.invalidateQueries({ queryKey: qk.studentRewards(token) })
     },
