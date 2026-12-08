@@ -12,6 +12,17 @@ import type {
   StudentIdentity,
   StudentProfile,
 } from '../shared/api/types'
+import {
+  Avatar,
+  CheckBadge,
+  ErrorBanner,
+  Field,
+  PrimaryButton,
+  ProgressBar,
+  Skeleton,
+  StudentShell,
+  UserIcon,
+} from '../shared/ui/student'
 
 type View = 'checkin' | 'rewards' | 'bag'
 
@@ -56,10 +67,12 @@ export function CheckInRoute() {
   if (info.isError) {
     return (
       <Shell>
-        <h1 className="mt-10 text-lg text-ink">โค้ดนี้ใช้ไม่ได้</h1>
-        <p lang="th" className="mt-2 text-base text-body">
-          {problemInThai(info.error, 'ขอโค้ดใหม่จากครูได้เลย')}
-        </p>
+        <div className="mt-10">
+          <h1 className="text-xl font-semibold tracking-tight text-ink">โค้ดนี้ใช้ไม่ได้</h1>
+          <p lang="th" className="mt-2.5 text-base leading-relaxed text-body">
+            {problemInThai(info.error, 'ขอโค้ดใหม่จากครูได้เลย')}
+          </p>
+        </div>
       </Shell>
     )
   }
@@ -67,7 +80,10 @@ export function CheckInRoute() {
   if (info.isPending) {
     return (
       <Shell>
-        <p lang="th" className="mt-10 text-base text-muted">
+        <Skeleton className="mt-8 h-7 w-48" />
+        <Skeleton className="mt-3 h-5 w-64" />
+        <Skeleton className="mt-10 h-[52px] w-full rounded-xl" />
+        <p lang="th" className="mt-5 text-base text-muted">
           กำลังตรวจโค้ด
         </p>
       </Shell>
@@ -77,7 +93,10 @@ export function CheckInRoute() {
   if (!student) {
     return (
       <Shell>
-        <h1 className="mt-6 text-xl text-ink">{info.data.course_name}</h1>
+        <p lang="th" className="text-sub font-medium uppercase tracking-wide text-muted">
+          เช็คอินเข้าคลาส
+        </p>
+        <h1 className="mt-2.5 text-xl font-semibold tracking-tight text-ink">{info.data.course_name}</h1>
         <p lang="th" className="mt-1 text-base text-muted">
           {info.data.session_name}
         </p>
@@ -94,13 +113,21 @@ export function CheckInRoute() {
 
   return (
     <Shell>
-      <h1 className="mt-6 text-xl text-ink">{student.full_name}</h1>
-      <p lang="th" className="mt-1 text-base text-muted">
-        <span className="num">{student.wcode}</span> ·{' '}
-        <span className="num">{formatPoints(student.balance)}</span> คะแนน
-      </p>
+      <header className="flex items-center gap-3">
+        <Avatar name={student.nickname || student.full_name} />
+        <div className="min-w-0 flex-1">
+          <h1 className="truncate text-xl font-semibold tracking-tight text-ink">
+            {student.nickname || student.full_name}
+          </h1>
+          <p className="num mt-0.5 text-sub text-muted">{student.wcode}</p>
+        </div>
+        <span className="shrink-0 rounded-full bg-subtle px-3 py-1.5 text-sub font-medium text-ink">
+          <span className="num">{formatPoints(student.balance)}</span>{' '}
+          <span lang="th">คะแนน</span>
+        </span>
+      </header>
 
-      <div role="tablist" aria-label="มุมมองของนักเรียน" className="mt-6 flex gap-1 rounded-md bg-subtle p-1">
+      <div role="tablist" aria-label="มุมมองของนักเรียน" className="mt-6 flex gap-1 rounded-xl bg-subtle p-1">
         <ViewTab current={view} value="checkin" onSelect={setView}>
           เช็คอิน
         </ViewTab>
@@ -160,11 +187,7 @@ function problemInThai(error: unknown, fallback: string): string {
 }
 
 function Shell({ children }: { children: React.ReactNode }) {
-  return (
-    <main className="mx-auto flex min-h-[100dvh] w-full max-w-[26rem] flex-col px-5 pb-10 pt-8">
-      {children}
-    </main>
-  )
+  return <StudentShell>{children}</StudentShell>
 }
 
 function ViewTab({
@@ -186,8 +209,8 @@ function ViewTab({
       aria-selected={active}
       onClick={() => onSelect(value)}
       className={[
-        'h-10 flex-1 rounded-sm text-sub transition-colors duration-140',
-        active ? 'bg-surface font-medium text-ink' : 'text-muted',
+        'h-11 flex-1 rounded-lg text-base transition-[background-color,color,box-shadow] duration-140',
+        active ? 'bg-surface font-semibold text-ink shadow-[0_1px_2px_rgb(0_0_0/0.08)]' : 'text-muted hover:text-ink',
       ].join(' ')}
     >
       {children}
@@ -227,46 +250,39 @@ function IdentifyForm({
 
   return (
     <form
-      className="mt-8"
+      className="mt-7 rounded-2xl border border-line bg-surface p-5 shadow-[0_1px_3px_rgb(0_0_0/0.05)]"
       onSubmit={(event) => {
         event.preventDefault()
         identify.mutate()
       }}
     >
-      <label className="block">
-        <span lang="th" className="mb-2 block text-sub font-medium text-ink">
-          เลขนักเรียน
-        </span>
-        <input
-          name="wcode"
-          inputMode="text"
-          autoCapitalize="characters"
-          autoComplete="off"
-          spellCheck={false}
-          required
-          placeholder="W000000"
-          value={wcode}
-          onChange={(event) => setWcode(event.target.value.toUpperCase())}
-          className="num h-12 w-full rounded-md border border-line bg-surface px-3 text-md text-ink outline-none focus:border-blue"
-        />
-      </label>
-      <p lang="th" className="mt-2 text-sub text-muted">
-        เลขบนบัตรนักเรียน ขึ้นต้นด้วย W
-      </p>
+      <Field
+        id="checkin-wcode"
+        label="เลขนักเรียน"
+        name="wcode"
+        inputMode="text"
+        autoCapitalize="characters"
+        autoComplete="off"
+        spellCheck={false}
+        required
+        placeholder="W000000"
+        value={wcode}
+        onChange={(event) => setWcode(event.target.value.toUpperCase())}
+        helper="เลขบนบัตรนักเรียน ขึ้นต้นด้วย W"
+        left={<UserIcon />}
+      />
 
       {error ? (
-        <p role="alert" className="mt-4 text-sub text-red">
-          {error}
-        </p>
+        <div className="mt-4">
+          <ErrorBanner message={error} />
+        </div>
       ) : null}
 
-      <button
-        type="submit"
-        disabled={identify.isPending || wcode.trim().length < 7}
-        className="mt-6 h-12 w-full rounded-md bg-ink text-base font-medium text-surface disabled:opacity-40"
-      >
-        {identify.isPending ? 'กำลังตรวจ' : 'ดำเนินการต่อ'}
-      </button>
+      <div className="mt-5">
+        <PrimaryButton type="submit" disabled={wcode.trim().length < 7} pending={identify.isPending} pendingLabel="กำลังตรวจ">
+          <span lang="th">ดำเนินการต่อ</span>
+        </PrimaryButton>
+      </div>
     </form>
   )
 }
@@ -333,64 +349,51 @@ function CheckInView({
     const nearest = nearestRewardOf(catalogue.data)
 
     return (
-      <div className="mt-10">
-        <div className="arrive-fade" style={{ ['--i' as string]: 0 }}>
-          <div className="flex items-center gap-2">
-            <span
-              aria-hidden="true"
-              className="flex h-6 w-6 items-center justify-center rounded-full bg-ink"
-            >
-              <svg width="12" height="10" viewBox="0 0 12 10">
-                <path
-                  d="M1 5.2l3.1 3.1L11 1.3"
-                  fill="none"
-                  stroke="var(--color-surface)"
-                  strokeWidth="1.9"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </span>
-            <span lang="th" className="text-sub text-muted">
-              {result?.already || you?.checked_in ? 'คุณเข้าเรียนแล้ว' : 'เช็คอินแล้ว'}
-            </span>
-          </div>
+      <div className="mt-9">
+        <div className="arrive-fade flex items-center gap-3" style={{ ['--i' as string]: 0 }}>
+          <CheckBadge />
+          <span lang="th" className="text-base text-muted">
+            {result?.already || you?.checked_in ? 'คุณเข้าเรียนแล้ว' : 'เช็คอินแล้ว'}
+          </span>
         </div>
 
         {earned > 0 ? (
           <>
-            <div className="arrive-rise mt-3" style={{ ['--i' as string]: 1 }}>
-              <p className="num text-[72px] leading-none tracking-[-0.04em] text-ink">
+            <div className="arrive-rise mt-5" style={{ ['--i' as string]: 1 }}>
+              <p className="num text-[76px] font-semibold leading-none tracking-[-0.04em] text-ink">
                 +{earned}
               </p>
-              <p lang="th" className="mt-3 text-md font-medium leading-relaxed text-ink">
+              <p lang="th" className="mt-3 text-md font-medium leading-relaxed text-body">
                 {sessionName}
               </p>
             </div>
 
-            <div className="arrive-fade mt-8" style={{ ['--i' as string]: 2 }}>
-              <p className="num text-[26px] leading-none text-ink">{formatPoints(balance)}</p>
-              <p lang="th" className="mt-1 text-sub text-muted">
+            <div className="arrive-fade mt-7 rounded-2xl border border-line bg-surface px-5 py-4 shadow-[0_1px_3px_rgb(0_0_0/0.04)]" style={{ ['--i' as string]: 2 }}>
+              <p lang="th" className="text-sub font-medium text-muted">
                 คะแนนที่มี
               </p>
+              <p className="num mt-1 text-2xl font-semibold leading-none text-ink">{formatPoints(balance)}</p>
             </div>
           </>
         ) : null}
 
         {nearest ? (
-          <div className="arrive-fade mt-10 border-t border-line pt-4" style={{ ['--i' as string]: 3 }}>
-            <p lang="th" className="text-sub text-muted">
+          <div className="arrive-fade mt-5 rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_3px_rgb(0_0_0/0.04)]" style={{ ['--i' as string]: 3 }}>
+            <p lang="th" className="text-sub font-medium text-muted">
               ใกล้ถึงแล้ว
             </p>
-            <p lang="th" className="mt-1 text-md font-medium leading-snug text-ink">
+            <p lang="th" className="mt-1.5 text-md font-semibold leading-snug text-ink">
               {nearest.name}
             </p>
+            <div className="mt-3">
+              <ProgressBar value={balance} max={nearest.points} label={nearest.name} />
+            </div>
             {nearest.classes_away > 0 ? (
-              <p lang="th" className="mt-1 text-sub" style={{ color: 'var(--color-blue)' }}>
+              <p lang="th" className="mt-2.5 text-base font-medium text-blue">
                 อีก {nearest.classes_away} คลาส
               </p>
             ) : (
-              <p lang="th" className="mt-1 text-sub" style={{ color: 'var(--color-blue)' }}>
+              <p lang="th" className="mt-2.5 text-base font-medium text-blue">
                 อีก {formatPoints(nearest.points - balance)} คะแนน
               </p>
             )}
@@ -412,27 +415,26 @@ function CheckInView({
 
   return (
     <div className="mt-8">
-      <p lang="th" className="text-base text-body">
-        สแกนโค้ดที่ครูเปิดอยู่
-      </p>
-      <p lang="th" className="mt-1 text-sub text-muted">
-        {sessionName}
-      </p>
-
-      {error ? (
-        <p role="alert" className="mt-4 text-sub text-red">
-          {error}
+      <div className="rounded-2xl border border-line bg-surface p-5 shadow-[0_1px_3px_rgb(0_0_0/0.05)]">
+        <p lang="th" className="text-md font-medium text-ink">
+          สแกนโค้ดที่ครูเปิดอยู่
         </p>
-      ) : null}
+        <p lang="th" className="mt-1 text-base text-muted">
+          {sessionName}
+        </p>
 
-      <button
-        type="button"
-        onClick={() => scan.mutate()}
-        disabled={scan.isPending}
-        className="mt-8 h-12 w-full rounded-md bg-ink text-base font-medium text-surface disabled:opacity-60"
-      >
-        {scan.isPending ? 'กำลังเช็คอิน' : 'เช็คอิน'}
-      </button>
+        {error ? (
+          <div className="mt-4">
+            <ErrorBanner message={error} />
+          </div>
+        ) : null}
+
+        <div className="mt-5">
+          <PrimaryButton type="button" onClick={() => scan.mutate()} pending={scan.isPending} pendingLabel="กำลังเช็คอิน">
+            <span lang="th">เช็คอิน</span>
+          </PrimaryButton>
+        </div>
+      </div>
     </div>
   )
 }
@@ -547,50 +549,62 @@ function RewardsView({ token, balance }: { token: string; balance: number }) {
   return (
     <div className="mt-6">
       {reserved ? (
-        <p lang="th" role="status" className="mb-4 rounded-md bg-bluesoft px-3 py-2 text-sub text-ink">
+        <p lang="th" role="status" className="mb-4 flex items-center gap-2 rounded-xl bg-bluesoft px-4 py-3 text-base font-medium text-ink">
+          <CheckBadge size={22} />
           จอง {reserved} แล้ว รับได้ที่ออฟฟิศ
         </p>
       ) : null}
 
       {error ? (
-        <p role="alert" className="mb-4 text-sub text-red">
-          {error}
-        </p>
-      ) : null}
-
-      {near ? (
-        <div className="flex items-center gap-3 border-b border-line pb-4">
-          {rewardImage(near.image_url, 64)}
-          <div className="min-w-0 flex-1">
-            <p lang="th" className="text-[20px] font-medium leading-snug text-ink">
-              {near.name}
-            </p>
-            {near.classes_away > 0 ? (
-              <p lang="th" className="mt-1 text-base" style={{ color: 'var(--color-blue)' }}>
-                อีก {near.classes_away} คลาส
-              </p>
-            ) : (
-              <p lang="th" className="num mt-1 text-base text-muted">
-                อีก {formatPoints(near.points - balance)} คะแนน
-              </p>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => redeem.mutate(near.reward_id)}
-            disabled={redeem.isPending}
-            className="h-9 shrink-0 rounded-md border border-line px-3 text-base font-medium text-ink disabled:opacity-40"
-          >
-            แลก
-          </button>
+        <div className="mb-4">
+          <ErrorBanner message={error} />
         </div>
       ) : null}
 
-      <ul className="mt-2">
-        {rest.map((reward) => (
-          <li key={reward.reward_id} className="border-b border-line py-3">
-            <div className="flex items-center gap-3">
-              {rewardImage(reward.image_url, 40)}
+      {near ? (
+        <div className="rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_3px_rgb(0_0_0/0.05)]">
+          <p lang="th" className="text-sub font-medium text-muted">
+            ใกล้ถึงที่สุด
+          </p>
+          <div className="mt-2.5 flex items-center gap-3.5">
+            {rewardImage(near.image_url, 64)}
+            <div className="min-w-0 flex-1">
+              <p lang="th" className="text-lg font-semibold leading-snug text-ink">
+                {near.name}
+              </p>
+              <p className="num mt-1 text-sub text-muted">{formatPoints(near.points)} คะแนน</p>
+            </div>
+          </div>
+          <div className="mt-3.5">
+            <ProgressBar value={balance} max={near.points} label={near.name} />
+          </div>
+          <div className="mt-3 flex items-center justify-between gap-3">
+            {near.classes_away > 0 ? (
+              <p lang="th" className="text-base font-medium text-blue">
+                อีก {near.classes_away} คลาส
+              </p>
+            ) : (
+              <p lang="th" className="num text-base text-muted">
+                อีก {formatPoints(near.points - balance)} คะแนน
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => redeem.mutate(near.reward_id)}
+              disabled={redeem.isPending || near.insufficient_point}
+              className="h-10 shrink-0 rounded-lg bg-ink px-5 text-base font-medium text-surface transition-opacity disabled:opacity-40"
+            >
+              แลก
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <ul className="mt-4 overflow-hidden rounded-2xl border border-line bg-surface">
+        {rest.map((reward, i) => (
+          <li key={reward.reward_id} className={i > 0 ? 'border-t border-line' : ''}>
+            <div className="flex items-center gap-3 px-4 py-3.5">
+              {rewardImage(reward.image_url, 48)}
               <div className="min-w-0 flex-1">
                 <p lang="th" className="truncate text-base text-ink">
                   {reward.name}
@@ -613,7 +627,7 @@ function RewardsView({ token, balance }: { token: string; balance: number }) {
                   type="button"
                   onClick={() => redeem.mutate(reward.reward_id)}
                   disabled={redeem.isPending}
-                  className="h-9 shrink-0 rounded-md border border-line px-3 text-sub font-medium text-ink disabled:opacity-40"
+                  className="h-10 shrink-0 rounded-lg border border-line px-4 text-base font-medium text-ink transition-colors hover:border-muted disabled:opacity-40"
                 >
                   แลก
                 </button>
@@ -675,9 +689,9 @@ function BagView({ token }: { token: string }) {
   return (
     <div className="mt-6">
       {error ? (
-        <p role="alert" className="mb-4 text-sub text-red">
-          {error}
-        </p>
+        <div className="mb-4">
+          <ErrorBanner message={error} />
+        </div>
       ) : null}
 
       {profile.data.bag.length === 0 ? (
@@ -696,24 +710,33 @@ function BagView({ token }: { token: string }) {
           <p lang="th" className="text-base font-medium text-ink">
             รอรับที่ออฟฟิศ
           </p>
-          <div className="mt-2 space-y-2">
+          <div className="mt-3 space-y-3">
             {awaiting.map((row) => (
-              <div key={row.redemption_id} className="rounded-lg border border-line p-3">
-                <p lang="th" className="text-base font-medium leading-snug text-ink">
-                  {row.reward.name}
-                </p>
-                <p lang="th" className="mt-1 text-sub leading-relaxed text-muted">
-                  รับที่ออฟฟิศ เปิด 9:00 ถึง 17:00
-                </p>
-                <p lang="th" className="num mt-1 text-sub text-muted">
-                  แลกเมื่อ {relativeDays(row.at)}
-                </p>
-                <div className="mt-2 border-t border-line pt-1.5">
+              <div key={row.redemption_id} className="rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_3px_rgb(0_0_0/0.04)]">
+                <div className="flex items-start gap-3">
+                  <CheckBadge size={32} />
+                  <div className="min-w-0 flex-1">
+                    <p lang="th" className="text-md font-semibold leading-snug text-ink">
+                      {row.reward.name}
+                    </p>
+                    <p lang="th" className="mt-1 text-base leading-relaxed text-body">
+                      รอรับที่ออฟฟิศ เปิด 9:00 ถึง 17:00
+                    </p>
+                    <p lang="th" className="num mt-1 text-sub text-muted">
+                      แลกเมื่อ {relativeDays(row.at)}
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-3 border-t border-line pt-2">
                   <button
                     type="button"
-                    onClick={() => cancel.mutate(row.redemption_id)}
+                    onClick={() => {
+                      if (window.confirm(`ยกเลิกการจอง ${row.reward.name} ใช่ไหม คะแนนจะคืนให้`)) {
+                        cancel.mutate(row.redemption_id)
+                      }
+                    }}
                     disabled={cancel.isPending}
-                    className="text-sub text-red disabled:opacity-40"
+                    className="flex min-h-[36px] items-center rounded-md px-1 text-base font-medium text-red disabled:opacity-40"
                   >
                     ยกเลิก
                   </button>
@@ -729,15 +752,17 @@ function BagView({ token }: { token: string }) {
           <p lang="th" className="mt-6 text-sub font-medium text-ink">
             ก่อนหน้านี้
           </p>
-          <ul className="mt-2">
-            {others.map((row) => (
-              <li key={row.redemption_id} className="border-b border-line py-3">
-                <p lang="th" className="text-base text-muted">
-                  {row.reward.name}
-                </p>
-                <p lang="th" className="num mt-0.5 text-sub text-muted">
-                  {statusLabel(row.status)} · {relativeDays(row.at)}
-                </p>
+          <ul className="mt-3 overflow-hidden rounded-2xl border border-line bg-surface">
+            {others.map((row, i) => (
+              <li key={row.redemption_id} className={i > 0 ? 'border-t border-line' : ''}>
+                <div className="px-4 py-3.5">
+                  <p lang="th" className="text-base text-body">
+                    {row.reward.name}
+                  </p>
+                  <p lang="th" className="num mt-0.5 text-sub text-muted">
+                    {statusLabel(row.status)} · {relativeDays(row.at)}
+                  </p>
+                </div>
               </li>
             ))}
           </ul>

@@ -1,0 +1,230 @@
+import type { ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+
+// Student-surface primitives, in one module so the pocket surfaces share one
+// voice: one column, generous touch targets, quiet surfaces, and a single
+// loud number where the design calls for one. Colours come only from the
+// theme tokens; no component here invents a hex.
+
+export function StudentShell({ children }: { children: ReactNode }) {
+  return (
+    <main className="mx-auto flex min-h-[100dvh] w-full max-w-[26rem] flex-col bg-canvas px-5 pb-10 pt-8 [padding-top:max(2rem,env(safe-area-inset-top))]">
+      {children}
+    </main>
+  )
+}
+
+export function BrandMark() {
+  return (
+    <div className="flex items-center gap-2.5">
+      <span
+        aria-hidden="true"
+        className="flex h-9 w-9 items-center justify-center rounded-lg bg-ink text-md font-semibold tracking-tight text-surface"
+      >
+        W
+      </span>
+      <span className="leading-tight">
+        <span className="block text-sub font-semibold text-ink">Warwick Institute</span>
+        <span lang="th" className="mt-0.5 block text-xs text-muted">
+          ระบบเช็คอินนักเรียน
+        </span>
+      </span>
+    </div>
+  )
+}
+
+export function PrimaryButton({
+  children,
+  pending,
+  pendingLabel,
+  ...rest
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  pending?: boolean
+  pendingLabel?: string
+}) {
+  return (
+    <button
+      {...rest}
+      disabled={rest.disabled || pending}
+      className="flex h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-ink px-4 text-base font-medium text-surface shadow-[0_1px_2px_rgb(0_0_0/0.08)] transition-[background-color,transform,opacity] duration-140 ease-spring hover:bg-body focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue disabled:cursor-not-allowed disabled:opacity-45"
+    >
+      {pending ? (
+        <>
+          <Spinner />
+          <span lang="th">{pendingLabel ?? children}</span>
+        </>
+      ) : (
+        children
+      )}
+    </button>
+  )
+}
+
+export function Spinner() {
+  return (
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" className="animate-spin">
+      <circle cx="9" cy="9" r="7.5" fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
+      <path d="M16.5 9a7.5 7.5 0 0 0-7.5-7.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+export function QuietLink({ to, children }: { to: string; children: ReactNode }) {
+  return (
+    <Link
+      to={to}
+      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md text-base text-muted transition-colors duration-140 hover:text-ink"
+    >
+      {children}
+    </Link>
+  )
+}
+
+export function BackIcon() {
+  return (
+    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M10 3 5 8l5 5" />
+    </svg>
+  )
+}
+
+export function ErrorBanner({ message }: { message: string }) {
+  return (
+    <p role="alert" className="flex items-start gap-2.5 rounded-lg bg-redsoft px-3.5 py-3 text-base leading-relaxed text-red">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" className="mt-0.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
+        <circle cx="9" cy="9" r="7.5" />
+        <path d="M9 5.5v4M9 12.5v.01" />
+      </svg>
+      <span lang="th">{message}</span>
+    </p>
+  )
+}
+
+export function Field({
+  label,
+  helper,
+  id,
+  left,
+  ...rest
+}: React.InputHTMLAttributes<HTMLInputElement> & {
+  label: string
+  helper?: string
+  left?: ReactNode
+}) {
+  return (
+    <div>
+      <label htmlFor={id} lang="th" className="mb-2 block text-base font-medium text-ink">
+        {label}
+      </label>
+      <div className="relative">
+        {left ? (
+          <span aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted">
+            {left}
+          </span>
+        ) : null}
+        <input
+          id={id}
+          {...rest}
+          className={[
+            'num h-[52px] w-full rounded-xl border border-line bg-surface text-md text-ink shadow-[0_1px_2px_rgb(0_0_0/0.04)] outline-none transition-[border-color,box-shadow] duration-140 placeholder:text-muted/70 focus:border-blue focus:ring-4 focus:ring-bluesoft',
+            left ? 'pl-11 pr-3.5' : 'px-3.5',
+          ].join(' ')}
+        />
+      </div>
+      {helper ? (
+        <p lang="th" className="mt-2 text-sub leading-relaxed text-muted">
+          {helper}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+export function UserIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+      <circle cx="9" cy="6" r="3" />
+      <path d="M3.5 15.5c.8-2.8 2.9-4.2 5.5-4.2s4.7 1.4 5.5 4.2" />
+    </svg>
+  )
+}
+
+export function PhoneIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 2.5h3l1.5 4L5.8 8.2a10.5 10.5 0 0 0 4 4l1.7-1.7 4 1.5v3c0 .6-.4 1-1 1A13.5 13.5 0 0 1 2 3.5c0-.6.4-1 1-1Z" />
+    </svg>
+  )
+}
+
+export function QrIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+      <rect x="2.5" y="2.5" width="5" height="5" rx="1" />
+      <rect x="10.5" y="2.5" width="5" height="5" rx="1" />
+      <rect x="2.5" y="10.5" width="5" height="5" rx="1" />
+      <path d="M10.5 10.5h2v2h-2zM15.5 10.5v.01M10.5 15.5v.01M13.5 13.5h2v2h-2z" />
+    </svg>
+  )
+}
+
+export function LivePill() {
+  return (
+    <span lang="th" className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-bluesoft px-2.5 py-1 text-sub font-medium text-blue">
+      <span aria-hidden="true" className="relative flex h-2 w-2">
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue opacity-50" />
+        <span className="relative inline-flex h-2 w-2 rounded-full bg-blue" />
+      </span>
+      กำลังเปิด
+    </span>
+  )
+}
+
+export function CheckBadge({ size = 48 }: { size?: number }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="flex shrink-0 items-center justify-center rounded-full bg-ink"
+      style={{ width: size, height: size }}
+    >
+      <svg width={size * 0.45} height={size * 0.45} viewBox="0 0 20 16" fill="none" stroke="var(--color-surface)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2 8.5 7.5 14 18 2" />
+      </svg>
+    </span>
+  )
+}
+
+export function Avatar({ name, size = 44 }: { name: string; size?: number }) {
+  const initials = name.trim().slice(0, 2).toUpperCase() || '?'
+  return (
+    <span
+      aria-hidden="true"
+      className="flex shrink-0 items-center justify-center rounded-full bg-subtle text-base font-semibold text-ink ring-1 ring-line"
+      style={{ width: size, height: size }}
+    >
+      {initials}
+    </span>
+  )
+}
+
+export function Skeleton({ className = '' }: { className?: string }) {
+  return <div aria-hidden="true" className={`animate-pulse rounded-md bg-subtle ${className}`} />
+}
+
+export function ProgressBar({ value, max, label }: { value: number; max: number; label?: string }) {
+  const pct = max > 0 ? Math.min(100, Math.max(0, (value / max) * 100)) : 0
+  return (
+    <div>
+      <div
+        role="progressbar"
+        aria-valuenow={Math.round(pct)}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-label={label}
+        className="h-1.5 w-full overflow-hidden rounded-full bg-subtle"
+      >
+        <div className="h-full rounded-full bg-blue transition-[width] duration-300 ease-spring" style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  )
+}

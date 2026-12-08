@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api } from '../shared/api/client'
 import { qk } from '../shared/api/keys'
 import type { Me } from '../shared/api/types'
+import { BrandMark, QrIcon, StudentShell } from '../shared/ui/student'
 
 // The front door. A student standing in a corridor with a phone is the person
 // this product is for, so the front door is theirs and it says one thing: scan
@@ -23,14 +24,13 @@ export function LandingRoute() {
   }
 
   return (
-    <main className="mx-auto flex min-h-[100dvh] w-full max-w-[26rem] flex-col px-6 pb-10 pt-16">
-      <div className="flex-1">
-        <p className="text-sub text-muted">Warwick Institute</p>
+    <StudentShell>
+      <div className="flex-1 pt-6">
+        <BrandMark />
 
-        <h1 lang="th" className="mt-3 text-xl leading-snug text-ink">
+        <h1 lang="th" className="mt-10 text-2xl font-semibold leading-snug tracking-tight text-ink">
           เข้าเรียนในคลาสวันนี้
         </h1>
-
         <p lang="th" className="mt-3 text-md leading-relaxed text-body">
           สแกนโค้ดที่ครูเปิดอยู่ในห้องเรียน แล้วเช็คอินได้เลย
         </p>
@@ -41,35 +41,36 @@ export function LandingRoute() {
           <Step n="3" text="กดเช็คอิน แล้วรับคะแนนของคลาสนั้น" />
         </ol>
 
-        <p lang="th" className="mt-8 text-sub leading-relaxed text-muted">
+        <Link
+          to="/student/login"
+          className="mt-8 flex h-[52px] items-center justify-center gap-2 rounded-xl bg-ink text-base font-medium text-surface transition-colors duration-140 hover:bg-body"
+        >
+          <QrIcon />
+          <span lang="th">มีเลขนักเรียนแล้ว? เข้าสู่ระบบ</span>
+        </Link>
+        <p lang="th" className="mt-4 text-center text-sub leading-relaxed text-muted">
           ไม่มีโค้ด? ขอจากครูผู้สอนได้เลย ทุกคลาสมีโค้ดของตัวเอง
-        </p>
-
-        <p className="mt-4 text-sub">
-          <Link to="/student/login" className="text-muted hover:text-ink">
-            <span lang="th">มีเลขนักเรียนแล้ว? เข้าสู่ระบบ</span>
-          </Link>
         </p>
       </div>
 
-      <div className="border-t border-line pt-4">
-        <p className="text-sub text-muted">
+      <div className="mt-10 border-t border-line pt-5">
+        <p className="text-center text-sub text-muted">
           <span lang="th">ครูและเจ้าหน้าที่</span> ·{' '}
-          <Link to="/login" className="text-muted hover:text-ink">
+          <Link to="/login" className="font-medium text-muted underline-offset-4 transition-colors hover:text-ink hover:underline">
             <span lang="th">เข้าสู่ระบบ</span>
           </Link>
         </p>
       </div>
-    </main>
+    </StudentShell>
   )
 }
 
 function Step({ n, text }: { n: string; text: string }) {
   return (
-    <li className="flex items-start gap-3">
+    <li className="flex items-center gap-3.5 rounded-xl border border-line bg-surface px-4 py-3.5 shadow-[0_1px_2px_rgb(0_0_0/0.03)]">
       <span
         aria-hidden="true"
-        className="num mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-subtle text-sub text-ink"
+        className="num flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-subtle text-sub font-semibold text-ink"
       >
         {n}
       </span>
