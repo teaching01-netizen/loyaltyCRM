@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api } from '../shared/api/client'
 import { qk } from '../shared/api/keys'
 import type { Me } from '../shared/api/types'
-import { BrandMark, QrIcon, StudentShell } from '../shared/ui/student'
+import { BrandMark, LandingSpot, QrIcon, StudentShell } from '../shared/ui/student'
 
 // The front door. A student standing in a corridor with a phone is the person
 // this product is for, so the front door is theirs and it says one thing: scan
@@ -35,7 +35,11 @@ export function LandingRoute() {
           สแกนโค้ดที่ครูเปิดอยู่ในห้องเรียน แล้วเช็คอินได้เลย
         </p>
 
-        <ol className="mt-8 space-y-3">
+        <div className="mt-8 flex justify-center">
+          <LandingSpot className="h-36 w-auto" />
+        </div>
+
+        <ol className="mt-6 space-y-3">
           <Step n="1" text="เปิดกล้องหรือแอปที่สแกนโค้ดได้" />
           <Step n="2" text="สแกนโค้ดบนจอที่ครูเปิดอยู่" />
           <Step n="3" text="กดเช็คอิน แล้วรับคะแนนของคลาสนั้น" />

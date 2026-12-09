@@ -4,7 +4,7 @@ import { formatPoints } from './format'
 import type { StudentBagRow, StudentCatalogue, StudentReward } from './api/types'
 import { problemInThai } from './student-copy'
 import { useStudentData, type StudentSurface } from './student-data'
-import { CheckBadge, ErrorBanner, PrimaryButton, ProgressBar, Sheet, Spinner } from './ui/student'
+import { BagSpot, CheckBadge, ErrorBanner, GiftSpot, PrimaryButton, ProgressBar, Sheet, Spinner } from './ui/student'
 
 // The two spending views, shared by the signed-in student's pages and by the
 // page a QR token opens. Both read and mutate through the student data
@@ -127,8 +127,9 @@ export function RewardsPanel({ surface }: { surface: StudentSurface }) {
       ) : null}
 
       {rewards.length === 0 ? (
-        <div className="mt-8">
-          <p lang="th" className="text-base text-ink">
+        <div className="mt-10 flex flex-col items-center text-center">
+          <GiftSpot className="h-24 w-auto" />
+          <p lang="th" className="mt-4 text-base text-ink">
             ยังไม่มีรางวัลให้แลก
           </p>
           <p lang="th" className="mt-1 text-base text-muted">
@@ -406,8 +407,9 @@ export function BagPanel({ surface }: { surface: StudentSurface }) {
       ) : null}
 
       {bag.data.bag.length === 0 ? (
-        <div className="mt-2">
-          <p lang="th" className="text-base text-ink">
+        <div className="mt-10 flex flex-col items-center text-center">
+          <BagSpot className="h-24 w-auto" />
+          <p lang="th" className="mt-4 text-base text-ink">
             ยังไม่มีอะไรในกระเป๋า
           </p>
           <p lang="th" className="mt-1 text-base text-muted">

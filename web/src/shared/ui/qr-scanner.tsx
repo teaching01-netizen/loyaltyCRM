@@ -146,6 +146,10 @@ export function QrScanner({
                 className="h-full w-full object-cover"
               />
               <canvas ref={canvasRef} className="hidden" aria-hidden="true" />
+              <span aria-hidden="true" className="pointer-events-none absolute left-4 top-4 h-8 w-8 rounded-tl-lg border-l-[3px] border-t-[3px] border-surface/90" />
+              <span aria-hidden="true" className="pointer-events-none absolute right-4 top-4 h-8 w-8 rounded-tr-lg border-r-[3px] border-t-[3px] border-surface/90" />
+              <span aria-hidden="true" className="pointer-events-none absolute bottom-4 left-4 h-8 w-8 rounded-bl-lg border-b-[3px] border-l-[3px] border-surface/90" />
+              <span aria-hidden="true" className="pointer-events-none absolute bottom-4 right-4 h-8 w-8 rounded-br-lg border-b-[3px] border-r-[3px] border-surface/90" />
             </div>
             <p lang="th" className="mt-4 text-center text-base text-surface/80">
               {phase === 'starting' ? 'กำลังเปิดกล้อง…' : 'วางโค้ดของครูไว้ในกรอบ ให้เห็นชัด ๆ'}

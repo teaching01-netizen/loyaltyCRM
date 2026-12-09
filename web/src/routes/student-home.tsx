@@ -7,6 +7,7 @@ import { useStudentData, type StudentSurface } from '../shared/student-data'
 import { QrScanner } from '../shared/ui/qr-scanner'
 import {
   Avatar,
+  CalendarSpot,
   CameraIcon,
   CheckBadge,
   LivePill,
@@ -144,12 +145,7 @@ export function StudentHomeRoute() {
 
       {classes.length === 0 ? (
         <div className="mt-10 flex flex-col items-center px-4 py-10 text-center">
-          <span aria-hidden="true" className="flex h-14 w-14 items-center justify-center rounded-full bg-subtle text-muted">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-              <circle cx="12" cy="12" r="9" />
-              <path d="M12 7v5l3 2" />
-            </svg>
-          </span>
+          <CalendarSpot className="h-24 w-auto" />
           <p lang="th" className="mt-4 text-md font-medium text-ink">
             วันนี้ยังไม่มีคลาส
           </p>

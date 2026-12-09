@@ -342,6 +342,64 @@ export function CameraIcon() {
   )
 }
 
+// Spot illustrations for empty states and the front door: single-weight line
+// art in the icon family's grammar, ink/grey work with exactly one teal
+// accent per piece. Decorative by role — the adjacent text carries the
+// meaning, so each is aria-hidden. Fixed intrinsic boxes: no layout shift.
+export function CalendarSpot({ className = '' }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 112 96" fill="none" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className={className}>
+      <path d="M44 14v14M68 14v14" className="stroke-ink" />
+      <rect x="30" y="24" width="52" height="50" rx="7" className="stroke-ink" />
+      <path d="M30 40h52" className="stroke-ink" />
+      <path d="M40 52h6M52 52h6M40 61h6" className="stroke-muted" />
+      <circle cx="69" cy="63" r="11" className="stroke-teal" />
+      <path d="M69 63v-6M69 63h5" className="stroke-teal" />
+    </svg>
+  )
+}
+
+export function GiftSpot({ className = '' }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 112 96" fill="none" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className={className}>
+      <circle cx="48" cy="30" r="7" className="stroke-ink" />
+      <circle cx="64" cy="30" r="7" className="stroke-ink" />
+      <circle cx="56" cy="34" r="3" className="fill-teal stroke-none" />
+      <rect x="30" y="40" width="52" height="13" rx="4" className="stroke-ink" />
+      <path d="M35 53h42v27a4 4 0 0 1-4 4H39a4 4 0 0 1-4-4V53Z" className="stroke-ink" />
+      <path d="M56 40v44" className="stroke-teal" />
+    </svg>
+  )
+}
+
+export function BagSpot({ className = '' }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 112 96" fill="none" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className={className}>
+      <path d="M46 40V32a10 10 0 0 1 20 0v8" className="stroke-ink" />
+      <path d="M32 40h48l-3.5 42a6 6 0 0 1-6 5.5h-29a6 6 0 0 1-6-5.5L32 40Z" className="stroke-ink" />
+      <path d="M52 58h9l-3.5 16h-9L52 58Z" className="fill-teal stroke-none" />
+    </svg>
+  )
+}
+
+// The front-door scene: a phone reading a code, signal arcs in brand teal.
+// One authored moment on the public landing; everywhere else stays quiet.
+export function LandingSpot({ className = '' }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 200 150" fill="none" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" className={className}>
+      <rect x="60" y="16" width="64" height="118" rx="11" className="stroke-ink" />
+      <path d="M86 27h12" className="stroke-muted" />
+      <path d="M84 124h16" className="stroke-muted" />
+      <path d="M76 56V44h12M96 44h12v12M76 64v12h12M96 76h12V64" className="stroke-ink" />
+      <rect x="83" y="51" width="8" height="8" className="stroke-ink" />
+      <rect x="97" y="51" width="8" height="8" className="stroke-ink" />
+      <rect x="83" y="65" width="8" height="8" className="stroke-ink" />
+      <path d="M142 52Q154 76 142 100" className="stroke-teal" />
+      <path d="M156 42Q174 76 156 110" className="stroke-teal" />
+    </svg>
+  )
+}
+
 export function LivePill() {
   return (
     <span lang="th" className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-tealsoft px-2.5 py-1 text-sub font-medium text-tealdeep">
