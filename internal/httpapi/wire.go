@@ -477,15 +477,20 @@ func toAbsences(report service.AbsenceReport) absenceListResponse {
 // --- Rewards --------------------------------------------------------------
 
 type rewardRow struct {
-	RewardID int64              `json:"reward_id"`
-	Name     string             `json:"name"`
-	Points   int32              `json:"points"`
-	ImageURL string             `json:"image_url"`
-	StartsOn string             `json:"starts_on"`
-	EndsOn   string             `json:"ends_on"`
-	IsActive bool               `json:"is_active"`
-	Redeemed int32              `json:"redeemed"`
-	State    domain.RewardState `json:"state"`
+	RewardID int64  `json:"reward_id"`
+	Name     string `json:"name"`
+	// Description and Ordering ride along because the edit form sends
+	// both back: a field the form cannot see is a field the update
+	// resets to empty/zero.
+	Description string             `json:"description"`
+	Points      int32              `json:"points"`
+	ImageURL    string             `json:"image_url"`
+	StartsOn    string             `json:"starts_on"`
+	EndsOn      string             `json:"ends_on"`
+	IsActive    bool               `json:"is_active"`
+	Ordering    int32              `json:"ordering"`
+	Redeemed    int32              `json:"redeemed"`
+	State       domain.RewardState `json:"state"`
 }
 
 type rewardListResponse struct {
@@ -496,15 +501,17 @@ func toRewards(rows []service.RewardView) rewardListResponse {
 	out := make([]rewardRow, 0, len(rows))
 	for _, rw := range rows {
 		out = append(out, rewardRow{
-			RewardID: rw.ID,
-			Name:     rw.Name,
-			Points:   rw.Points,
-			ImageURL: rw.ImageURL,
-			StartsOn: rw.StartsOn.Format("2006-01-02"),
-			EndsOn:   rw.EndsOn.Format("2006-01-02"),
-			IsActive: rw.IsActive,
-			Redeemed: rw.Redeemed,
-			State:    rw.State,
+			RewardID:    rw.ID,
+			Name:        rw.Name,
+			Description: rw.Description,
+			Points:      rw.Points,
+			ImageURL:    rw.ImageURL,
+			StartsOn:    rw.StartsOn.Format("2006-01-02"),
+			EndsOn:      rw.EndsOn.Format("2006-01-02"),
+			IsActive:    rw.IsActive,
+			Ordering:    rw.Ordering,
+			Redeemed:    rw.Redeemed,
+			State:       rw.State,
 		})
 	}
 	return rewardListResponse{Rewards: out}
