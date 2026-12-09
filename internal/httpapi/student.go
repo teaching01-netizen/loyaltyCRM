@@ -347,31 +347,3 @@ func (s *Server) handleStudentCourseDetail(w http.ResponseWriter, r *http.Reques
 
 	writeJSON(w, http.StatusOK, toStudentCourseDetail(detail))
 }
-
-// handleStudentCheckInClass records the check-in of a signed-in student, on the
-// class they picked, with no token involved.
-func (s *Server) handleStudentCheckInClass(w http.ResponseWriter, r *http.Request) {
-	student, ok := StudentFrom(r.Context())
-	if !ok {
-		writeProblem(w, r, errs.Unauthenticated())
-		return
-	}
-
-	sessionID, err := pathInt(r, "sessionID")
-	if err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-
-	outcome, err := s.students.CheckInClass(r.Context(), student, sessionID)
-	if err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-
-	status := http.StatusCreated
-	if outcome.Already {
-		status = http.StatusOK
-	}
-	writeJSON(w, status, toPublicCheckIn(outcome))
-}

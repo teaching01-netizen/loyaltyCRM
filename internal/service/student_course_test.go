@@ -92,11 +92,10 @@ func TestCourseDetailProgressCountsTheTerm(t *testing.T) {
 	if !detail.Sessions[0].CheckedIn || detail.Sessions[0].PointsEarned != 10 {
 		t.Fatalf("attended session: got %+v", detail.Sessions[0])
 	}
-	if !detail.Sessions[2].CanCheckIn {
-		t.Fatal("live unchecked session should be check-in-able")
-	}
-	if detail.Sessions[3].CanCheckIn || detail.Sessions[4].CanCheckIn {
-		t.Fatal("scheduled/cancelled sessions must not be check-in-able")
+	// Scan-only (B2): eligibility is no longer a server flag — the client
+	// keys the scan action off live status, so the contract here is status.
+	if detail.Sessions[2].Status != string(domain.StatusLive) {
+		t.Fatalf("session 2: got status %q, want live", detail.Sessions[2].Status)
 	}
 
 	// Not enrolled: the same NotFound as a course that does not exist.

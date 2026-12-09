@@ -74,13 +74,12 @@ func (s *Server) studentLoginRoutes() []route {
 	}
 }
 
-// studentRoutes are a signed-in student's own home, their class check-in and
-// the rewards they can reach without a class token.
+// studentRoutes are a signed-in student's own home and the rewards they can
+// reach; check-in itself is scan-only, through the token routes.
 func (s *Server) studentRoutes() []route {
 	return []route{
 		{http.MethodGet, "/me", s.handleStudentHome, ""},
 		{http.MethodGet, "/courses/{courseId}", s.handleStudentCourseDetail, ""},
-		{http.MethodPost, "/classes/{sessionID}/checkin", s.handleStudentCheckInClass, ""},
 		{http.MethodGet, "/rewards", s.handleStudentCatalogue, ""},
 		{http.MethodPost, "/redeem", s.handleStudentRedeem, ""},
 		{http.MethodDelete, "/redemptions/{redemptionID}", s.handleStudentCancel, ""},

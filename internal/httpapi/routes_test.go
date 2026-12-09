@@ -88,7 +88,6 @@ var documentedRoutes = []string{
 	"POST /api/v1/sessions/{sessionID}/qr/restart",
 	"POST /api/v1/sessions/{sessionID}/qr/rotate",
 	"POST /api/v1/staff",
-	"POST /api/v1/student/classes/{sessionID}/checkin",
 	"POST /api/v1/student/login",
 	"POST /api/v1/student/redeem",
 	"POST /api/v1/student/logout",

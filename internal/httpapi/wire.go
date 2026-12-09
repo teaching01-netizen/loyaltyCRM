@@ -803,7 +803,6 @@ type sessionStateRow struct {
 	CheckedInAt  *time.Time `json:"checked_in_at,omitempty"`
 	Source       string     `json:"source,omitempty"`
 	PointsEarned int32      `json:"points_earned"`
-	CanCheckIn   bool       `json:"can_check_in"`
 }
 
 func toSessionState(s *service.SessionState) *sessionStateRow {
@@ -819,7 +818,6 @@ func toSessionState(s *service.SessionState) *sessionStateRow {
 		CheckedInAt:  s.CheckedInAt,
 		Source:       s.Source,
 		PointsEarned: s.PointsEarned,
-		CanCheckIn:   s.CanCheckIn,
 	}
 }
 
@@ -864,7 +862,6 @@ type classRow struct {
 	Points       int32      `json:"points"`
 	CheckedIn    bool       `json:"checked_in"`
 	PointsEarned int32      `json:"points_earned"`
-	CanCheckIn   bool       `json:"can_check_in"`
 }
 
 type homeResponse struct {
@@ -885,7 +882,6 @@ func toHome(h service.Home) homeResponse {
 			Points:       c.Points,
 			CheckedIn:    c.CheckedIn,
 			PointsEarned: c.PointsEarned,
-			CanCheckIn:   c.CanCheckIn,
 		})
 	}
 	return homeResponse{Student: toStudentRow(h.Student), Classes: classes}
@@ -918,7 +914,6 @@ type studentCourseDetailSessionRow struct {
 	Points       int32      `json:"points"`
 	CheckedIn    bool       `json:"checked_in"`
 	PointsEarned int32      `json:"points_earned"`
-	CanCheckIn   bool       `json:"can_check_in"`
 }
 
 type studentCourseDetailResponse struct {
@@ -940,7 +935,6 @@ func toStudentCourseDetail(d service.CourseDetail) studentCourseDetailResponse {
 			Points:       sess.Points,
 			CheckedIn:    sess.CheckedIn,
 			PointsEarned: sess.PointsEarned,
-			CanCheckIn:   sess.CanCheckIn,
 		})
 	}
 	return studentCourseDetailResponse{

@@ -132,7 +132,6 @@ type Class struct {
 	Points       int32
 	CheckedIn    bool
 	PointsEarned int32
-	CanCheckIn   bool
 }
 
 // Home is the student's own page when they are signed in: who they are, their
@@ -157,7 +156,6 @@ func (s *Student) Home(ctx context.Context, student domain.Student) (Home, error
 
 	classes := make([]Class, 0, len(rows))
 	for _, row := range rows {
-		canAward := row.LimitPoints == nil || row.Awards < *row.LimitPoints
 		classes = append(classes, Class{
 			SessionID:    row.SessionID,
 			SessionName:  row.SessionName,
@@ -168,18 +166,10 @@ func (s *Student) Home(ctx context.Context, student domain.Student) (Home, error
 			Points:       row.Points,
 			CheckedIn:    row.CheckedIn,
 			PointsEarned: row.PointsEarned,
-			CanCheckIn:   row.Status == domain.StatusLive && !row.CheckedIn && canAward,
 		})
 	}
 
 	return Home{Student: student, Classes: classes}, nil
-}
-
-// CheckInClass records a signed-in student's check-in without a token, because
-// the session is the capability now. It is the same path as a scan, so the two
-// cannot grant different things.
-func (s *Student) CheckInClass(ctx context.Context, student domain.Student, sessionID int64) (CheckInOutcome, error) {
-	return s.attendance.CheckIn.Class(ctx, sessionID, student)
 }
 
 // CourseDetailSession is one session of one course as an enrolled student
@@ -195,7 +185,6 @@ type CourseDetailSession struct {
 	Points       int32
 	CheckedIn    bool
 	PointsEarned int32
-	CanCheckIn   bool
 }
 
 // CourseProgress is the term so far, counted here once so every screen
@@ -244,7 +233,6 @@ func (s *Student) CourseDetail(ctx context.Context, student domain.Student, cour
 	now := s.now()
 	detail := CourseDetail{Course: course, Sessions: make([]CourseDetailSession, 0, len(rows))}
 	for _, row := range rows {
-		canAward := row.LimitPoints == nil || row.Awards < *row.LimitPoints
 		detail.Sessions = append(detail.Sessions, CourseDetailSession{
 			SessionID:    row.SessionID,
 			Seq:          row.Seq,
@@ -255,7 +243,6 @@ func (s *Student) CourseDetail(ctx context.Context, student domain.Student, cour
 			Points:       row.Points,
 			CheckedIn:    row.CheckedIn,
 			PointsEarned: row.PointsEarned,
-			CanCheckIn:   row.Status == domain.StatusLive && !row.CheckedIn && canAward,
 		})
 
 		if row.CheckedIn {
@@ -508,7 +495,6 @@ type SessionState struct {
 	CheckedInAt  *time.Time
 	Source       string
 	PointsEarned int32
-	CanCheckIn   bool
 }
 
 // Me returns the student's own profile.
@@ -560,7 +546,6 @@ func (s *Student) Me(ctx context.Context, student domain.Student, token, month s
 					CheckedInAt:  at,
 					Source:       source,
 					PointsEarned: earned,
-					CanCheckIn:   session.IsOpen() && !checkedIn,
 				}
 			}
 		}
