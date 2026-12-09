@@ -190,6 +190,15 @@ func (s *Server) serveApp(r chi.Router, files fs.FS) {
 		if _, err := fs.Stat(files, strings.TrimPrefix(req.URL.Path, "/")); err != nil {
 			req.URL.Path = "/"
 		}
+		// Hashed build assets are immutable by name: a repeat visit (the same
+		// student, the same phone) should never re-download or revalidate
+		// them. The index is the opposite: it is how a new bundle is found,
+		// so it must never be cached.
+		if strings.HasPrefix(req.URL.Path, "/assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else if req.URL.Path == "/" {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		server.ServeHTTP(w, req)
 	})
 }

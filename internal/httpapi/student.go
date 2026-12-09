@@ -75,7 +75,7 @@ func (s *Server) requireStudent(next http.Handler) http.Handler {
 		// with the new expiry is what carries it past a browser's 400-day cap;
 		// a scan is never renewed, so its 30 minutes stay fixed.
 		if session.Kind == store.SessionLogin {
-			if expiry, renewed, rerr := s.students.Renew(r.Context(), cookie.Value); rerr == nil && renewed {
+			if expiry, renewed, rerr := s.students.RenewDue(r.Context(), session); rerr == nil && renewed {
 				setStudentCookie(w, cookie.Value, expiry, s.cfg.Env != "dev")
 			}
 		}

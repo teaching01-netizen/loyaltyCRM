@@ -34,7 +34,7 @@ func sessionService(t *testing.T, pool *pgxpool.Pool, clock *testClock) *Student
 	t.Helper()
 	db := store.New(pool)
 	gen := qr.New([]byte("test-secret-test-secret-test-secret"), 45*time.Second)
-	s := NewStudent(db, gen, nil, 30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour)
+	s := NewStudent(db, gen, nil, 30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, NewLedger(db, nil))
 	s.now = clock.now
 	s.limiter.now = clock.now
 	return s
@@ -541,5 +541,23 @@ func TestLoginLimiterIsPerKey(t *testing.T) {
 	// A pair with headroom on both dimensions still passes.
 	if !l.Allow("10.0.0.3", "W654321") {
 		t.Fatal("an independent pair was throttled by someone else's bucket")
+	}
+}
+
+// RenewDue must answer "not due" from the resolved session alone, without a
+// database: that is the whole point of the gate. A nil sessions store proves
+// it -- any DB touch would panic here.
+func TestRenewDueSkipsQueryWhenNotDue(t *testing.T) {
+	clock := &testClock{at: time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)}
+	s := &Student{now: clock.now, loginIdle: 180 * 24 * time.Hour}
+
+	fresh := store.StudentSession{Kind: store.SessionLogin, Hash: "x", ExpiresAt: clock.at.Add(180 * 24 * time.Hour)}
+	if expiry, renewed, err := s.RenewDue(context.Background(), fresh); err != nil || renewed || !expiry.IsZero() {
+		t.Fatalf("fresh login renewed = %v expiry %v err %v, want no-op", renewed, expiry, err)
+	}
+
+	scan := store.StudentSession{Kind: store.SessionScan, Hash: "x", ExpiresAt: clock.at}
+	if _, renewed, err := s.RenewDue(context.Background(), scan); err != nil || renewed {
+		t.Fatalf("scan session renewed = %v err %v, want no-op", renewed, err)
 	}
 }

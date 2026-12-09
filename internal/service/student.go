@@ -148,11 +148,9 @@ func (s *Student) Home(ctx context.Context, student domain.Student) (Home, error
 		return Home{}, errs.Internal(err)
 	}
 
-	balance, err := s.points.Balance(ctx, student.ID)
-	if err != nil && !store.IsNotFound(err) {
-		return Home{}, errs.Internal(err)
-	}
-	student.Balance = balance
+	// Balance arrived on student: Authenticate's session resolve already
+	// joined point_balances for this very request, so Home does not spend a
+	// second query re-reading a number it was handed.
 
 	classes := make([]Class, 0, len(rows))
 	for _, row := range rows {
@@ -217,7 +215,7 @@ func (s *Student) CourseDetail(ctx context.Context, student domain.Student, cour
 		return CourseDetail{}, errs.NotFound("course")
 	}
 
-	course, _, err := s.courses.ByID(ctx, courseID)
+	course, err := s.courses.Course(ctx, courseID)
 	if err != nil {
 		if store.IsNotFound(err) {
 			return CourseDetail{}, errs.NotFound("course")
@@ -413,6 +411,22 @@ func (s *Student) Renew(ctx context.Context, token string) (time.Time, bool, err
 	return s.sessions.Renew(ctx, store.HashToken(token), s.now(), s.loginIdle, time.Hour)
 }
 
+// RenewDue is Renew with its gate evaluated in memory. The middleware hands
+// it the session Authenticate already resolved for this request, so the
+// common case -- a login nowhere near its renewal threshold -- costs no
+// database round-trip at all. The threshold is the same one store.Renew
+// applies in SQL (expires_at < now+idle-1h); Renew stays as the fallback
+// that re-checks under the row.
+func (s *Student) RenewDue(ctx context.Context, sess store.StudentSession) (time.Time, bool, error) {
+	if sess.Kind != store.SessionLogin {
+		return time.Time{}, false, nil
+	}
+	if !sess.ExpiresAt.Before(s.now().Add(s.loginIdle - time.Hour)) {
+		return time.Time{}, false, nil
+	}
+	return s.sessions.Renew(ctx, sess.Hash, s.now(), s.loginIdle, time.Hour)
+}
+
 // SignOut ends a student session.
 func (s *Student) SignOut(ctx context.Context, token string) error {
 	if token == "" {
@@ -437,15 +451,10 @@ func (s *Student) Rewards(ctx context.Context, _ string, student domain.Student)
 		return Catalogue{}, errs.Internal(err)
 	}
 
-	balance, err := s.points.Balance(ctx, student.ID)
-	if err != nil {
-		if !store.IsNotFound(err) {
-			return Catalogue{}, errs.Internal(err)
-		}
-		balance = 0
-	}
-
-	return Catalogue{Balance: balance, Rewards: rows}, nil
+	// Balance arrives on student from Authenticate's resolve (see Home);
+	// RewardsForStudent reads the same row, so a second query would only
+	// agree with the first.
+	return Catalogue{Balance: student.Balance, Rewards: rows}, nil
 }
 
 // Redeem spends a student's points. The bot cannot do this: the student can,
@@ -519,12 +528,7 @@ func (s *Student) Me(ctx context.Context, student domain.Student, token, month s
 		return Profile{}, errs.Internal(err)
 	}
 
-	balance, err := s.points.Balance(ctx, student.ID)
-	if err != nil && !store.IsNotFound(err) {
-		return Profile{}, errs.Internal(err)
-	}
-
-	student.Balance = balance
+	// Balance arrives on student from Authenticate's resolve (see Home).
 
 	// The class the token points at, and this student's place in it. A token past
 	// its TTL leaves this empty rather than wrong: the page then has no arrival to

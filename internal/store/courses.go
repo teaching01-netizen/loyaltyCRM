@@ -91,8 +91,10 @@ func (r *Courses) List(ctx context.Context, q string, limit int, includeArchived
 	return out, rows.Err()
 }
 
-// ByID loads one course with its sessions.
-func (r *Courses) ByID(ctx context.Context, id int64) (domain.Course, []domain.Session, error) {
+// Course loads one course without its sessions. Callers that count sessions
+// themselves (the student's course detail) should not pay for a second,
+// discarded session read just to get the course row.
+func (r *Courses) Course(ctx context.Context, id int64) (domain.Course, error) {
 	var c domain.Course
 	var starts, ends time.Time
 	err := r.db.QueryRow(ctx, `
@@ -107,10 +109,19 @@ func (r *Courses) ByID(ctx context.Context, id int64) (domain.Course, []domain.S
 		Scan(&c.ID, &c.Name, &c.Detail, &c.ImageURL, &c.TeacherID, &c.TeacherName,
 			&starts, &ends, &c.IsActive, &c.LimitParticipationPoints, &c.Enrolled)
 	if err != nil {
-		return domain.Course{}, nil, err
+		return domain.Course{}, err
 	}
 	c.StartsOn = starts
 	c.EndsOn = ends
+	return c, nil
+}
+
+// ByID loads one course with its sessions.
+func (r *Courses) ByID(ctx context.Context, id int64) (domain.Course, []domain.Session, error) {
+	c, err := r.Course(ctx, id)
+	if err != nil {
+		return domain.Course{}, nil, err
+	}
 
 	sessions, err := r.SessionsForCourse(ctx, id)
 	if err != nil {
