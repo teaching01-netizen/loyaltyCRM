@@ -9,6 +9,7 @@ package service
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -518,14 +519,29 @@ func (s *Student) Me(ctx context.Context, student domain.Student, token, month s
 	}
 
 	from, to := domain.MonthRange(parsed.Year(), parsed.Month(), now.Location())
-	entries, err := s.points.LedgerMonth(ctx, student.ID, from, to)
-	if err != nil {
-		return Profile{}, errs.Internal(err)
+	// The month's entries and the bag are independent reads; fetching them
+	// concurrently halves this profile's serial latency when the database
+	// is not next door. Each error var is written by one goroutine and read
+	// after Wait, so no lock is needed.
+	var entries []domain.LedgerEntry
+	var bag []store.RedemptionRow
+	var entriesErr, bagErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		entries, entriesErr = s.points.LedgerMonth(ctx, student.ID, from, to)
+	}()
+	go func() {
+		defer wg.Done()
+		bag, bagErr = s.rewards.MyBag(ctx, student.ID)
+	}()
+	wg.Wait()
+	if entriesErr != nil {
+		return Profile{}, errs.Internal(entriesErr)
 	}
-
-	bag, err := s.rewards.MyBag(ctx, student.ID)
-	if err != nil {
-		return Profile{}, errs.Internal(err)
+	if bagErr != nil {
+		return Profile{}, errs.Internal(bagErr)
 	}
 
 	// Balance arrives on student from Authenticate's resolve (see Home).
