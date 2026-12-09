@@ -140,11 +140,13 @@ export type CheckInResult = {
 export type Reward = {
   reward_id: number
   name: string
+  description?: string
   points: number
   image_url?: string
   starts_on: string
   ends_on: string
   is_active: boolean
+  ordering: number
   redeemed: number
   state: RewardState
 }

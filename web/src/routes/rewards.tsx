@@ -1,19 +1,23 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
-import { api } from '../shared/api/client'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { api, post, put, ProblemError } from '../shared/api/client'
 import { meQuery } from '../shared/api/me'
 import { qk } from '../shared/api/keys'
 import type { Reward } from '../shared/api/types'
 import { formatDate, plural } from '../shared/format'
 import { queryGate } from '../shared/ui/async'
+import { Checkbox, Field, FormActions, FormError, TextArea, TextInput } from '../shared/ui/form'
 
 // The catalogue. Every reward is shown, live or not: a teacher asking why a
 // student cannot see a voucher needs to see the voucher and its window.
 export function RewardsRoute() {
   const [query, setQuery] = useState('')
+  const [editing, setEditing] = useState<Reward | null>(null)
+  const [creating, setCreating] = useState(false)
   const me = useQuery(meQuery)
   const canRedeem = me.data?.permissions.includes('redemption') ?? false
+  const canReward = me.data?.permissions.includes('reward') ?? false
 
   const rewards = useQuery({
     queryKey: qk.rewards(query),
@@ -24,12 +28,39 @@ export function RewardsRoute() {
     <section>
       <RewardsSubnav current="rewards" canRedeem={canRedeem} />
 
-      <h1 className="mt-6 text-xl">Rewards</h1>
-      <p className="mt-1 text-sub text-muted">
-        {rewards.data
-          ? `${rewards.data.rewards.length} ${plural(rewards.data.rewards.length, 'reward')}`
-          : 'Loading rewards'}
-      </p>
+      <div className="flex items-baseline justify-between gap-4">
+        <div>
+          <h1 className="mt-6 text-xl">Rewards</h1>
+          <p className="mt-1 text-sub text-muted">
+            {rewards.data
+              ? `${rewards.data.rewards.length} ${plural(rewards.data.rewards.length, 'reward')}`
+              : 'Loading rewards'}
+          </p>
+        </div>
+        {canReward ? (
+          <button
+            type="button"
+            onClick={() => {
+              setCreating(true)
+              setEditing(null)
+            }}
+            className="h-9 shrink-0 rounded-md bg-tealdeep px-4 text-sub font-medium text-surface"
+          >
+            New reward
+          </button>
+        ) : null}
+      </div>
+
+      {creating || editing ? (
+        <RewardForm
+          reward={editing}
+          nextOrdering={(rewards.data?.rewards.reduce((max, r) => Math.max(max, r.ordering), 0) ?? 0) + 1}
+          onDone={() => {
+            setCreating(false)
+            setEditing(null)
+          }}
+        />
+      ) : null}
 
       <label className="mt-6 block">
         <span className="sr-only">Search rewards</span>
@@ -65,7 +96,18 @@ export function RewardsRoute() {
 
         <ul>
           {rewards.data?.rewards.map((reward) => (
-            <RewardRow key={reward.reward_id} reward={reward} />
+            <RewardRow
+              key={reward.reward_id}
+              reward={reward}
+              onEdit={
+                canReward
+                  ? () => {
+                      setEditing(reward)
+                      setCreating(false)
+                    }
+                  : undefined
+              }
+            />
           ))}
         </ul>
       </div>
@@ -105,19 +147,23 @@ function SubTab({ to, active, children }: { to: string; active: boolean; childre
   )
 }
 
-function RewardRow({ reward }: { reward: Reward }) {
+function RewardRow({ reward, onEdit }: { reward: Reward; onEdit?: () => void }) {
   const ended = reward.state === 'ended' || reward.state === 'inactive'
 
   return (
     <li className="flex items-center gap-4 border-b border-line py-3">
-      {reward.image_url ? (
-        <img
-          src={reward.image_url}
-          alt=""
-          loading="lazy"
-          className="aspect-[3/2] w-24 shrink-0 rounded-md object-cover"
-        />
-      ) : null}
+      <div className="aspect-[3/2] w-24 shrink-0 overflow-hidden rounded-md border border-line bg-subtle">
+        {reward.image_url ? (
+          <img
+            src={reward.image_url}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            onError={(event) => event.currentTarget.remove()}
+            className="h-full w-full object-cover"
+          />
+        ) : null}
+      </div>
 
       <div className="min-w-0 flex-1">
         <p className={['truncate text-md font-medium', ended ? 'text-muted' : 'text-ink'].join(' ')}>
@@ -142,6 +188,16 @@ function RewardRow({ reward }: { reward: Reward }) {
         ) : null}
         <span className={reward.state === 'live' ? 'text-tealdeep' : undefined}>{stateLabel(reward)}</span>
       </p>
+
+      {onEdit ? (
+        <button
+          type="button"
+          onClick={onEdit}
+          className="shrink-0 text-sub text-muted hover:text-ink"
+        >
+          Edit
+        </button>
+      ) : null}
     </li>
   )
 }
@@ -173,4 +229,153 @@ function stateLabel(reward: Reward): string {
     case 'inactive':
       return 'Inactive'
   }
+}
+
+// RewardForm creates and edits catalogue entries. Deactivation lives
+// here as the Active checkbox: an inactive reward leaves the student
+// catalogue but its redemption history stays intact.
+function RewardForm({
+  reward,
+  nextOrdering,
+  onDone,
+}: {
+  reward: Reward | null
+  nextOrdering: number
+  onDone: () => void
+}) {
+  const queryClient = useQueryClient()
+  const [name, setName] = useState(reward?.name ?? '')
+  const [description, setDescription] = useState(reward?.description ?? '')
+  const [imageUrl, setImageUrl] = useState(reward?.image_url ?? '')
+  const [points, setPoints] = useState(reward ? String(reward.points) : '')
+  const [startsOn, setStartsOn] = useState(reward?.starts_on ?? '')
+  const [endsOn, setEndsOn] = useState(reward?.ends_on ?? '')
+  const [ordering, setOrdering] = useState(reward ? String(reward.ordering) : String(nextOrdering))
+  const [active, setActive] = useState(reward?.is_active ?? true)
+  const [error, setError] = useState<string | null>(null)
+  const [fields, setFields] = useState<Record<string, string>>({})
+
+  const save = useMutation({
+    mutationFn: () => {
+      const body = {
+        name,
+        description,
+        image_url: imageUrl,
+        points: Number(points),
+        starts_on: startsOn,
+        ends_on: endsOn,
+        is_active: active,
+        ordering: Number(ordering),
+      }
+      return reward ? put(`/rewards/${reward.reward_id}`, body) : post('/rewards', body)
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['rewards'] })
+      onDone()
+    },
+    onError: (err) => {
+      if (err instanceof ProblemError) {
+        setFields(err.fields)
+        setError(err.problem.detail)
+        return
+      }
+      setError('The reward could not be saved. Try again.')
+    },
+  })
+
+  return (
+    <form
+      className="mt-6 rounded-lg border border-line bg-surface p-6"
+      onSubmit={(event) => {
+        event.preventDefault()
+        setError(null)
+        setFields({})
+        save.mutate()
+      }}
+    >
+      <h2 className="text-md font-semibold text-ink">{reward ? 'Edit reward' : 'New reward'}</h2>
+
+      {imageUrl.trim() ? (
+        <img
+          src={imageUrl}
+          alt=""
+          className="mt-4 h-16 w-28 rounded-md border border-line object-cover"
+          onError={(event) => event.currentTarget.remove()}
+        />
+      ) : null}
+
+      <div className="mt-6 grid gap-5 md:grid-cols-2">
+        <div className="md:col-span-2">
+          <Field label="Name" error={fields.name}>
+            {(id, invalid) => (
+              <TextInput id={id} invalid={invalid} value={name} onChange={(e) => setName(e.target.value)} />
+            )}
+          </Field>
+        </div>
+
+        <div className="md:col-span-2">
+          <Field label="Description" helper="Optional. Shown to students considering this reward.">
+            {(id) => (
+              <TextArea id={id} value={description} onChange={(e) => setDescription(e.target.value)} />
+            )}
+          </Field>
+        </div>
+
+        <div className="md:col-span-2">
+          <Field label="Image URL" helper="Optional. Link to the reward image." error={fields.image_url}>
+            {(id, invalid) => (
+              <TextInput id={id} invalid={invalid} value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} />
+            )}
+          </Field>
+        </div>
+
+        <Field label="Points" helper="What a student pays to redeem this reward." error={fields.points}>
+          {(id, invalid) => (
+            <TextInput
+              id={id}
+              invalid={invalid}
+              type="number"
+              min={1}
+              value={points}
+              onChange={(e) => setPoints(e.target.value)}
+            />
+          )}
+        </Field>
+
+        <Field label="Display order" helper="Lower shows first in the catalogue." error={fields.ordering}>
+          {(id, invalid) => (
+            <TextInput
+              id={id}
+              invalid={invalid}
+              type="number"
+              min={0}
+              value={ordering}
+              onChange={(e) => setOrdering(e.target.value)}
+            />
+          )}
+        </Field>
+
+        <Field label="Starts on" error={fields.starts_on}>
+          {(id, invalid) => (
+            <TextInput id={id} invalid={invalid} type="date" value={startsOn} onChange={(e) => setStartsOn(e.target.value)} />
+          )}
+        </Field>
+
+        <Field label="Ends on" error={fields.ends_on}>
+          {(id, invalid) => (
+            <TextInput id={id} invalid={invalid} type="date" value={endsOn} onChange={(e) => setEndsOn(e.target.value)} />
+          )}
+        </Field>
+
+        <div className="flex items-end">
+          <Checkbox label="Active" checked={active} onChange={setActive} />
+        </div>
+      </div>
+
+      <div className="mt-6 space-y-4">
+        <FormError message={error} />
+        <FormActions submitLabel={reward ? 'Save reward' : 'Create reward'} busy={save.isPending} onCancel={onDone} />
+      </div>
+    </form>
+  )
 }
