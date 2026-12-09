@@ -43,9 +43,9 @@ func (a *Room) Open(ctx context.Context, sessionID int64, actor domain.User) (Ro
 	if err != nil {
 		return RoomView{}, err
 	}
-	if session.Status == domain.StatusClosed {
-		return RoomView{}, errs.SessionClosed()
-	}
+	// A closed class can be opened again (the room screen offers exactly
+	// that); refusing here strands the teacher with no way back in.
+	wasClosed := session.Status == domain.StatusClosed
 
 	// An archived course cannot run a class. The design keeps archived courses
 	// visible in admin so they can be restored, but a retired course must not
@@ -64,6 +64,15 @@ func (a *Room) Open(ctx context.Context, sessionID int64, actor domain.User) (Ro
 		}
 		session.Status = domain.StatusLive
 		a.hub.Publish(sessionID, "session", map[string]any{"status": "live"})
+	}
+
+	if wasClosed {
+		// A reopened class starts a fresh code cycle: the old rotations
+		// are expired or spent, and opening must not resurrect them.
+		if _, err := a.db.Pool().Exec(ctx,
+			`delete from qr_rotations where session_id = $1`, sessionID); err != nil {
+			return RoomView{}, errs.Internal(err)
+		}
 	}
 
 	if err := a.issueRotation(ctx, sessionID, 0, actor.ID); err != nil {
