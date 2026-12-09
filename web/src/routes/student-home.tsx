@@ -264,7 +264,7 @@ function ClassCard({ row }: { row: StudentClass }) {
     <li className="rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_3px_rgb(0_0_0/0.05)]">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="truncate text-md font-semibold text-ink">{row.course_name}</p>
+          <p className="line-clamp-2 text-md font-semibold text-ink">{row.course_name}</p>
           <p lang="th" className="mt-1 text-sub text-muted">
             {row.session_name}
             {row.starts_at ? ' · ' + formatThaiTime(row.starts_at) : ''}

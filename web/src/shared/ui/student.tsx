@@ -419,7 +419,7 @@ export function CheckBadge({ size = 48 }: { size?: number }) {
   return (
     <span
       aria-hidden="true"
-      className="flex shrink-0 items-center justify-center rounded-full bg-ink"
+      className="flex shrink-0 items-center justify-center rounded-full bg-tealdeep"
       style={{ width: size, height: size }}
     >
       <svg width={size * 0.45} height={size * 0.45} viewBox="0 0 20 16" fill="none" stroke="var(--color-surface)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
