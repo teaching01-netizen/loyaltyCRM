@@ -25,6 +25,7 @@
 
   --teal: #1c8faa;    /* brand teal: fills */
   --tealdeep: #0e6b84; /* text-grade shade: active route, focus, live dot */
+  --tealdark: #0a5569; /* hover shade for teal primary buttons */
   --red: #c62f4d;     /* destructive and error. Nothing else. */
 
   /* Semantic aliases. Components use these, never the raw values. */

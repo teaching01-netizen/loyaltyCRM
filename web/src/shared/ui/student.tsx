@@ -104,7 +104,7 @@ export function PrimaryButton({
     <button
       {...rest}
       disabled={rest.disabled || pending}
-      className="flex h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-ink px-4 text-base font-medium text-surface shadow-[0_1px_2px_rgb(0_0_0/0.08)] transition-[background-color,transform,opacity] duration-140 ease-spring hover:bg-body focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tealdeep disabled:cursor-not-allowed disabled:opacity-45"
+      className="flex h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-tealdeep px-4 text-base font-medium text-surface shadow-[0_1px_2px_rgb(0_0_0/0.08)] transition-[background-color,transform,opacity] duration-140 ease-spring hover:bg-tealdark focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tealdeep disabled:cursor-not-allowed disabled:opacity-45"
     >
       {pending ? (
         <>

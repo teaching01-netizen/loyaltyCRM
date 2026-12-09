@@ -43,7 +43,7 @@ export function LandingRoute() {
 
         <Link
           to="/student/login"
-          className="mt-8 flex h-[52px] items-center justify-center gap-2 rounded-xl bg-ink text-base font-medium text-surface transition-colors duration-140 hover:bg-body"
+          className="mt-8 flex h-[52px] items-center justify-center gap-2 rounded-xl bg-tealdeep text-base font-medium text-surface transition-colors duration-140 hover:bg-tealdark"
         >
           <QrIcon />
           <span lang="th">มีเลขนักเรียนแล้ว? เข้าสู่ระบบ</span>

@@ -38,7 +38,7 @@ export function AdminCampaignsRoute() {
             setCreating(true)
             setEditing(null)
           }}
-          className="h-9 rounded-md bg-ink px-4 text-sub font-medium text-surface"
+          className="h-9 rounded-md bg-tealdeep px-4 text-sub font-medium text-surface"
         >
           New campaign
         </button>
@@ -384,7 +384,7 @@ function AwardCampaignSheet({ campaign, onClose }: { campaign: Campaign; onClose
         type="button"
         onClick={() => award.mutate()}
         disabled={chosen.length === 0 || award.isPending}
-        className="mt-6 h-10 w-full rounded-md bg-ink text-base font-medium text-surface disabled:opacity-40"
+        className="mt-6 h-10 w-full rounded-md bg-tealdeep text-base font-medium text-surface disabled:opacity-40"
       >
         {award.isPending
           ? 'Awarding'

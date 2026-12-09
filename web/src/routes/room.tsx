@@ -270,7 +270,7 @@ function AwardSheet({
                 award.mutate()
               }}
               disabled={award.isPending || points < 1}
-              className="h-10 flex-1 rounded-md bg-ink text-base font-medium text-surface disabled:opacity-60"
+              className="h-10 flex-1 rounded-md bg-tealdeep text-base font-medium text-surface disabled:opacity-60"
             >
               {award.isPending ? 'Awarding' : `Award ${points} points`}
             </button>
@@ -340,7 +340,7 @@ function QrPanel({
         <button
           type="button"
           onClick={() => rotateRef.current()}
-          className="mt-6 h-10 rounded-md bg-ink px-4 text-base font-medium text-surface"
+          className="mt-6 h-10 rounded-md bg-tealdeep px-4 text-base font-medium text-surface"
         >
           Start a new code
         </button>
@@ -546,7 +546,7 @@ function OpenRoomButton({ sessionId, label }: { sessionId: number; label: string
         type="button"
         onClick={() => open.mutate()}
         disabled={open.isPending}
-        className="h-11 rounded-md bg-ink px-5 text-base font-medium text-surface disabled:opacity-60"
+        className="h-11 rounded-md bg-tealdeep px-5 text-base font-medium text-surface disabled:opacity-60"
       >
         {open.isPending ? 'Opening' : label}
       </button>

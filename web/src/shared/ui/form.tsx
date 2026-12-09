@@ -133,7 +133,7 @@ export function FormActions({
       <button
         type="submit"
         disabled={busy || disabled}
-        className="h-10 rounded-md bg-ink px-4 text-base font-medium text-surface transition-transform duration-140 ease-spring disabled:opacity-60"
+        className="h-10 rounded-md bg-tealdeep px-4 text-base font-medium text-surface transition-transform duration-140 ease-spring disabled:opacity-60"
       >
         {busy ? 'Saving' : submitLabel}
       </button>

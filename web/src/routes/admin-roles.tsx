@@ -142,7 +142,7 @@ function PermissionSheet({
             type="button"
             onClick={() => save.mutate()}
             disabled={save.isPending}
-            className="h-10 flex-1 rounded-md bg-ink text-base font-medium text-surface disabled:opacity-60"
+            className="h-10 flex-1 rounded-md bg-tealdeep text-base font-medium text-surface disabled:opacity-60"
           >
             {save.isPending ? 'Saving' : 'Save permissions'}
           </button>

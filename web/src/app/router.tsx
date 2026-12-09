@@ -102,7 +102,7 @@ function RouteError() {
       </p>
       <a
         href="/courses"
-        className="mt-6 inline-flex h-10 items-center rounded-md bg-ink px-4 text-base font-medium text-surface"
+        className="mt-6 inline-flex h-10 items-center rounded-md bg-tealdeep px-4 text-base font-medium text-surface"
       >
         Back to courses
       </a>
@@ -116,7 +116,7 @@ function NotFound() {
       <h1 className="text-xl">That page does not exist</h1>
       <a
         href="/courses"
-        className="mt-6 inline-flex h-10 items-center rounded-md bg-ink px-4 text-base font-medium text-surface"
+        className="mt-6 inline-flex h-10 items-center rounded-md bg-tealdeep px-4 text-base font-medium text-surface"
       >
         Back to courses
       </a>

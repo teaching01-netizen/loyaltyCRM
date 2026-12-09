@@ -78,7 +78,7 @@ export function LoginRoute() {
           <button
             type="submit"
             disabled={signIn.isPending}
-            className="h-10 w-full rounded-md bg-ink text-base font-medium text-surface transition-transform duration-140 ease-spring disabled:opacity-60"
+            className="h-10 w-full rounded-md bg-tealdeep text-base font-medium text-surface transition-transform duration-140 ease-spring disabled:opacity-60"
           >
             {signIn.isPending ? 'กำลังเข้าสู่ระบบ' : 'เข้าสู่ระบบ'}
           </button>

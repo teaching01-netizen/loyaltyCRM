@@ -171,7 +171,7 @@ export function RewardsPanel({ surface }: { surface: StudentSurface }) {
                     type="button"
                     onClick={() => redeemReward(reward.reward_id)}
                     disabled={pendingFor(reward.reward_id)}
-                    className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg bg-ink px-5 text-base font-medium text-surface transition-opacity disabled:opacity-40"
+                    className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg bg-tealdeep px-5 text-base font-medium text-surface transition-opacity disabled:opacity-40"
                   >
                     {pendingFor(reward.reward_id) ? (
                       <>

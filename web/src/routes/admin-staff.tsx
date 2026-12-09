@@ -46,7 +46,7 @@ export function AdminStaffRoute() {
         <button
           type="button"
           onClick={() => setCreating(true)}
-          className="h-9 rounded-md bg-ink px-4 text-sub font-medium text-surface"
+          className="h-9 rounded-md bg-tealdeep px-4 text-sub font-medium text-surface"
         >
           New account
         </button>

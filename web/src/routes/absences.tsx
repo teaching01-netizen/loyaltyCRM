@@ -153,7 +153,7 @@ function NoteSheet({
         <button
           type="submit"
           disabled={save.isPending || note.trim().length < 2}
-          className="h-9 rounded-md bg-ink px-4 text-sub font-medium text-surface disabled:opacity-60"
+          className="h-9 rounded-md bg-tealdeep px-4 text-sub font-medium text-surface disabled:opacity-60"
         >
           {save.isPending ? 'Saving' : 'Save note'}
         </button>

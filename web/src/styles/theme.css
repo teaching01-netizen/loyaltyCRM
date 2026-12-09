@@ -24,6 +24,7 @@
      for text and focus (AA-comppliant on white). */
   --color-teal: #1c8faa;
   --color-tealdeep: #0e6b84;
+  --color-tealdark: #0a5569;
   --color-tealsoft: #e3f2f5;
 
   /* Stops. Only for destructive and error. */

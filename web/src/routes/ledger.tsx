@@ -188,7 +188,7 @@ function AdjustForm({ studentId, onDone }: { studentId: string; onDone: () => vo
         <button
           type="submit"
           disabled={adjust.isPending || points === '' || reason.trim().length < 3}
-          className="h-9 rounded-md bg-ink px-4 text-sub font-medium text-surface disabled:opacity-60"
+          className="h-9 rounded-md bg-tealdeep px-4 text-sub font-medium text-surface disabled:opacity-60"
         >
           {adjust.isPending ? 'Saving' : 'Save adjustment'}
         </button>

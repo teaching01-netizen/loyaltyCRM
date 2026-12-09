@@ -170,7 +170,7 @@ export function RedemptionsRoute() {
               onClick={() => chooseStatus(filter.value)}
               className={[
                 'inline-flex h-8 items-center rounded-md px-3 text-sub transition-colors duration-140',
-                status === filter.value ? 'bg-bluesoft text-blue' : 'text-muted hover:text-ink',
+                status === filter.value ? 'bg-tealsoft text-tealdeep' : 'text-muted hover:text-ink',
               ].join(' ')}
             >
               {filter.label}
@@ -188,7 +188,7 @@ export function RedemptionsRoute() {
               setQuery(event.target.value)
               setSelected(new Set())
             }}
-            className="h-9 w-full max-w-[16rem] rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-blue"
+            className="h-9 w-full max-w-[16rem] rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
           />
         </label>
       </div>
@@ -207,7 +207,7 @@ export function RedemptionsRoute() {
             {query ? (
               <>
                 <p className="text-base text-ink">No redemption matches “{query}”.</p>
-                <button type="button" onClick={() => setQuery('')} className="mt-2 text-sub text-blue">
+                <button type="button" onClick={() => setQuery('')} className="mt-2 text-sub text-tealdeep">
                   Clear the search
                 </button>
               </>
@@ -228,7 +228,7 @@ export function RedemptionsRoute() {
                   checked={selected.size > 0 && selected.size === rows.length}
                   onChange={toggleAll}
                   aria-label="Select all loaded redemptions"
-                  className="h-5 w-5 accent-blue"
+                  className="h-5 w-5 accent-tealdeep"
                 />
                 Select all
               </label>
@@ -255,7 +255,7 @@ export function RedemptionsRoute() {
               type="button"
               onClick={() => queue.fetchNextPage()}
               disabled={queue.isFetchingNextPage}
-              className="text-sub text-blue disabled:opacity-60"
+              className="text-sub text-tealdeep disabled:opacity-60"
             >
               {queue.isFetchingNextPage ? 'Loading more' : 'Load more'}
             </button>
@@ -305,7 +305,7 @@ function QueueRow({
           checked={checked}
           onChange={onToggle}
           aria-label={`Select ${row.student.full_name}`}
-          className="mt-0.5 h-5 w-5 shrink-0 accent-blue"
+          className="mt-0.5 h-5 w-5 shrink-0 accent-tealdeep"
         />
       ) : null}
 
@@ -368,7 +368,7 @@ function BulkBar({
         type="button"
         onClick={onDeliver}
         disabled={busy}
-        className="h-9 rounded-md bg-ink px-4 text-sub font-medium text-surface disabled:opacity-60"
+        className="h-9 rounded-md bg-tealdeep px-4 text-sub font-medium text-surface disabled:opacity-60"
       >
         Deliver
       </button>
@@ -423,7 +423,7 @@ function RejectSheet({
             rows={3}
             value={reason}
             onChange={(event) => setReason(event.target.value)}
-            className="mt-2 w-full rounded-md border border-line bg-surface p-3 text-base text-ink outline-none focus:border-blue"
+            className="mt-2 w-full rounded-md border border-line bg-surface p-3 text-base text-ink outline-none focus:border-tealdeep"
           />
           <p className="mt-2 text-sub text-muted">At least {MIN_REASON} characters</p>
 

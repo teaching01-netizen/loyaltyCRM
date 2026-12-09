@@ -37,7 +37,7 @@ export function AdminStudentsRoute() {
             setCreating(true)
             setEditing(null)
           }}
-          className="h-9 rounded-md bg-ink px-4 text-sub font-medium text-surface"
+          className="h-9 rounded-md bg-tealdeep px-4 text-sub font-medium text-surface"
         >
           New student
         </button>
