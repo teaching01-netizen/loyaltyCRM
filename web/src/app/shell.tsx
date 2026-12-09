@@ -9,7 +9,7 @@ import { WarwickLogo, WarwickMark } from '../shared/ui/student'
 // vertical and grouped by what the work is.
 //
 // The sidebar is a material: one translucent panel that content scrolls beside.
-// Active is blue text at weight 500, no fill and no pill.
+// Active is deep-teal text at weight 500, no fill and no pill.
 export function AppShell() {
   const me = useQuery(meQuery)
   const can = (p: Permission) => me.data?.permissions.includes(p) ?? false
@@ -173,7 +173,7 @@ function Item({
           [
             'flex items-center gap-2.5 rounded-md text-sub transition-colors duration-140',
             compact ? 'h-8 shrink-0 px-2.5' : 'h-9 px-3',
-            isActive ? 'font-medium text-blue' : 'text-body hover:text-ink',
+            isActive ? 'font-medium text-tealdeep' : 'text-body hover:text-ink',
           ].join(' ')
         }
       >

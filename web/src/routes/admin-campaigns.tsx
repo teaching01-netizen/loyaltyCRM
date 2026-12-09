@@ -250,7 +250,7 @@ function Filter({ active, onClick, children }: { active: boolean; onClick: () =>
       onClick={onClick}
       className={[
         'inline-flex h-8 items-center rounded-md px-3 text-sub transition-colors duration-140',
-        active ? 'bg-bluesoft text-blue' : 'text-muted hover:text-ink',
+        active ? 'bg-tealsoft text-tealdeep' : 'text-muted hover:text-ink',
       ].join(' ')}
     >
       {children}
@@ -313,7 +313,7 @@ function AwardCampaignSheet({ campaign, onClose }: { campaign: Campaign; onClose
           placeholder="W-code, name or nickname"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          className="h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-blue"
+          className="h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
         />
       </label>
 
@@ -331,7 +331,7 @@ function AwardCampaignSheet({ campaign, onClose }: { campaign: Campaign; onClose
                 >
                   <span className="min-w-0 flex-1 truncate text-base text-ink">{student.full_name}</span>
                   <span className="num shrink-0 text-sub text-muted">{student.wcode}</span>
-                  <span className="shrink-0 text-sub text-blue">{already ? 'Added' : 'Add'}</span>
+                  <span className="shrink-0 text-sub text-tealdeep">{already ? 'Added' : 'Add'}</span>
                 </button>
               </li>
             )

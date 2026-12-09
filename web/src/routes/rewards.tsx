@@ -38,7 +38,7 @@ export function RewardsRoute() {
           placeholder="Search rewards"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          className="h-10 w-full max-w-[24rem] rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-blue"
+          className="h-10 w-full max-w-[24rem] rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
         />
       </label>
 
@@ -50,7 +50,7 @@ export function RewardsRoute() {
             {query ? (
               <>
                 <p className="text-base text-ink">No reward matches “{query}”.</p>
-                <button type="button" onClick={() => setQuery('')} className="mt-2 text-sub text-blue">
+                <button type="button" onClick={() => setQuery('')} className="mt-2 text-sub text-tealdeep">
                   Clear the search
                 </button>
               </>
@@ -97,7 +97,7 @@ function SubTab({ to, active, children }: { to: string; active: boolean; childre
       aria-current={active ? 'page' : undefined}
       className={[
         'inline-flex h-8 items-center rounded-md px-3 text-sub transition-colors duration-140',
-        active ? 'bg-bluesoft text-blue' : 'text-muted hover:text-ink',
+        active ? 'bg-tealsoft text-tealdeep' : 'text-muted hover:text-ink',
       ].join(' ')}
     >
       {children}
@@ -138,9 +138,9 @@ function RewardRow({ reward }: { reward: Reward }) {
 
       <p className="flex w-[7rem] shrink-0 items-center justify-end gap-1.5 text-sub text-muted">
         {reward.state === 'live' ? (
-          <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-blue" />
+          <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-teal" />
         ) : null}
-        <span className={reward.state === 'live' ? 'text-blue' : undefined}>{stateLabel(reward)}</span>
+        <span className={reward.state === 'live' ? 'text-tealdeep' : undefined}>{stateLabel(reward)}</span>
       </p>
     </li>
   )

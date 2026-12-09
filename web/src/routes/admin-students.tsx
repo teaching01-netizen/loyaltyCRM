@@ -50,7 +50,7 @@ export function AdminStudentsRoute() {
           placeholder="W240567 or Payton"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          className="h-10 w-full max-w-[24rem] rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-blue"
+          className="h-10 w-full max-w-[24rem] rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
         />
       </label>
 
@@ -75,7 +75,7 @@ export function AdminStudentsRoute() {
             <span className="w-16 shrink-0 text-right text-sub text-muted">
               <span className="num text-ink">{student.balance}</span> pts
             </span>
-            <Link to={`/students/${student.student_id}`} className="shrink-0 text-sub text-blue">
+            <Link to={`/students/${student.student_id}`} className="shrink-0 text-sub text-tealdeep">
               Ledger
             </Link>
             <button
@@ -100,7 +100,7 @@ export function AdminStudentsRoute() {
               <button
                 type="button"
                 onClick={() => post(`/students/${student.student_id}/reactivate`).then(() => queryClient.invalidateQueries({ queryKey: ['students'] }))}
-                className="shrink-0 text-sub text-blue"
+                className="shrink-0 text-sub text-tealdeep"
               >
                 Reactivate
               </button>

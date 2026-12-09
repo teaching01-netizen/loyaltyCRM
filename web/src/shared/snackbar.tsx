@@ -70,7 +70,7 @@ export function SnackbarViewport() {
             {current.action ? (
               <button
                 type="button"
-                className="min-h-[44px] shrink-0 rounded-lg px-3 py-2 font-semibold text-bluesoft transition-colors hover:bg-surface/10"
+                className="min-h-[44px] shrink-0 rounded-lg px-3 py-2 font-semibold text-tealsoft transition-colors hover:bg-surface/10"
                 onClick={() => {
                   current.action?.onAction()
                   snackbar.dismiss()

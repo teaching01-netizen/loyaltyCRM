@@ -31,7 +31,7 @@ export function AbsencesRoute() {
 
   return (
     <section>
-      <Link to={`/rooms/${sessionId}`} className="text-sub text-blue">
+      <Link to={`/rooms/${sessionId}`} className="text-sub text-tealdeep">
         Back to the class
       </Link>
 
@@ -68,7 +68,7 @@ export function AbsencesRoute() {
               ) : null}
             </div>
 
-            <button type="button" onClick={() => setNoting(student)} className="shrink-0 text-sub text-blue">
+            <button type="button" onClick={() => setNoting(student)} className="shrink-0 text-sub text-tealdeep">
               {student.note ? 'Edit note' : 'Add note'}
             </button>
 
@@ -140,7 +140,7 @@ function NoteSheet({
         value={note}
         onChange={(event) => setNote(event.target.value)}
         placeholder="Called in sick"
-        className="mt-1.5 w-full rounded-md border border-line bg-surface p-3 text-base text-ink outline-none focus:border-blue"
+        className="mt-1.5 w-full rounded-md border border-line bg-surface p-3 text-base text-ink outline-none focus:border-tealdeep"
       />
 
       {error ? (

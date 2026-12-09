@@ -76,7 +76,7 @@ export function RewardsPanel({ surface }: { surface: StudentSurface }) {
         <p lang="th" className="text-base text-ink">
           โหลดรางวัลไม่ได้
         </p>
-        <button type="button" onClick={() => void catalogue.refetch()} className="mt-2 min-h-[44px] text-base text-blue">
+        <button type="button" onClick={() => void catalogue.refetch()} className="mt-2 min-h-[44px] text-base text-tealdeep">
           ลองอีกครั้ง
         </button>
       </div>
@@ -114,7 +114,7 @@ export function RewardsPanel({ surface }: { surface: StudentSurface }) {
   return (
     <div className="mt-5">
       {reservedName ? (
-        <p lang="th" role="status" className="mb-4 flex items-center gap-2 rounded-xl bg-bluesoft px-4 py-3 text-base font-medium text-ink">
+        <p lang="th" role="status" className="mb-4 flex items-center gap-2 rounded-xl bg-tealsoft px-4 py-3 text-base font-medium text-ink">
           <CheckBadge size={22} />
           จอง {reservedName} แล้ว รับได้ที่ออฟฟิศ
         </p>
@@ -386,7 +386,7 @@ export function BagPanel({ surface }: { surface: StudentSurface }) {
         <p lang="th" className="text-base text-ink">
           โหลดกระเป๋าไม่ได้
         </p>
-        <button type="button" onClick={() => void bag.refetch()} className="mt-2 min-h-[44px] text-base text-blue">
+        <button type="button" onClick={() => void bag.refetch()} className="mt-2 min-h-[44px] text-base text-tealdeep">
           ลองอีกครั้ง
         </button>
       </div>

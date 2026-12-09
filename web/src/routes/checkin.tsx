@@ -410,7 +410,7 @@ function CheckInView({
             <div className="mt-3">
               <ProgressBar value={balance} max={nearest.points} label={nearest.name} />
             </div>
-            <p lang="th" className="mt-2.5 text-base font-medium text-blue">
+            <p lang="th" className="mt-2.5 text-base font-medium text-tealdeep">
               ขาดอีก {formatPoints(nearest.points - balance)} คะแนน
             </p>
           </motion.div>

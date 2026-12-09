@@ -123,7 +123,7 @@ function PermissionSheet({
                   type="checkbox"
                   checked={flags.includes(permission)}
                   onChange={() => toggle(permission)}
-                  className="h-4 w-4 rounded-sm border border-line accent-[var(--color-blue)]"
+                  className="h-4 w-4 rounded-sm border border-line accent-[var(--color-tealdeep)]"
                 />
                 {permissionLabel(permission)}
               </label>

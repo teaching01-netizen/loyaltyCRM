@@ -57,9 +57,8 @@ export function StudentShell({ children, tabs = false }: { children: ReactNode; 
 // notches, pointed tips and all. A redraw was tried first and read as a
 // different logo at arm's length, so the mark is the artwork itself (600px
 // master, transparent); the wordmark beside it is WarwickLogo below.
-// Brand colors exist only inside the mark — interactive blue and error red
-// keep their single meanings elsewhere (L4). The favicon/touch icon are
-// derived from this same crop.
+// The accent and danger tokens are the brand teal/red shades (see
+// theme.css); the favicon/touch icon are derived from this same crop.
 export function WarwickMark({ className = '' }: { className?: string }) {
   return (
     <img
@@ -105,7 +104,7 @@ export function PrimaryButton({
     <button
       {...rest}
       disabled={rest.disabled || pending}
-      className="flex h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-ink px-4 text-base font-medium text-surface shadow-[0_1px_2px_rgb(0_0_0/0.08)] transition-[background-color,transform,opacity] duration-140 ease-spring hover:bg-body focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue disabled:cursor-not-allowed disabled:opacity-45"
+      className="flex h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-ink px-4 text-base font-medium text-surface shadow-[0_1px_2px_rgb(0_0_0/0.08)] transition-[background-color,transform,opacity] duration-140 ease-spring hover:bg-body focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tealdeep disabled:cursor-not-allowed disabled:opacity-45"
     >
       {pending ? (
         <>
@@ -291,7 +290,7 @@ export function Field({
           id={id}
           {...rest}
           className={[
-            'num h-[52px] w-full rounded-xl border border-line bg-surface text-md text-ink shadow-[0_1px_2px_rgb(0_0_0/0.04)] outline-none transition-[border-color,box-shadow] duration-140 placeholder:text-muted/70 focus:border-blue focus:ring-4 focus:ring-bluesoft',
+            'num h-[52px] w-full rounded-xl border border-line bg-surface text-md text-ink shadow-[0_1px_2px_rgb(0_0_0/0.04)] outline-none transition-[border-color,box-shadow] duration-140 placeholder:text-muted/70 focus:border-tealdeep focus:ring-4 focus:ring-tealsoft',
             left ? 'pl-11 pr-3.5' : 'px-3.5',
           ].join(' ')}
         />
@@ -345,8 +344,8 @@ export function CameraIcon() {
 
 export function LivePill() {
   return (
-    <span lang="th" className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-bluesoft px-2.5 py-1 text-sub font-medium text-blue">
-      <span aria-hidden="true" className="relative flex h-2 w-2 rounded-full bg-blue" />
+    <span lang="th" className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-tealsoft px-2.5 py-1 text-sub font-medium text-tealdeep">
+      <span aria-hidden="true" className="relative flex h-2 w-2 rounded-full bg-teal" />
       กำลังเปิด
     </span>
   )
@@ -432,7 +431,7 @@ export function ProgressBar({ value, max, label }: { value: number; max: number;
         aria-label={label}
         className="h-1.5 w-full overflow-hidden rounded-full bg-subtle"
       >
-        <div className="h-full rounded-full bg-blue transition-[width] duration-300 ease-spring" style={{ width: `${pct}%` }} />
+        <div className="h-full rounded-full bg-teal transition-[width] duration-300 ease-spring" style={{ width: `${pct}%` }} />
       </div>
     </div>
   )

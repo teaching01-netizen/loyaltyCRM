@@ -50,7 +50,7 @@ export function LoginRoute() {
               required
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              className="h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-blue"
+              className="h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
             />
           </label>
 
@@ -65,7 +65,7 @@ export function LoginRoute() {
               required
               value={password}
               onChange={(event) => setPassword(event.target.value)}
-              className="h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-blue"
+              className="h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
             />
           </label>
 

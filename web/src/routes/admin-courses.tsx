@@ -76,7 +76,7 @@ export function AdminCoursesRoute() {
             {course.is_active && (course.live_session_id || course.next_session_id) ? (
               <Link
                 to={`/rooms/${course.live_session_id ?? course.next_session_id}`}
-                className="shrink-0 text-sub text-blue"
+                className="shrink-0 text-sub text-tealdeep"
               >
                 Open room
               </Link>
@@ -100,7 +100,7 @@ export function AdminCoursesRoute() {
             <button
               type="button"
               onClick={() => toggle.mutate({ id: course.course_id, active: !course.is_active })}
-              className={['shrink-0 text-sub', course.is_active ? 'text-red' : 'text-blue'].join(' ')}
+              className={['shrink-0 text-sub', course.is_active ? 'text-red' : 'text-tealdeep'].join(' ')}
             >
               {course.is_active ? 'Archive' : 'Restore'}
             </button>
@@ -332,7 +332,7 @@ export function EnrolRoute() {
 
   return (
     <section>
-      <Link to="/admin/courses" className="text-sub text-blue">
+      <Link to="/admin/courses" className="text-sub text-tealdeep">
         Courses
       </Link>
       <h1 className="mt-3 text-xl">Enrolment</h1>
@@ -347,7 +347,7 @@ export function EnrolRoute() {
           placeholder="Add by W-code or name"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          className="h-10 w-full max-w-[24rem] rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-blue"
+          className="h-10 w-full max-w-[24rem] rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
         />
       </label>
 
@@ -360,7 +360,7 @@ export function EnrolRoute() {
               {onRoster.has(student.student_id) ? (
                 <span className="text-sub text-muted">Enrolled</span>
               ) : (
-                <button type="button" onClick={() => add.mutate(student.student_id)} className="text-sub text-blue">
+                <button type="button" onClick={() => add.mutate(student.student_id)} className="text-sub text-tealdeep">
                   Add
                 </button>
               )}
@@ -380,7 +380,7 @@ export function EnrolRoute() {
             <span className="w-20 shrink-0 text-right text-sub text-muted">
               <span className="num text-ink">{student.balance}</span> pts
             </span>
-            <Link to={`/students/${student.student_id}`} className="shrink-0 text-sub text-blue">
+            <Link to={`/students/${student.student_id}`} className="shrink-0 text-sub text-tealdeep">
               Ledger
             </Link>
             <button

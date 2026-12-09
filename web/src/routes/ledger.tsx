@@ -34,7 +34,7 @@ export function LedgerRoute() {
 
   return (
     <section>
-      <Link to="/admin/students" className="text-sub text-blue">
+      <Link to="/admin/students" className="text-sub text-tealdeep">
         Students
       </Link>
 
@@ -62,7 +62,7 @@ export function LedgerRoute() {
             onClick={() => setMonth(m)}
             className={[
               'inline-flex h-8 items-center rounded-md px-3 text-sub transition-colors duration-140',
-              (month || data.month) === m ? 'bg-bluesoft text-blue' : 'text-muted hover:text-ink',
+              (month || data.month) === m ? 'bg-tealsoft text-tealdeep' : 'text-muted hover:text-ink',
             ].join(' ')}
           >
             {monthLabel(m)}
@@ -163,7 +163,7 @@ function AdjustForm({ studentId, onDone }: { studentId: string; onDone: () => vo
             value={points}
             onChange={(e) => setPoints(e.target.value)}
             placeholder="-100"
-            className="num mt-1.5 h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-blue"
+            className="num mt-1.5 h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
           />
         </label>
 
@@ -173,7 +173,7 @@ function AdjustForm({ studentId, onDone }: { studentId: string; onDone: () => vo
             value={reason}
             onChange={(e) => setReason(e.target.value)}
             placeholder="Bad behavior"
-            className="mt-1.5 h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-blue"
+            className="mt-1.5 h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
           />
         </label>
       </div>

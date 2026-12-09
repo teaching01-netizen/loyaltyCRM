@@ -38,12 +38,12 @@ export function AdminAuditRoute() {
           placeholder="Student or entity id"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          className="h-10 w-full max-w-[20rem] rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-blue"
+          className="h-10 w-full max-w-[20rem] rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
         />
         <select
           value={action}
           onChange={(event) => setAction(event.target.value)}
-          className="h-10 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-blue"
+          className="h-10 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
         >
           <option value="">Every action</option>
           {actions.data?.actions.map((name) => (
@@ -55,7 +55,7 @@ export function AdminAuditRoute() {
         <select
           value={entity}
           onChange={(event) => setEntity(event.target.value)}
-          className="h-10 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-blue"
+          className="h-10 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
         >
           <option value="">Every entity</option>
           <option value="student">Student</option>

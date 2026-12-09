@@ -47,7 +47,7 @@ export function TextInput({
     <input
       id={id}
       {...rest}
-      className={[inputBase, invalid ? 'border-red' : 'border-line focus:border-blue'].join(' ')}
+      className={[inputBase, invalid ? 'border-red' : 'border-line focus:border-tealdeep'].join(' ')}
     />
   )
 }
@@ -64,7 +64,7 @@ export function TextArea({
       {...rest}
       className={[
         'w-full rounded-md border bg-surface p-3 text-base text-ink outline-none transition-colors duration-140',
-        invalid ? 'border-red' : 'border-line focus:border-blue',
+        invalid ? 'border-red' : 'border-line focus:border-tealdeep',
       ].join(' ')}
     />
   )
@@ -80,7 +80,7 @@ export function Select({
     <select
       id={id}
       {...rest}
-      className={[inputBase, invalid ? 'border-red' : 'border-line focus:border-blue'].join(' ')}
+      className={[inputBase, invalid ? 'border-red' : 'border-line focus:border-tealdeep'].join(' ')}
     >
       {children}
     </select>
@@ -105,7 +105,7 @@ export function Checkbox({
         type="checkbox"
         checked={checked}
         onChange={(event) => onChange(event.target.checked)}
-        className="mt-0.5 h-5 w-5 shrink-0 accent-blue"
+        className="mt-0.5 h-5 w-5 shrink-0 accent-tealdeep"
       />
       <span>
         <span className="block text-base text-ink">{label}</span>

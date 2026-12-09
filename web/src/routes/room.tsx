@@ -251,7 +251,7 @@ function AwardSheet({
               max={1000}
               value={points}
               onChange={(event) => setPoints(Number(event.target.value))}
-              className="num h-10 w-24 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-blue"
+              className="num h-10 w-24 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
             />
             <p className="text-sub text-muted">Maximum 10 per class</p>
           </div>
@@ -367,7 +367,7 @@ function QrPanel({
         className="mt-6 h-0.5 w-full max-w-[20rem] overflow-hidden rounded-full bg-line"
       >
         <div
-          className="h-full bg-blue transition-[width] duration-200 ease-linear"
+          className="h-full bg-teal transition-[width] duration-200 ease-linear"
           style={{ width: `${Math.max(0, Math.min(100, (remaining / 45) * 100))}%` }}
         />
       </div>
@@ -380,7 +380,7 @@ function QrPanel({
         type="button"
         onClick={() => rotateRef.current()}
         disabled={rotate.isPending}
-        className="mt-4 text-sub text-blue disabled:opacity-60"
+        className="mt-4 text-sub text-tealdeep disabled:opacity-60"
       >
         Show a new code now
       </button>
@@ -393,7 +393,7 @@ function ConnectionState({ online }: { online: boolean }) {
     <span className="flex items-center gap-1.5 text-sub text-muted">
       <span
         aria-hidden="true"
-        className={['h-1.5 w-1.5 rounded-full', online ? 'bg-blue' : 'bg-muted'].join(' ')}
+        className={['h-1.5 w-1.5 rounded-full', online ? 'bg-teal' : 'bg-muted'].join(' ')}
       />
       {online ? 'Live' : 'Updating every 10s'}
     </span>

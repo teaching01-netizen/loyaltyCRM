@@ -36,7 +36,7 @@ export function CoursesRoute() {
           placeholder="Search courses"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          className="h-10 w-full max-w-[24rem] rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-blue"
+          className="h-10 w-full max-w-[24rem] rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
         />
       </label>
 
@@ -51,7 +51,7 @@ export function CoursesRoute() {
                 <button
                   type="button"
                   onClick={() => setQuery('')}
-                  className="mt-2 text-sub text-blue"
+                  className="mt-2 text-sub text-tealdeep"
                 >
                   Clear the search
                 </button>
@@ -135,8 +135,8 @@ function SkeletonRows() {
 // live: a class is running right now, not because a row looks plain.
 function Live() {
   return (
-    <span className="flex shrink-0 items-center gap-1.5 text-sub font-medium text-blue">
-      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-blue" />
+    <span className="flex shrink-0 items-center gap-1.5 text-sub font-medium text-tealdeep">
+      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-teal" />
       Live
     </span>
   )

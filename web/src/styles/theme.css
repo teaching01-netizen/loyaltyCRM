@@ -19,13 +19,16 @@
   --color-body: #424245;
   --color-ink: #1d1d1f;
 
-  /* Interactive. Only for something pressable or live. */
-  --color-blue: #0066cc;
-  --color-bluesoft: #eaf1fb;
+  /* Interactive. Only for something pressable or live. Brand teal carries
+     this role: the exact house teal for fills, a deep shade of the same hue
+     for text and focus (AA-comppliant on white). */
+  --color-teal: #1c8faa;
+  --color-tealdeep: #0e6b84;
+  --color-tealsoft: #e3f2f5;
 
   /* Stops. Only for destructive and error. */
-  --color-red: #d70015;
-  --color-redsoft: #fdecee;
+  --color-red: #c62f4d;
+  --color-redsoft: #fbe9ee;
 
   /* The platform's own faces. Thai falls to the OS Thai face:
      Thonburi on Apple, Leelawadee UI on Windows, Noto Sans Thai on Android. */
@@ -103,7 +106,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--color-blue);
+    outline: 2px solid var(--color-tealdeep);
     outline-offset: 3px;
     border-radius: var(--radius-sm);
   }

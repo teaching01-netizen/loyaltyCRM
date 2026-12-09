@@ -61,7 +61,7 @@ function GateFailed({
   return (
     <div className="py-10" role="alert">
       <p className="text-base text-ink">{detail ?? fallback}</p>
-      <button type="button" onClick={() => void query.refetch()} className="mt-3 text-sub text-blue">
+      <button type="button" onClick={() => void query.refetch()} className="mt-3 text-sub text-tealdeep">
         Try again
       </button>
       {action}

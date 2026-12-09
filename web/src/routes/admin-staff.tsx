@@ -75,7 +75,7 @@ export function AdminStaffRoute() {
                 value={row.role_id}
                 disabled={isSelf}
                 onChange={(e) => patch.mutate({ id: row.user_id, body: { role_id: Number(e.target.value) } })}
-                className="h-8 rounded-md border border-line bg-surface px-2 text-sub text-ink outline-none focus:border-blue disabled:opacity-60"
+                className="h-8 rounded-md border border-line bg-surface px-2 text-sub text-ink outline-none focus:border-tealdeep disabled:opacity-60"
               >
                 {roles.map((role) => (
                   <option key={role.role_id} value={role.role_id}>
@@ -94,7 +94,7 @@ export function AdminStaffRoute() {
                 onClick={() => patch.mutate({ id: row.user_id, body: { is_active: !row.is_active } })}
                 className={[
                   'shrink-0 text-sub disabled:opacity-40',
-                  row.is_active ? 'text-red' : 'text-blue',
+                  row.is_active ? 'text-red' : 'text-tealdeep',
                 ].join(' ')}
               >
                 {row.is_active ? 'Deactivate' : 'Activate'}

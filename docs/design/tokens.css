@@ -1,7 +1,7 @@
 /* Check-in and rewards: the token layer.
  *
  * Direction: Native Instrument.
- * The system's own type. One blue. No colour-coded states. Springs, not durations.
+ * The system's own type. One teal. No colour-coded states. Springs, not durations.
  * Translucent chrome. One design instead of three.
  *
  * Rules: no component invents a value that is not here. No hue outside section 1.
@@ -11,7 +11,7 @@
 
 :root {
   /* 1. Colour ------------------------------------------------------------- */
-  /* Two hues total: one blue, one red. Everything else is a gray.
+  /* Two hues total: one teal, one red. Everything else is a gray.
      Presence, absence, success and limits are never colour. They are a ring,
      a check, ink weight and words. */
 
@@ -23,8 +23,9 @@
   --body: #424245;    /* body copy */
   --ink: #1d1d1f;     /* headings, unmarked roster names, primary button fill */
 
-  --blue: #0066cc;    /* interactive: active route, primary action, focus, live dot */
-  --red: #d70015;     /* destructive and error. Nothing else. */
+  --teal: #1c8faa;    /* brand teal: fills */
+  --tealdeep: #0e6b84; /* text-grade shade: active route, focus, live dot */
+  --red: #c62f4d;     /* destructive and error. Nothing else. */
 
   /* Semantic aliases. Components use these, never the raw values. */
   --color-canvas: var(--paper);
@@ -39,11 +40,11 @@
   --color-text-subtle: var(--muted);
   --color-text-inverse: var(--white);
 
-  --color-accent: var(--blue);
+  --color-accent: var(--tealdeep);
   --color-accent-soft: rgba(0, 102, 204, 0.08);
   --color-danger: var(--red);
   --color-danger-soft: rgba(215, 0, 21, 0.06);
-  --color-focus: var(--blue);
+  --color-focus: var(--tealdeep);
 
   --color-button-fill: var(--ink);
   --color-button-fill-press: #000000;
