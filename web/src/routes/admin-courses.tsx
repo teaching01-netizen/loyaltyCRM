@@ -5,7 +5,7 @@ import { api, post, put, ProblemError } from '../shared/api/client'
 import { qk } from '../shared/api/keys'
 import type { Campaign, CourseCampaignLinks, CourseRow, Student, TeacherOption } from '../shared/api/types'
 import { formatDate } from '../shared/format'
-import { Checkbox, Field, FormActions, FormError, Select, TextArea, TextInput } from '../shared/ui/form'
+import { Checkbox, ConfirmDialog, Field, FormActions, FormError, Select, TextArea, TextInput } from '../shared/ui/form'
 
 // The course form. It is the one screen that generates work: picking an
 // attendance campaign and a class count creates the class rows, which is why
@@ -13,6 +13,8 @@ import { Checkbox, Field, FormActions, FormError, Select, TextArea, TextInput } 
 export function AdminCoursesRoute() {
   const [editing, setEditing] = useState<CourseRow | null>(null)
   const [creating, setCreating] = useState(false)
+  const [archiving, setArchiving] = useState<CourseRow | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const queryClient = useQueryClient()
 
   const courses = useQuery({
@@ -23,7 +25,14 @@ export function AdminCoursesRoute() {
   const toggle = useMutation({
     mutationFn: ({ id, active }: { id: number; active: boolean }) =>
       api(`/courses/${id}`, { method: 'PATCH', body: JSON.stringify({ is_active: active }) }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['courses'] }),
+    onSuccess: () => {
+      setNotice(null)
+      setArchiving(null)
+      void queryClient.invalidateQueries({ queryKey: ['courses'] })
+    },
+    onError: (err) => {
+      setNotice(err instanceof ProblemError ? err.problem.detail : 'The course could not be updated. Try again.')
+    },
   })
 
   return (
@@ -59,6 +68,11 @@ export function AdminCoursesRoute() {
         />
       ) : null}
 
+      {notice ? (
+        <p role="alert" className="mt-4 text-sub text-red">
+          {notice}
+        </p>
+      ) : null}
       <div className="mt-6 border-t border-line">
         {courses.data?.courses.map((course) => (
           <div key={course.course_id} className="flex items-center gap-4 border-b border-line py-3">
@@ -99,7 +113,11 @@ export function AdminCoursesRoute() {
 
             <button
               type="button"
-              onClick={() => toggle.mutate({ id: course.course_id, active: !course.is_active })}
+              onClick={() =>
+                course.is_active
+                  ? setArchiving(course)
+                  : toggle.mutate({ id: course.course_id, active: true })
+              }
               className={['shrink-0 text-sub', course.is_active ? 'text-red' : 'text-tealdeep'].join(' ')}
             >
               {course.is_active ? 'Archive' : 'Restore'}
@@ -111,6 +129,18 @@ export function AdminCoursesRoute() {
           <p className="py-10 text-base text-ink">No courses yet. Create the first one.</p>
         ) : null}
       </div>
+
+      {archiving ? (
+        <ConfirmDialog
+          open
+          title={`Archive ${archiving.name}?`}
+          description="Students can no longer see this course. Enrolments and history are kept, and it can be restored."
+          confirmLabel="Archive course"
+          busy={toggle.isPending}
+          onConfirm={() => toggle.mutate({ id: archiving.course_id, active: false })}
+          onClose={() => setArchiving(null)}
+        />
+      ) : null}
     </section>
   )
 }
@@ -140,6 +170,7 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
 
   const [name, setName] = useState(course?.name ?? '')
   const [detail, setDetail] = useState(course?.detail ?? '')
+  const [imageUrl, setImageUrl] = useState(course?.image_url ?? '')
   const [start, setStart] = useState(course?.cycle_start ?? '')
   const [end, setEnd] = useState(course?.cycle_end ?? '')
   const [limit, setLimit] = useState(
@@ -171,7 +202,7 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
       const body = {
         name,
         detail,
-        image_url: course?.image_url ?? '',
+        image_url: imageUrl,
         teacher_id: teacher ? teacher : null,
         cycle_start: start,
         cycle_end: end,
@@ -230,6 +261,14 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
         <div className="md:col-span-2">
           <Field label="Detail" helper="Optional. One or two sentences for the student catalogue.">
             {(id) => <TextArea id={id} value={detail} onChange={(e) => setDetail(e.target.value)} />}
+          </Field>
+        </div>
+
+        <div className="md:col-span-2">
+          <Field label="Image URL" helper="Optional. Link to the course image." error={fieldErrors.image_url}>
+            {(id, invalid) => (
+              <TextInput id={id} invalid={invalid} value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} />
+            )}
           </Field>
         </div>
 
@@ -357,6 +396,8 @@ export function EnrolRoute() {
   const courseId = Number(useParams().courseId)
   const queryClient = useQueryClient()
   const [query, setQuery] = useState('')
+  const [removing, setRemoving] = useState<Student | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
 
   const enrolled = useQuery({
     queryKey: qk.enrolled(courseId),
@@ -370,18 +411,29 @@ export function EnrolRoute() {
     enabled: query.trim().length > 1,
   })
 
+  const onLineError = (err: unknown, fallback: string) => {
+    setNotice(err instanceof ProblemError ? err.problem.detail : fallback)
+  }
+
   const add = useMutation({
     mutationFn: (studentId: string) => post(`/courses/${courseId}/enrollments`, { student_ids: [studentId] }),
     onSuccess: () => {
+      setNotice(null)
       void queryClient.invalidateQueries({ queryKey: qk.enrolled(courseId) })
       void queryClient.invalidateQueries({ queryKey: ['courses'] })
     },
+    onError: (err) => onLineError(err, 'The student could not be added. Try again.'),
   })
 
   const remove = useMutation({
     mutationFn: (studentId: string) =>
       api(`/courses/${courseId}/enrollments/${studentId}`, { method: 'DELETE' }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: qk.enrolled(courseId) }),
+    onSuccess: () => {
+      setNotice(null)
+      setRemoving(null)
+      void queryClient.invalidateQueries({ queryKey: qk.enrolled(courseId) })
+    },
+    onError: (err) => onLineError(err, 'The student could not be removed. Try again.'),
   })
 
   const onRoster = new Set(enrolled.data?.students.map((s) => s.student_id) ?? [])
@@ -407,6 +459,11 @@ export function EnrolRoute() {
         />
       </label>
 
+      {notice ? (
+        <p role="alert" className="mt-4 text-sub text-red">
+          {notice}
+        </p>
+      ) : null}
       {query.trim().length > 1 ? (
         <ul className="mt-3 max-w-[32rem] border-t border-line">
           {search.data?.students.map((student) => (
@@ -416,7 +473,12 @@ export function EnrolRoute() {
               {onRoster.has(student.student_id) ? (
                 <span className="text-sub text-muted">Enrolled</span>
               ) : (
-                <button type="button" onClick={() => add.mutate(student.student_id)} className="text-sub text-tealdeep">
+                <button
+                  type="button"
+                  onClick={() => add.mutate(student.student_id)}
+                  disabled={add.isPending && add.variables === student.student_id}
+                  className="text-sub text-tealdeep disabled:opacity-60"
+                >
                   Add
                 </button>
               )}
@@ -441,7 +503,7 @@ export function EnrolRoute() {
             </Link>
             <button
               type="button"
-              onClick={() => remove.mutate(student.student_id)}
+              onClick={() => setRemoving(student)}
               className="shrink-0 text-sub text-red"
             >
               Remove
@@ -452,6 +514,18 @@ export function EnrolRoute() {
           <li className="py-8 text-base text-ink">Nobody is enrolled yet.</li>
         ) : null}
       </ul>
+
+      {removing ? (
+        <ConfirmDialog
+          open
+          title={`Remove ${removing.full_name} from this course?`}
+          description="Their points and history stay on the ledger; they just leave this roster."
+          confirmLabel="Remove student"
+          busy={remove.isPending}
+          onConfirm={() => remove.mutate(removing.student_id)}
+          onClose={() => setRemoving(null)}
+        />
+      ) : null}
     </section>
   )
 }

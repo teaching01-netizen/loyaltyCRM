@@ -6,6 +6,7 @@ import { api, post, ProblemError } from '../shared/api/client'
 import { qk } from '../shared/api/keys'
 import type { Room, RosterEntry } from '../shared/api/types'
 import { queryGate } from '../shared/ui/async'
+import { ConfirmDialog } from '../shared/ui/form'
 
 // The room screen. This is the product: one loud object (the code), one loud
 // number (the counter), and a roster where the exception carries the ink.
@@ -21,6 +22,16 @@ export function RoomRoute() {
   })
 
   useRoomStream(sessionId, Number.isFinite(sessionId))
+
+  const queryClient = useQueryClient()
+  const [ending, setEnding] = useState(false)
+  const closeRoom = useMutation({
+    mutationFn: () => post(`/sessions/${sessionId}/close`),
+    onSuccess: () => {
+      setEnding(false)
+      void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
+    },
+  })
 
   if (!Number.isFinite(sessionId)) {
     return <p className="text-base text-ink">That class address is not valid.</p>
@@ -51,7 +62,7 @@ export function RoomRoute() {
           <p className="text-sub text-muted">{session.name}</p>
           <div className="flex-1" />
           <Link to="/courses" className="text-sub text-muted">
-            Close
+            Courses
           </Link>
         </div>
 
@@ -85,8 +96,15 @@ export function RoomRoute() {
         <Link to={`/rooms/${sessionId}/absences`} className="text-sub text-muted">
           Absences
         </Link>
+        <button
+          type="button"
+          onClick={() => setEnding(true)}
+          className="text-sub font-medium text-red"
+        >
+          End class
+        </button>
         <Link to="/courses" className="text-sub text-muted">
-          Close
+          Courses
         </Link>
       </div>
 
@@ -113,9 +131,26 @@ export function RoomRoute() {
             <p className="mt-1 text-sub text-muted">Everyone is in</p>
           )}
 
-          <Roster roster={roster} sessionId={sessionId} />
+          <Roster roster={roster} sessionId={sessionId} sessionLimit={session.limit_participation_points} />
         </div>
       </div>
+
+      <ConfirmDialog
+        open={ending}
+        title="End this class?"
+        description="Students can no longer check in. The roster is kept, and the class can be opened again."
+        confirmLabel="End class"
+        busy={closeRoom.isPending}
+        error={
+          closeRoom.error instanceof ProblemError
+            ? closeRoom.error.problem.detail
+            : closeRoom.isError
+              ? 'The class could not be ended. Try again.'
+              : null
+        }
+        onConfirm={() => closeRoom.mutate()}
+        onClose={() => setEnding(false)}
+      />
     </section>
   )
 }
@@ -126,71 +161,130 @@ function StudentRow({
   entry,
   sessionId,
   readOnly = false,
+  sessionLimit,
 }: {
   entry: RosterEntry
   sessionId: number
   readOnly?: boolean
+  sessionLimit?: number
 }) {
+  const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
+  const [manualOpen, setManualOpen] = useState(false)
+  const [undoError, setUndoError] = useState<string | null>(null)
   const checkedIn = entry.checked_in
 
+  const undo = useMutation({
+    mutationFn: () =>
+      api(`/sessions/${sessionId}/checkins/${entry.student_id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      setUndoError(null)
+      void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
+    },
+    onError: (err) => {
+      setUndoError(
+        err instanceof ProblemError ? err.problem.detail : 'The check-in could not be removed. Try again.',
+      )
+    },
+  })
+
   return (
-    <li className="flex items-center gap-3 border-b border-line py-2.5">
-      <span aria-hidden="true" className="shrink-0">
-        {checkedIn ? (
-          <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
-            <circle cx="10" cy="10" r="10" fill="currentColor" className="text-ink" />
-            <path
-              d="M5.6 10.4l2.9 2.9 5.9-6"
-              stroke="var(--color-surface)"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        ) : (
-          <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
-            <circle cx="10" cy="10" r="9" stroke="currentColor" strokeWidth="1.5" className="text-ink" />
-          </svg>
-        )}
-      </span>
+    <>
+      <li className="flex items-center gap-3 border-b border-line py-2.5">
+        <span aria-hidden="true" className="shrink-0">
+          {checkedIn ? (
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+              <circle cx="10" cy="10" r="10" fill="currentColor" className="text-ink" />
+              <path
+                d="M5.6 10.4l2.9 2.9 5.9-6"
+                stroke="var(--color-surface)"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          ) : (
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+              <circle cx="10" cy="10" r="9" stroke="currentColor" strokeWidth="1.5" className="text-ink" />
+            </svg>
+          )}
+        </span>
 
-      <span
-        className={[
-          'min-w-0 flex-1 truncate text-base',
-          checkedIn ? 'text-muted' : 'font-medium text-ink',
-        ].join(' ')}
-      >
-        {entry.full_name}
-        <span className="sr-only">{checkedIn ? ', checked in' : ', not checked in'}</span>
-      </span>
-
-      <span className="num shrink-0 text-sub text-muted">{entry.wcode}</span>
-
-      {entry.points_awarded > 0 ? (
-        <span className="num shrink-0 text-sub text-muted">+{entry.points_awarded}</span>
-      ) : null}
-
-      {entry.can_award && !readOnly ? (
-        <button
-          type="button"
-          onClick={() => setOpen(true)}
-          aria-label={`Award points to ${entry.full_name}`}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-sm border border-line text-md text-ink transition-transform duration-140 ease-spring"
+        <span
+          className={[
+            'min-w-0 flex-1 truncate text-base',
+            checkedIn ? 'text-muted' : 'font-medium text-ink',
+          ].join(' ')}
         >
-          +
-        </button>
-      ) : (
-        <span className="w-8 shrink-0" />
-      )}
+          {entry.full_name}
+          <span className="sr-only">{checkedIn ? ', checked in' : ', not checked in'}</span>
+        </span>
 
-      <AwardSheet
-        open={open}
-        onOpenChange={setOpen}
-        entry={entry}
-        sessionId={sessionId}
-      />
-    </li>
+        <span className="num shrink-0 text-sub text-muted">{entry.wcode}</span>
+
+        {entry.points_awarded > 0 ? (
+          <span className="num shrink-0 text-sub text-muted">+{entry.points_awarded}</span>
+        ) : null}
+
+        <span className="flex shrink-0 items-center gap-2">
+          {!checkedIn && !readOnly ? (
+            <button
+              type="button"
+              onClick={() => setManualOpen(true)}
+              aria-label={`Mark ${entry.full_name} present manually`}
+              className="h-8 shrink-0 rounded-md border border-line px-2.5 text-sub font-medium text-ink"
+            >
+              Mark present
+            </button>
+          ) : null}
+
+          {checkedIn && entry.checkin_source === 'manual' && !readOnly ? (
+            <button
+              type="button"
+              onClick={() => undo.mutate()}
+              disabled={undo.isPending}
+              aria-label={`Remove manual check-in for ${entry.full_name}`}
+              className="h-8 shrink-0 px-1 text-sub text-muted disabled:opacity-60"
+            >
+              Undo
+            </button>
+          ) : null}
+
+          {entry.can_award && !readOnly ? (
+            <button
+              type="button"
+              onClick={() => setOpen(true)}
+              aria-label={`Award points to ${entry.full_name}`}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-sm border border-line text-md text-ink transition-transform duration-140 ease-spring"
+            >
+              +
+            </button>
+          ) : (
+            <span className="w-8 shrink-0" />
+          )}
+        </span>
+
+        <AwardSheet
+          open={open}
+          onOpenChange={setOpen}
+          entry={entry}
+          sessionId={sessionId}
+          sessionLimit={sessionLimit}
+        />
+        <ManualSheet
+          open={manualOpen}
+          onOpenChange={setManualOpen}
+          entry={entry}
+          sessionId={sessionId}
+        />
+      </li>
+
+      {undoError ? (
+        <li role="alert" className="border-b border-line py-1.5 text-sub text-red">
+          {undoError}
+        </li>
+      ) : null}
+    </>
   )
 }
 
@@ -201,15 +295,30 @@ function AwardSheet({
   onOpenChange,
   entry,
   sessionId,
+  sessionLimit,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   entry: RosterEntry
   sessionId: number
+  sessionLimit?: number
 }) {
   const queryClient = useQueryClient()
   const [points, setPoints] = useState(10)
   const [serverError, setServerError] = useState<string | null>(null)
+  // What this student may still receive this class. Null means the class
+  // sets no per-class cap; the global per-award ceiling (1000) still binds.
+  const remaining = sessionLimit != null ? Math.max(0, sessionLimit - entry.points_awarded) : null
+
+  useEffect(() => {
+    if (open) {
+      setPoints(remaining !== null ? Math.min(10, Math.max(1, remaining)) : 10)
+      setServerError(null)
+    }
+    // Reset on open only: remaining changes while the sheet is up (a scan
+    // lands) must not rewrite what the teacher is typing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
 
   const award = useMutation({
     mutationFn: () =>
@@ -248,12 +357,14 @@ function AwardSheet({
               id="points"
               type="number"
               min={1}
-              max={1000}
+              max={remaining ?? 1000}
               value={points}
               onChange={(event) => setPoints(Number(event.target.value))}
               className="num h-10 w-24 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
             />
-            <p className="text-sub text-muted">Maximum 10 per class</p>
+            <p className="text-sub text-muted">
+              {remaining !== null ? `Up to ${remaining} more this class` : 'Maximum 1000 per award'}
+            </p>
           </div>
 
           {serverError ? (
@@ -273,6 +384,109 @@ function AwardSheet({
               className="h-10 flex-1 rounded-md bg-tealdeep text-base font-medium text-surface disabled:opacity-60"
             >
               {award.isPending ? 'Awarding' : `Award ${points} points`}
+            </button>
+            <Dialog.Close className="h-10 rounded-md px-4 text-base text-muted">
+              Cancel
+            </Dialog.Close>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  )
+}
+
+// ManualSheet records a staff-added check-in. The note is required by
+// the server (it is the audit trail for attendance without a scan), and
+// manual attendance awards no points by itself -- the + sheet beside it
+// is where class points are given.
+function ManualSheet({
+  open,
+  onOpenChange,
+  entry,
+  sessionId,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  entry: RosterEntry
+  sessionId: number
+}) {
+  const queryClient = useQueryClient()
+  const [note, setNote] = useState('')
+  const [serverError, setServerError] = useState<string | null>(null)
+
+  const mark = useMutation({
+    mutationFn: () =>
+      post(`/sessions/${sessionId}/checkins/manual`, {
+        student_id: entry.student_id,
+        note: note.trim(),
+      }),
+    onSuccess: () => {
+      setServerError(null)
+      setNote('')
+      onOpenChange(false)
+      void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
+    },
+    onError: (err) => {
+      setServerError(
+        err instanceof ProblemError ? err.problem.detail : 'The student could not be marked present. Try again.',
+      )
+    },
+  })
+
+  const ready = note.trim().length >= 3
+
+  return (
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        onOpenChange(next)
+        if (!next) {
+          setNote('')
+          setServerError(null)
+        }
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-30 bg-ink/40" />
+        <Dialog.Content className="fixed inset-x-0 bottom-0 z-40 mx-auto max-w-[32rem] rounded-t-xl bg-surface p-6 shadow-lg">
+          <Dialog.Title className="text-md font-semibold text-ink">
+            {entry.full_name}
+          </Dialog.Title>
+          <Dialog.Description className="mt-1 text-sub text-muted">
+            {entry.wcode} · Manual check-in records attendance with your note. Class
+            points are given separately with the + button.
+          </Dialog.Description>
+
+          <label htmlFor={`manual-note-${entry.student_id}`} className="mt-6 block text-sub font-medium text-ink">
+            Why is this manual?
+          </label>
+          <input
+            id={`manual-note-${entry.student_id}`}
+            type="text"
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            placeholder="Phone battery dead"
+            className="mt-2 h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
+          />
+          <p className="mt-2 text-sub text-muted">At least 3 characters. Kept in the audit history.</p>
+
+          {serverError ? (
+            <p role="alert" className="mt-4 text-sub text-red">
+              {serverError}
+            </p>
+          ) : null}
+
+          <div className="mt-8 flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setServerError(null)
+                mark.mutate()
+              }}
+              disabled={mark.isPending || !ready}
+              className="h-10 flex-1 rounded-md bg-tealdeep text-base font-medium text-surface disabled:opacity-60"
+            >
+              {mark.isPending ? 'Marking…' : 'Mark present'}
             </button>
             <Dialog.Close className="h-10 rounded-md px-4 text-base text-muted">
               Cancel
@@ -433,18 +647,29 @@ function useRoomStream(sessionId: number, enabled: boolean) {
         source: string
         full_name: string
         wcode: string
+        removed_by?: string
       }
 
       queryClient.setQueryData<Room>(qk.room(sessionId), (old) => {
         if (!old) {
           return old
         }
-        let counted = false
+        let delta = 0
         const roster = old.roster.map((entry) => {
           if (entry.student_id !== payload.student_id) {
             return entry
           }
-          counted = !entry.checked_in
+          if (payload.removed_by) {
+            delta = entry.checked_in ? -1 : 0
+            return {
+              ...entry,
+              checked_in: false,
+              checked_in_at: undefined,
+              checkin_source: undefined,
+              added_by: undefined,
+            }
+          }
+          delta = entry.checked_in ? 0 : 1
           return {
             ...entry,
             checked_in: true,
@@ -459,7 +684,7 @@ function useRoomStream(sessionId: number, enabled: boolean) {
           roster,
           session: {
             ...old.session,
-            checked_in: counted ? old.session.checked_in + 1 : old.session.checked_in,
+            checked_in: old.session.checked_in + delta,
           },
         }
       })
@@ -507,10 +732,12 @@ function Roster({
   roster,
   sessionId,
   readOnly = false,
+  sessionLimit,
 }: {
   roster: RosterEntry[]
   sessionId: number
   readOnly?: boolean
+  sessionLimit?: number
 }) {
   const notIn = roster.filter((entry) => !entry.checked_in)
   const inRoom = roster.filter((entry) => entry.checked_in)
@@ -518,7 +745,13 @@ function Roster({
   return (
     <ul className="mt-5 border-t border-line">
       {[...notIn, ...inRoom].map((entry) => (
-        <StudentRow key={entry.student_id} entry={entry} sessionId={sessionId} readOnly={readOnly} />
+        <StudentRow
+          key={entry.student_id}
+          entry={entry}
+          sessionId={sessionId}
+          readOnly={readOnly}
+          sessionLimit={sessionLimit}
+        />
       ))}
     </ul>
   )

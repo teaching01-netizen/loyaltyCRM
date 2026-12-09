@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, post, put, ProblemError } from '../shared/api/client'
 import { qk } from '../shared/api/keys'
 import type { Student, StudentDraft } from '../shared/api/types'
-import { Field, FormActions, FormError, TextInput } from '../shared/ui/form'
+import { ConfirmDialog, Field, FormActions, FormError, TextInput } from '../shared/ui/form'
 
 // Students is search-first. 2,695 rows is a report, not a screen, so the page
 // starts empty and asks for a name or a W-code.
@@ -12,6 +12,8 @@ export function AdminStudentsRoute() {
   const [query, setQuery] = useState('')
   const [editing, setEditing] = useState<Student | null>(null)
   const [creating, setCreating] = useState(false)
+  const [terminating, setTerminating] = useState<Student | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const queryClient = useQueryClient()
 
   const students = useQuery({
@@ -21,7 +23,25 @@ export function AdminStudentsRoute() {
 
   const terminate = useMutation({
     mutationFn: (id: string) => post(`/students/${id}/terminate`),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['students'] }),
+    onSuccess: () => {
+      setNotice(null)
+      setTerminating(null)
+      void queryClient.invalidateQueries({ queryKey: ['students'] })
+    },
+    onError: (err) => {
+      setNotice(err instanceof ProblemError ? err.problem.detail : 'The student could not be terminated. Try again.')
+    },
+  })
+
+  const reactivate = useMutation({
+    mutationFn: (id: string) => post(`/students/${id}/reactivate`),
+    onSuccess: () => {
+      setNotice(null)
+      void queryClient.invalidateQueries({ queryKey: ['students'] })
+    },
+    onError: (err) => {
+      setNotice(err instanceof ProblemError ? err.problem.detail : 'The student could not be reactivated. Try again.')
+    },
   })
 
   return (
@@ -64,6 +84,11 @@ export function AdminStudentsRoute() {
         />
       ) : null}
 
+      {notice ? (
+        <p role="alert" className="mt-4 text-sub text-red">
+          {notice}
+        </p>
+      ) : null}
       <ul className="mt-6 border-t border-line">
         {students.data?.students.map((student) => (
           <li key={student.student_id} className="flex items-center gap-3 border-b border-line py-2.5">
@@ -91,7 +116,7 @@ export function AdminStudentsRoute() {
             {student.is_active ? (
               <button
                 type="button"
-                onClick={() => terminate.mutate(student.student_id)}
+                onClick={() => setTerminating(student)}
                 className="shrink-0 text-sub text-red"
               >
                 Terminate
@@ -99,8 +124,9 @@ export function AdminStudentsRoute() {
             ) : (
               <button
                 type="button"
-                onClick={() => post(`/students/${student.student_id}/reactivate`).then(() => queryClient.invalidateQueries({ queryKey: ['students'] }))}
-                className="shrink-0 text-sub text-tealdeep"
+                onClick={() => reactivate.mutate(student.student_id)}
+                disabled={reactivate.isPending && reactivate.variables === student.student_id}
+                className="shrink-0 text-sub text-tealdeep disabled:opacity-60"
               >
                 Reactivate
               </button>
@@ -114,6 +140,17 @@ export function AdminStudentsRoute() {
           </li>
         ) : null}
       </ul>
+      {terminating ? (
+        <ConfirmDialog
+          open
+          title={`Terminate ${terminating.full_name}?`}
+          description="The student account is deactivated and signed out everywhere. Points and history are kept, and the account can be reactivated."
+          confirmLabel="Terminate student"
+          busy={terminate.isPending}
+          onConfirm={() => terminate.mutate(terminating.student_id)}
+          onClose={() => setTerminating(null)}
+        />
+      ) : null}
     </section>
   )
 }

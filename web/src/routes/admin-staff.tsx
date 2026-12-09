@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, post, ProblemError } from '../shared/api/client'
 import { qk } from '../shared/api/keys'
 import type { Me, Permission, RoleRow } from '../shared/api/types'
-import { Field, FormActions, FormError, Select, TextInput } from '../shared/ui/form'
+import { ConfirmDialog, Field, FormActions, FormError, Select, TextInput } from '../shared/ui/form'
 
 export type StaffRow = {
   user_id: string
@@ -21,6 +21,8 @@ export type StaffRow = {
 export function AdminStaffRoute() {
   const queryClient = useQueryClient()
   const [creating, setCreating] = useState(false)
+  const [deactivating, setDeactivating] = useState<StaffRow | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
 
   const me = useQuery({ queryKey: qk.me(), queryFn: () => api<Me>('/auth/me') })
   const staff = useQuery({
@@ -33,7 +35,14 @@ export function AdminStaffRoute() {
   const patch = useMutation({
     mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) =>
       api(`/staff/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: qk.staff() }),
+    onSuccess: () => {
+      setNotice(null)
+      setDeactivating(null)
+      void queryClient.invalidateQueries({ queryKey: qk.staff() })
+    },
+    onError: (err) => {
+      setNotice(err instanceof ProblemError ? err.problem.detail : 'The account could not be updated. Try again.')
+    },
   })
 
   return (
@@ -54,6 +63,11 @@ export function AdminStaffRoute() {
 
       {creating ? <StaffForm roles={roles} onDone={() => setCreating(false)} /> : null}
 
+      {notice ? (
+        <p role="alert" className="mt-4 text-sub text-red">
+          {notice}
+        </p>
+      ) : null}
       <ul className="mt-6 border-t border-line">
         {staff.data?.staff.map((row) => {
           const isSelf = row.user_id === me.data?.user_id
@@ -91,7 +105,11 @@ export function AdminStaffRoute() {
               <button
                 type="button"
                 disabled={isSelf}
-                onClick={() => patch.mutate({ id: row.user_id, body: { is_active: !row.is_active } })}
+                onClick={() =>
+                  row.is_active
+                    ? setDeactivating(row)
+                    : patch.mutate({ id: row.user_id, body: { is_active: true } })
+                }
                 className={[
                   'shrink-0 text-sub disabled:opacity-40',
                   row.is_active ? 'text-red' : 'text-tealdeep',
@@ -106,6 +124,18 @@ export function AdminStaffRoute() {
 
       {staff.data && staff.data.staff.length === 0 ? (
         <p className="mt-8 text-base text-ink">No accounts yet.</p>
+      ) : null}
+
+      {deactivating ? (
+        <ConfirmDialog
+          open
+          title={`Deactivate ${deactivating.full_name}?`}
+          description="They are signed out and cannot sign in until the account is reactivated."
+          confirmLabel="Deactivate account"
+          busy={patch.isPending}
+          onConfirm={() => patch.mutate({ id: deactivating.user_id, body: { is_active: false } })}
+          onClose={() => setDeactivating(null)}
+        />
       ) : null}
     </section>
   )

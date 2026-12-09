@@ -1,4 +1,5 @@
-import { useId } from 'react'
+import { useId, useRef, type ReactNode } from 'react'
+import * as Dialog from '@radix-ui/react-dialog'
 
 // Form primitives. Label above, error below, never a placeholder standing in for
 // a label. One file, because four admin forms with four field styles is how a
@@ -141,6 +142,83 @@ export function FormActions({
         Cancel
       </button>
     </div>
+  )
+}
+
+// ConfirmDialog is the one confirmation shape for destructive staff
+// actions (terminate, archive, remove, deactivate, end class): the
+// consequence in words first, one red commit, Cancel beside it. The
+// optional error keeps the dialog open on failure so the person reads
+// why nothing happened instead of a vanished click.
+export function ConfirmDialog({
+  open,
+  title,
+  description,
+  confirmLabel = 'Confirm',
+  busy = false,
+  error = null,
+  onConfirm,
+  onClose,
+}: {
+  open: boolean
+  title: string
+  description: ReactNode
+  confirmLabel?: string
+  busy?: boolean
+  error?: string | null
+  onConfirm: () => void
+  onClose: () => void
+}) {
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  return (
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && !busy) {
+          onClose()
+        }
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-30 bg-ink/40" />
+        <Dialog.Content
+          className="fixed inset-x-0 bottom-0 z-40 mx-auto max-w-[28rem] rounded-t-xl bg-surface p-6 shadow-lg"
+          // Focus lands on Cancel, not the destructive commit: an Enter
+          // pressed a beat too soon must never be the confirmation.
+          onOpenAutoFocus={(event) => {
+            event.preventDefault()
+            cancelRef.current?.focus()
+          }}
+        >
+          <Dialog.Title className="text-md font-semibold text-ink">{title}</Dialog.Title>
+          <Dialog.Description className="mt-2 text-sub text-body">{description}</Dialog.Description>
+          {error ? (
+            <p role="alert" className="mt-4 text-sub text-red">
+              {error}
+            </p>
+          ) : null}
+          <div className="mt-6 flex items-center gap-3">
+            <button
+              type="button"
+              onClick={onConfirm}
+              disabled={busy}
+              className="h-10 flex-1 rounded-md bg-red text-base font-medium text-surface disabled:opacity-60"
+            >
+              {busy ? 'Working…' : confirmLabel}
+            </button>
+            <button
+              ref={cancelRef}
+              type="button"
+              onClick={onClose}
+              disabled={busy}
+              className="h-10 rounded-md px-4 text-base text-muted disabled:opacity-60"
+            >
+              Cancel
+            </button>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }
 

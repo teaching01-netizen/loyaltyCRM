@@ -93,7 +93,10 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (response.status === 204) {
     return undefined as T
   }
-  return (await response.json()) as T
+  // A 201 with no body (manual check-in) is success, not a parse error:
+  // reading it as JSON used to throw after the server had committed.
+  const text = await response.text()
+  return (text ? (JSON.parse(text) as T) : (undefined as T))
 }
 
 // post and mutate exist so a query hook never has to remember the CSRF header.
