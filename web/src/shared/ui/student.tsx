@@ -382,20 +382,26 @@ export function BagSpot({ className = '' }: { className?: string }) {
   )
 }
 
-// The front-door scene: a phone reading a code, signal arcs in brand teal.
-// One authored moment on the public landing; everywhere else stays quiet.
+// The front-door scene: a phone framing a QR code, with the teal check-in
+// pill waiting below it. QR modules are finder-pattern sized — the classic
+// three-corner squares that read as "QR code" at a glance instead of
+// shrinking into blobs. One authored moment on the public landing;
+// everywhere else stays quiet.
 export function LandingSpot({ className = '' }: { className?: string }) {
   return (
-    <svg aria-hidden="true" viewBox="0 0 200 150" fill="none" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" className={className}>
-      <rect x="60" y="16" width="64" height="118" rx="11" className="stroke-ink" />
-      <path d="M86 27h12" className="stroke-muted" />
-      <path d="M84 124h16" className="stroke-muted" />
-      <path d="M76 56V44h12M96 44h12v12M76 64v12h12M96 76h12V64" className="stroke-ink" />
-      <rect x="83" y="51" width="8" height="8" className="stroke-ink" />
-      <rect x="97" y="51" width="8" height="8" className="stroke-ink" />
-      <rect x="83" y="65" width="8" height="8" className="stroke-ink" />
-      <path d="M142 52Q154 76 142 100" className="stroke-teal" />
-      <path d="M156 42Q174 76 156 110" className="stroke-teal" />
+    <svg aria-hidden="true" viewBox="0 0 220 160" fill="none" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" className={className}>
+      <rect x="71" y="14" width="78" height="132" rx="13" className="stroke-ink" />
+      <path d="M102 28h16" className="stroke-muted" />
+      <path d="M101 136h18" className="stroke-muted" />
+      <rect x="91" y="47" width="16" height="16" strokeWidth="3" className="stroke-ink" />
+      <rect x="96" y="52" width="6" height="6" className="fill-ink stroke-none" />
+      <rect x="113" y="47" width="16" height="16" strokeWidth="3" className="stroke-ink" />
+      <rect x="118" y="52" width="6" height="6" className="fill-ink stroke-none" />
+      <rect x="91" y="67" width="16" height="16" strokeWidth="3" className="stroke-ink" />
+      <rect x="96" y="72" width="6" height="6" className="fill-ink stroke-none" />
+      <rect x="114" y="68" width="7" height="7" className="fill-ink stroke-none" />
+      <rect x="122" y="77" width="7" height="7" className="fill-ink stroke-none" />
+      <rect x="95" y="106" width="30" height="10" rx="5" className="fill-teal stroke-none" />
     </svg>
   )
 }
