@@ -12,6 +12,7 @@ import { BagPanel, nearestRewardOf, RewardsPanel } from '../shared/student-panel
 import {
   Avatar,
   BalanceNumber,
+  BrandMark,
   CheckBadge,
   ErrorBanner,
   Field,
@@ -63,7 +64,7 @@ export function CheckInRoute() {
 
   if (info.isError) {
     return (
-      <Shell>
+      <Shell brand>
         <div className="mt-10">
           <h1 className="text-xl font-semibold tracking-tight text-ink">โค้ดนี้ใช้ไม่ได้</h1>
           <p lang="th" className="mt-2.5 text-base leading-relaxed text-body">
@@ -76,7 +77,7 @@ export function CheckInRoute() {
 
   if (info.isPending) {
     return (
-      <Shell>
+      <Shell brand>
         <Skeleton className="mt-8 h-7 w-48" />
         <Skeleton className="mt-3 h-5 w-64" />
         <Skeleton className="mt-10 h-[52px] w-full rounded-xl" />
@@ -89,7 +90,7 @@ export function CheckInRoute() {
 
   if (!student) {
     return (
-      <Shell>
+      <Shell brand>
         <p lang="th" className="text-sub font-medium uppercase tracking-wide text-muted">
           เช็คอินเข้าคลาส
         </p>
@@ -117,8 +118,17 @@ export function CheckInRoute() {
   )
 }
 
-function Shell({ children }: { children: React.ReactNode }) {
-  return <StudentShell>{children}</StudentShell>
+function Shell({ children, brand = false }: { children: React.ReactNode; brand?: boolean }) {
+  return (
+    <StudentShell>
+      {brand ? (
+        <div className="pt-1">
+          <BrandMark />
+        </div>
+      ) : null}
+      {children}
+    </StudentShell>
+  )
 }
 
 // StudentWorkspace mounts only after identify, so the data module's queries

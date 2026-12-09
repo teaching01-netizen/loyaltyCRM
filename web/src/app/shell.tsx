@@ -2,6 +2,7 @@ import { NavLink, Navigate, Outlet, ScrollRestoration } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { meQuery } from '../shared/api/me'
 import type { Permission } from '../shared/api/types'
+import { WarwickMark } from '../shared/ui/student'
 
 // The shell is a sidebar. A top bar could hold two destinations; it cannot hold
 // the admin surfaces without becoming a menu of six, so the navigation is
@@ -23,9 +24,21 @@ export function AppShell() {
     <div className="flex min-h-[100dvh] bg-canvas">
       <ScrollRestoration />
       <aside className="sticky top-0 hidden h-[100dvh] w-[13.5rem] shrink-0 flex-col border-r border-line bg-canvas/80 px-3 pb-4 pt-4 backdrop-blur-xl backdrop-saturate-150 md:flex">
+        <div className="flex items-center gap-2 px-1.5 pb-1">
+          <WarwickMark className="h-5 w-auto shrink-0" />
+          <span className="leading-none">
+            <span className="block text-sub font-semibold uppercase tracking-[0.08em] text-ink">
+              Warwick
+            </span>
+            <span className="mt-0.5 block text-[8px] font-medium uppercase tracking-[0.34em] text-muted">
+              Institute
+            </span>
+          </span>
+        </div>
+
         <NavLink
           to="/courses"
-          className="rounded-md px-3 py-1.5 text-md font-semibold text-ink outline-none"
+          className="mt-2 rounded-md px-3 py-1.5 text-md font-semibold text-ink outline-none"
         >
           Check-in
         </NavLink>
@@ -110,6 +123,7 @@ function MobileBar({ can }: { can: (p: Permission) => boolean }) {
   return (
     <header className="sticky top-0 z-20 w-full border-b border-line bg-canvas/80 backdrop-blur-xl backdrop-saturate-150 md:hidden">
       <div className="flex h-12 items-center gap-1 overflow-x-auto px-3">
+        <WarwickMark className="mr-1 h-4 w-auto shrink-0" />
         <NavLink to="/courses" className="mr-1 shrink-0 text-sub font-semibold text-ink">
           Check-in
         </NavLink>

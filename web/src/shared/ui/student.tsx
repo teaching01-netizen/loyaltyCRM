@@ -50,19 +50,35 @@ export function StudentShell({ children, tabs = false }: { children: ReactNode; 
   )
 }
 
+// The Warwick mark: four blades forming a W — two grey, then the house teal
+// and red. Drawn flat (no gradients) so it stays crisp from a 16px favicon
+// to a hero lockup; the gradient original muddies below ~24px. Brand colors
+// exist only inside the mark — interactive blue and error red keep their
+// single meanings elsewhere (L4).
+export function WarwickMark({ className = '' }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 90 60" className={className} fill="none">
+      <path d="M20 0h13L23 30H10L20 0Z" fill="#bababd" />
+      <path d="M39 0h13L37 46H24L39 0Z" fill="#8e8e91" />
+      <path d="M58 0h13L51 60H38L58 0Z" fill="#1a88a4" />
+      <path d="M77 0h13L70 60H57L77 0Z" fill="#c71e3d" />
+    </svg>
+  )
+}
+
+// The lockup: mark + live-text wordmark (never the raster logo — text scales,
+// reads to screen readers, and needs no image request). Two lines, matching
+// the house lockup: WARWICK strong, INSTITUTE letterspaced under it.
 export function BrandMark() {
   return (
-    <div className="flex items-center gap-2.5">
-      <span
-        aria-hidden="true"
-        className="flex h-9 w-9 items-center justify-center rounded-lg bg-ink text-md font-semibold tracking-tight text-surface"
-      >
-        W
-      </span>
-      <span className="leading-tight">
-        <span className="block text-sub font-semibold text-ink">Warwick Institute</span>
-        <span lang="th" className="mt-0.5 block text-xs text-muted">
-          ระบบเช็คอินนักเรียน
+    <div className="flex items-center gap-3">
+      <WarwickMark className="h-7 w-auto shrink-0" />
+      <span className="leading-none">
+        <span className="block text-md font-semibold uppercase tracking-[0.06em] text-ink">
+          Warwick
+        </span>
+        <span className="mt-1 block text-[0.625rem] font-medium uppercase tracking-[0.42em] text-ink">
+          Institute
         </span>
       </span>
     </div>
