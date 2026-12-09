@@ -2,9 +2,10 @@ import warwickMarkUrl from '../../assets/warwick-mark.png'
 import warwickLogoUrl from '../../assets/warwick-logo.png'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigationType } from 'react-router-dom'
-import * as Dialog from '@radix-ui/react-dialog'
 import { AnimatePresence, motion } from 'motion/react'
 import { formatPoints } from '../format'
+import { queryClient } from '../../app/query-client'
+import { prefetchStudentBag, prefetchStudentCatalogue, prefetchStudentHome } from '../student-data'
 
 // Student-surface primitives, in one module so the pocket surfaces share one
 // voice: one column, generous touch targets, quiet surfaces, and a single
@@ -141,9 +142,9 @@ export function StudentTabs() {
       className="sticky bottom-0 z-10 -mx-5 mt-auto border-t border-line bg-canvas/95 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1.5 shadow-[0_-1px_0_rgb(0_0_0/0.02)] backdrop-blur-xl backdrop-saturate-150"
     >
       <ul className="flex items-stretch">
-        <Tab to="/student" end active={onCourse} label="คลาส" icon={<GridIcon />} />
-        <Tab to="/student/rewards" label="รางวัล" icon={<GiftIcon />} />
-        <Tab to="/student/bag" label="กระเป๋า" icon={<BagIcon />} />
+        <Tab to="/student" end active={onCourse} label="คลาส" icon={<GridIcon />} onWarm={() => prefetchStudentHome(queryClient)} />
+        <Tab to="/student/rewards" label="รางวัล" icon={<GiftIcon />} onWarm={() => prefetchStudentCatalogue(queryClient)} />
+        <Tab to="/student/bag" label="กระเป๋า" icon={<BagIcon />} onWarm={() => prefetchStudentBag(queryClient)} />
       </ul>
     </nav>
   )
@@ -155,6 +156,7 @@ function Tab({
   label,
   icon,
   active,
+  onWarm,
 }: {
   to: string
   end?: boolean
@@ -163,12 +165,16 @@ function Tab({
   // Visual override only: the course detail lights the classes tab while
   // NavLink's own matching (and aria-current) stays path-truthful.
   active?: boolean
+  // Warm this tab's query on pointer-down/focus, before the tap lands.
+  onWarm?: () => void
 }) {
   return (
     <li className="flex-1">
       <NavLink
         to={to}
         end={end}
+        onPointerDown={onWarm}
+        onFocus={onWarm}
         className={({ isActive }) => {
           const eff = active ?? isActive
           return [
@@ -445,39 +451,6 @@ export function Avatar({ name, size = 44 }: { name: string; size?: number }) {
 // Sheet is a bottom sheet over a dimmed page: Radix owns the focus trap,
 // Escape and focus restore; Motion owns the rise. The pattern matches the
 // staff redemption sheet in routes/redemptions.tsx, sized for the pocket.
-export function Sheet({
-  open,
-  onOpenChange,
-  title,
-  trigger,
-  children,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  title: string
-  trigger?: ReactNode
-  children: ReactNode
-}) {
-  return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      {trigger ? <Dialog.Trigger asChild>{trigger}</Dialog.Trigger> : null}
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-ink/40" />
-        <Dialog.Content className="fixed inset-x-0 bottom-0 z-50 mx-auto max-w-[26rem] rounded-t-3xl bg-surface p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl focus:outline-none">
-          <Dialog.Title className="sr-only">{title}</Dialog.Title>
-          <div aria-hidden="true" className="mx-auto mb-4 h-1 w-9 rounded-full bg-line" />
-          <motion.div
-            initial={{ y: 32, opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            transition={{ type: 'spring', stiffness: 380, damping: 38 }}
-          >
-            {children}
-          </motion.div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
-  )
-}
 
 export function Skeleton({ className = '' }: { className?: string }) {
   return <div aria-hidden="true" className={`animate-pulse rounded-md bg-subtle ${className}`} />

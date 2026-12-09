@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { api, del, post } from './api/client'
 import { qk } from './api/keys'
@@ -220,4 +220,69 @@ export function useStudentCourseDetail(courseId: number) {
     enabled: courseId > 0,
     retry: false,
   })
+}
+
+// Tab prefetch. The pocket's three tabs are its whole navigation, and a tap
+// that lands on a skeleton feels slow even when the request is fast. These
+// warm the same TanStack cache the tabs read (30s staleTime makes warming
+// safe): on pointer-down, and -- for rewards/bag -- once from Home when the
+// browser is idle, so the common tab tap is already answered.
+export function prefetchStudentHome(client: QueryClient) {
+  void client.prefetchQuery({
+    queryKey: qk.studentHome(),
+    queryFn: () => api<StudentHome>('/student/me'),
+  })
+}
+
+export function prefetchStudentCatalogue(client: QueryClient) {
+  void client.prefetchQuery({
+    queryKey: qk.studentCatalogue('/student'),
+    queryFn: () => api<StudentCatalogue>('/student/rewards'),
+  })
+}
+
+export function prefetchStudentBag(client: QueryClient) {
+  void client.prefetchQuery({
+    queryKey: qk.studentBag('/student'),
+    queryFn: () => api<StudentProfile>('/student/bag'),
+  })
+}
+
+export function prefetchStudentCourse(client: QueryClient, courseId: number) {
+  void client.prefetchQuery({
+    queryKey: qk.studentCourse(courseId),
+    queryFn: () => api<StudentCourseDetail>(`/student/courses/${courseId}`),
+  })
+}
+
+// Once Home has its snapshot, warm the other two tabs during idle time. The
+// payloads are small (image URLs, not images) and the 30s staleTime bounds
+// any waste when the student never taps.
+export function useStudentTabPrefetch(enabled: boolean) {
+  const queryClient = useQueryClient()
+  useEffect(() => {
+    if (!enabled) return
+    let cancelled = false
+    const run = () => {
+      if (cancelled) return
+      prefetchStudentCatalogue(queryClient)
+      prefetchStudentBag(queryClient)
+    }
+    const idle = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+      cancelIdleCallback?: (handle: number) => void
+    }
+    if (idle.requestIdleCallback) {
+      const handle = idle.requestIdleCallback(run, { timeout: 2500 })
+      return () => {
+        cancelled = true
+        idle.cancelIdleCallback?.(handle)
+      }
+    }
+    const timer = setTimeout(run, 1200)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [enabled, queryClient])
 }

@@ -3,7 +3,14 @@ import { Link, useNavigate } from 'react-router-dom'
 import { post } from '../shared/api/client'
 import { formatPoints } from '../shared/format'
 import type { StudentClass } from '../shared/api/types'
-import { useStudentData, type StudentSurface } from '../shared/student-data'
+import { useQueryClient } from '@tanstack/react-query'
+import {
+  prefetchStudentCatalogue,
+  prefetchStudentCourse,
+  useStudentData,
+  useStudentTabPrefetch,
+  type StudentSurface,
+} from '../shared/student-data'
 import { QrScanner } from '../shared/ui/qr-scanner'
 import {
   Avatar,
@@ -37,6 +44,10 @@ const COURSE_PREVIEW = 3
 export function StudentHomeRoute() {
   const navigate = useNavigate()
   const { home } = useStudentData(HOME_SURFACE)
+  const queryClient = useQueryClient()
+  // Once this snapshot lands, warm rewards+bag in idle time so the other
+  // two tabs answer instantly (see student-data.ts).
+  useStudentTabPrefetch(home.data !== undefined)
   const [expandedCourses, setExpandedCourses] = useState<ReadonlySet<number>>(new Set())
 
   if (home.isPending) {
@@ -136,6 +147,7 @@ export function StudentHomeRoute() {
           </div>
           <Link
             to="/student/rewards"
+            onPointerDown={() => prefetchStudentCatalogue(queryClient)}
             className="flex h-10 shrink-0 items-center rounded-lg border border-line px-3.5 text-base font-medium text-ink transition-colors hover:border-muted"
           >
             <span lang="th">แลกรางวัล</span>
@@ -187,6 +199,7 @@ export function StudentHomeRoute() {
               </h2>
               <Link
                 to={`/student/courses/${group.courseId}`}
+                onPointerDown={() => prefetchStudentCourse(queryClient, group.courseId)}
                 aria-label={`ดูรายละเอียด ${group.courseName}`}
                 className="flex min-h-[44px] shrink-0 items-center text-sub font-medium text-muted transition-colors hover:text-ink"
               >

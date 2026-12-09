@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import jsQR from 'jsqr'
 import { tokenFromQrText } from '../qr-token'
 
 type Phase = 'starting' | 'scanning' | 'unavailable'
@@ -35,6 +34,9 @@ export function QrScanner({
     let cancelled = false
     let stream: MediaStream | null = null
     let raf = 0
+    // The decoder loads only once a camera is actually open (below): it is
+    // a fifth of the first-load bundle and most visits never scan.
+    let decode: ((data: Uint8ClampedArray, width: number, height: number) => { data: string } | null) | null = null
     const stop = () => {
       stream?.getTracks().forEach((t) => t.stop())
       stream = null
@@ -63,7 +65,7 @@ export function QrScanner({
         canvas.height = video.videoHeight
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
         const frame = ctx.getImageData(0, 0, canvas.width, canvas.height)
-        const code = jsQR(frame.data, frame.width, frame.height)
+        const code = decode ? decode(frame.data, frame.width, frame.height) : null
         const token = tokenFromQrText(code?.data ?? '')
         if (token) {
           stop()
@@ -86,6 +88,13 @@ export function QrScanner({
           stop()
           return
         }
+        try {
+          decode = (await import('jsqr')).default
+        } catch {
+          unavailable()
+          return
+        }
+        if (cancelled) return
         const video = videoRef.current
         if (!video) {
           unavailable()

@@ -4,7 +4,8 @@ import { formatPoints } from './format'
 import type { StudentBagRow, StudentCatalogue, StudentReward } from './api/types'
 import { problemInThai } from './student-copy'
 import { useStudentData, type StudentSurface } from './student-data'
-import { BagSpot, CheckBadge, ErrorBanner, GiftSpot, PrimaryButton, ProgressBar, Sheet, Spinner } from './ui/student'
+import { BagSpot, CheckBadge, ErrorBanner, GiftSpot, PrimaryButton, ProgressBar, Spinner } from './ui/student'
+import { Sheet } from './ui/sheet'
 
 // The two spending views, shared by the signed-in student's pages and by the
 // page a QR token opens. Both read and mutate through the student data
