@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { api, del, post } from './api/client'
 import { qk } from './api/keys'
-import type { PublicCheckIn, StudentBagRow, StudentCatalogue, StudentCourseDetail, StudentHome, StudentProfile } from './api/types'
+import type { StudentBagRow, StudentCatalogue, StudentCourseDetail, StudentHome, StudentProfile } from './api/types'
 import { snackbar } from './snackbar'
 
 // The student's data, in one place. Every pocket surface — signed-in pages
@@ -207,38 +207,7 @@ export function useStudentData(surface: StudentSurface) {
     },
   })
 
-  // Home check-in flips optimistically; points never do — the award can be
-  // refused server-side, so this claims attendance only.
-  const checkInClass = useMutation({
-    scope,
-    mutationFn: (sessionId: number) => post<PublicCheckIn>(`/student/classes/${sessionId}/checkin`),
-    onMutate: async (sessionId) => {
-      await queryClient.cancelQueries({ queryKey: homeKey })
-      const prev = capture()
-      if (prev.home) {
-        queryClient.setQueryData<StudentHome>(homeKey, {
-          ...prev.home,
-          classes: prev.home.classes.map((c) =>
-            c.session_id === sessionId ? { ...c, checked_in: true } : c,
-          ),
-        })
-      }
-      return { prev }
-    },
-    onSuccess: (data) => {
-      if (data.points) applyBalance(data.points.balance)
-      void queryClient.invalidateQueries({ queryKey: homeKey })
-      // The award moved the balance the catalogue and bag also carry;
-      // leaving those caches stale would price the next screen wrong.
-      void queryClient.invalidateQueries({ queryKey: catalogueKey })
-      void queryClient.invalidateQueries({ queryKey: bagKey })
-    },
-    onError: (_err, _id, ctx) => {
-      if (ctx?.prev) restore(ctx.prev)
-    },
-  })
-
-  return { catalogue, bag, home, balance, redeem, redeemReward, cancel, checkInClass }
+  return { catalogue, bag, home, balance, redeem, redeemReward, cancel }
 }
 
 // One enrolled course for the signed-in detail page: meta, every session,

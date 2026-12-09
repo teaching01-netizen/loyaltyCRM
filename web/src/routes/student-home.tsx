@@ -3,12 +3,12 @@ import { Link, useNavigate } from 'react-router-dom'
 import { post } from '../shared/api/client'
 import { formatPoints } from '../shared/format'
 import type { StudentClass } from '../shared/api/types'
-import { problemInThai } from '../shared/student-copy'
 import { useStudentData, type StudentSurface } from '../shared/student-data'
+import { QrScanner } from '../shared/ui/qr-scanner'
 import {
   Avatar,
+  CameraIcon,
   CheckBadge,
-  ErrorBanner,
   LivePill,
   PrimaryButton,
   BalanceNumber,
@@ -35,7 +35,7 @@ const COURSE_PREVIEW = 3
 
 export function StudentHomeRoute() {
   const navigate = useNavigate()
-  const { home, checkInClass } = useStudentData(HOME_SURFACE)
+  const { home } = useStudentData(HOME_SURFACE)
   const [expandedCourses, setExpandedCourses] = useState<ReadonlySet<number>>(new Set())
 
   if (home.isPending) {
@@ -61,7 +61,6 @@ export function StudentHomeRoute() {
 
   const name = home.data.student.nickname || home.data.student.full_name
   const classes = home.data.classes
-  const error = checkInClass.error ? problemInThai(checkInClass.error, 'ทำต่อไม่ได้ ลองอีกครั้ง') : null
 
   const liveNow = classes.filter((row) => row.status === 'live' && !row.checked_in)
   const doneToday = classes.filter(
@@ -92,14 +91,7 @@ export function StudentHomeRoute() {
     group.rows.push(row)
   }
 
-  const card = (row: StudentClass) => (
-    <ClassCard
-      key={row.session_id}
-      row={row}
-      onCheckIn={(id) => checkInClass.mutate(id)}
-      busy={checkInClass.isPending && checkInClass.variables === row.session_id}
-    />
-  )
+  const card = (row: StudentClass) => <ClassCard key={row.session_id} row={row} />
 
   const toggleCourse = (courseId: number) =>
     setExpandedCourses((prev) => {
@@ -149,12 +141,6 @@ export function StudentHomeRoute() {
           </Link>
         </div>
       </section>
-
-      {error ? (
-        <div className="mt-4">
-          <ErrorBanner message={error} />
-        </div>
-      ) : null}
 
       {classes.length === 0 ? (
         <div className="mt-10 flex flex-col items-center px-4 py-10 text-center">
@@ -275,15 +261,9 @@ function formatThaiDateTime(value: string): string {
   return day + ' · ' + formatThaiTime(value)
 }
 
-function ClassCard({
-  row,
-  onCheckIn,
-  busy,
-}: {
-  row: StudentClass
-  onCheckIn: (sessionId: number) => void
-  busy: boolean
-}) {
+function ClassCard({ row }: { row: StudentClass }) {
+  const navigate = useNavigate()
+  const [scanning, setScanning] = useState(false)
   return (
     <li className="rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_3px_rgb(0_0_0/0.05)]">
       <div className="flex items-start justify-between gap-3">
@@ -316,15 +296,11 @@ function ClassCard({
             <span lang="th" className="text-base font-medium text-ink">
               เช็คอินแล้ว
             </span>
-            {busy ? (
-              <span lang="th" className="text-sub text-muted">
-                กำลังบันทึก…
-              </span>
-            ) : null}
           </div>
-        ) : row.can_check_in ? (
-          <PrimaryButton type="button" onClick={() => onCheckIn(row.session_id)} disabled={busy} pending={busy} pendingLabel="กำลังเช็คอิน">
-            <span lang="th">เช็คอิน</span>
+        ) : row.status === 'live' ? (
+          <PrimaryButton type="button" onClick={() => setScanning(true)}>
+            <CameraIcon />
+            <span lang="th">สแกนเพื่อเช็คอิน</span>
           </PrimaryButton>
         ) : (
           <p lang="th" className="rounded-xl bg-subtle px-4 py-3 text-center text-base text-muted">
@@ -332,6 +308,15 @@ function ClassCard({
           </p>
         )}
       </div>
+
+      <QrScanner
+        open={scanning}
+        onClose={() => setScanning(false)}
+        onScanned={(token) => {
+          setScanning(false)
+          navigate(`/checkin/${encodeURIComponent(token)}`)
+        }}
+      />
     </li>
   )
 }

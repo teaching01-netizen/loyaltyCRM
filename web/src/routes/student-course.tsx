@@ -1,17 +1,10 @@
-import { useParams } from 'react-router-dom'
+import { useState } from 'react'
+import { useNavigate, useParams } from 'react-router-dom'
 import { formatPoints } from '../shared/format'
 import type { StudentCourseSession } from '../shared/api/types'
-import { problemInThai } from '../shared/student-copy'
-import { useStudentCourseDetail, useStudentData, type StudentSurface } from '../shared/student-data'
-import { CheckBadge, ErrorBanner, LivePill, PrimaryButton, Skeleton } from '../shared/ui/student'
-
-const SURFACE: StudentSurface = {
-  base: '/student',
-  profilePath: '/student/bag',
-  signedIn: true,
-  catalogue: false,
-  bag: false,
-}
+import { useStudentCourseDetail } from '../shared/student-data'
+import { QrScanner } from '../shared/ui/qr-scanner'
+import { CameraIcon, CheckBadge, LivePill, PrimaryButton, Skeleton } from '../shared/ui/student'
 
 // One enrolled course, whole term: who teaches it, how much of it the
 // student has actually attended (counted by the server, rendered here),
@@ -22,7 +15,6 @@ export function StudentCourseRoute() {
   const params = useParams()
   const courseId = Number(params.courseId)
   const detail = useStudentCourseDetail(courseId)
-  const { checkInClass } = useStudentData(SURFACE)
 
   if (detail.isPending) {
     return (
@@ -59,7 +51,6 @@ export function StudentCourseRoute() {
   const upcoming = sessions
     .filter((s) => s.status !== 'live' && !isPastSession(s, now))
     .sort((a, b) => upcomingKey(a) - upcomingKey(b) || a.seq - b.seq)
-  const error = checkInClass.error ? problemInThai(checkInClass.error, 'ทำต่อไม่ได้ ลองอีกครั้ง') : null
 
   return (
     <div className="pb-6">
@@ -106,25 +97,9 @@ export function StudentCourseRoute() {
         </div>
       </section>
 
-      {error ? (
-        <div className="mt-4">
-          <ErrorBanner message={error} />
-        </div>
-      ) : null}
-
       {live.map((row) => (
         <div key={row.session_id} className="mt-6">
-          <LiveSessionCard
-            row={row}
-            busy={checkInClass.isPending && checkInClass.variables === row.session_id}
-            onCheckIn={(id) =>
-              checkInClass.mutate(id, {
-                onSuccess: () => {
-                  void detail.refetch()
-                },
-              })
-            }
-          />
+          <LiveSessionCard row={row} />
         </div>
       ))}
 
@@ -206,15 +181,9 @@ function SessionRow({ title, when, right }: { title: string; when: string; right
   )
 }
 
-function LiveSessionCard({
-  row,
-  busy,
-  onCheckIn,
-}: {
-  row: StudentCourseSession
-  busy: boolean
-  onCheckIn: (sessionId: number) => void
-}) {
+function LiveSessionCard({ row }: { row: StudentCourseSession }) {
+  const navigate = useNavigate()
+  const [scanning, setScanning] = useState(false)
   return (
     <div className="rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_3px_rgb(0_0_0/0.05)]">
       <div className="flex items-start justify-between gap-3">
@@ -243,22 +212,22 @@ function LiveSessionCard({
               เช็คอินแล้ว
             </span>
           </div>
-        ) : row.can_check_in ? (
-          <PrimaryButton
-            type="button"
-            onClick={() => onCheckIn(row.session_id)}
-            disabled={busy}
-            pending={busy}
-            pendingLabel="กำลังเช็คอิน"
-          >
-            <span lang="th">เช็คอิน</span>
-          </PrimaryButton>
         ) : (
-          <p lang="th" className="rounded-xl bg-subtle px-4 py-3 text-center text-base text-muted">
-            ยังไม่เปิด
-          </p>
+          <PrimaryButton type="button" onClick={() => setScanning(true)}>
+            <CameraIcon />
+            <span lang="th">สแกนเพื่อเช็คอิน</span>
+          </PrimaryButton>
         )}
       </div>
+
+      <QrScanner
+        open={scanning}
+        onClose={() => setScanning(false)}
+        onScanned={(token) => {
+          setScanning(false)
+          navigate(`/checkin/${encodeURIComponent(token)}`)
+        }}
+      />
     </div>
   )
 }

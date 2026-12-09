@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
@@ -21,7 +21,6 @@ function sess(over: Record<string, unknown>) {
     points: 20,
     checked_in: false,
     points_earned: 0,
-    can_check_in: false,
     ...over,
   }
 }
@@ -42,7 +41,7 @@ function detailBody() {
       sess({ session_id: 51, seq: 1, session_name: 'ครั้งที่ 1', status: 'closed', starts_at: at(-7, 10), checked_in: true, points_earned: 10 }),
       sess({ session_id: 52, seq: 2, session_name: 'ครั้งที่ 2', status: 'closed', starts_at: at(-6, 10) }),
       sess({ session_id: 53, seq: 3, session_name: 'ครั้งที่ 3', status: 'cancelled', starts_at: at(-5, 10) }),
-      sess({ session_id: 54, seq: 4, session_name: 'สัปดาห์นี้', status: 'live', starts_at: at(0, 10), can_check_in: true }),
+      sess({ session_id: 54, seq: 4, session_name: 'สัปดาห์นี้', status: 'live', starts_at: at(0, 10) }),
       sess({ session_id: 55, seq: 5, session_name: 'สัปดาห์หน้า', status: 'scheduled', starts_at: at(7, 10) }),
     ],
   }
@@ -82,23 +81,19 @@ describe('StudentCourse detail', () => {
     expect(screen.getByText('สัปดาห์หน้า')).toBeInTheDocument()
   })
 
-  it('checks in from the live card and refetches the detail', async () => {
-    let detailGets = 0
+  it('offers the camera scan on the live card and never posts a direct check-in', async () => {
     const { calls } = stubFetch((path, method) => {
-      if (method === 'GET' && path === '/student/courses/5') {
-        detailGets++
-        return { status: 200, body: detailBody() }
-      }
+      if (method === 'GET' && path === '/student/courses/5') return { status: 200, body: detailBody() }
       if (method === 'GET' && path === '/student/me')
         return { status: 200, body: { student: { student_id: 's1', wcode: 'W000001', full_name: 'ทดสอบ', balance: 10 }, classes: [] } }
-      if (method === 'POST' && path === '/student/classes/54/checkin')
-        return { status: 200, body: { already: false, student: { student_id: 's1', wcode: 'W000001', full_name: 'ทดสอบ', balance: 30 }, points: { awarded: 20, balance: 30, campaign_name: 'English' }, checked_in: true } }
       return problem(404, 'not stubbed')
     })
     renderCourse()
-    fireEvent.click(await screen.findByRole('button', { name: /เช็คอิน/ }))
-    await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
-    await waitFor(() => expect(detailGets).toBeGreaterThanOrEqual(2))
+    fireEvent.click(await screen.findByRole('button', { name: /สแกนเพื่อเช็คอิน/ }))
+    // Scan-only: opening the scanner posts nothing; without a camera the
+    // student gets the phone-camera fallback instead.
+    expect(await screen.findByText(/เปิดกล้องในหน้านี้ไม่ได้/)).toBeInTheDocument()
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
   })
 
   it('answers a course outside the enrolment with the not-found state', async () => {

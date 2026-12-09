@@ -322,7 +322,6 @@ export type StudentCourseSession = {
   points: number
   checked_in: boolean
   points_earned: number
-  can_check_in: boolean
 }
 
 export type StudentCourseDetail = {
@@ -359,7 +358,6 @@ export type StudentSessionState = {
   checked_in_at?: string
   source?: string
   points_earned: number
-  can_check_in: boolean
 }
 
 export type StudentProfile = {
@@ -414,7 +412,6 @@ export type StudentClass = {
   points: number
   checked_in: boolean
   points_earned: number
-  can_check_in: boolean
 }
 
 export type StudentHome = { student: StudentIdentity; classes: StudentClass[] }

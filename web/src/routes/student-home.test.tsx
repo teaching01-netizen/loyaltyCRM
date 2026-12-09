@@ -9,7 +9,7 @@ function homeBody(checkedIn: boolean) {
   return {
     student: { student_id: 's1', wcode: 'W000001', full_name: 'ทดสอบ', balance: 240 },
     classes: [
-      { session_id: 3, session_name: 'สัปดาห์นี้', course_id: 1, course_name: 'English A1', status: 'live', points: 10, checked_in: checkedIn, points_earned: checkedIn ? 10 : 0, can_check_in: true },
+      { session_id: 3, session_name: 'สัปดาห์นี้', course_id: 1, course_name: 'English A1', status: 'live', points: 10, checked_in: checkedIn, points_earned: checkedIn ? 10 : 0 },
     ],
   }
 }
@@ -25,47 +25,30 @@ function renderHome() {
   )
 }
 
-describe('StudentHome check-in', () => {
-  it('flips optimistically and rolls back on failure', async () => {
-    let release!: (v: { status: number; body: unknown }) => void
-    const gate = new Promise<{ status: number; body: unknown }>((res) => {
-      release = res
-    })
+describe('StudentHome scan action', () => {
+  it('offers the camera scan on a live class; without a camera it falls back honestly', async () => {
     stubFetch((path, method) => {
       if (method === 'GET' && path === '/student/me') return { status: 200, body: homeBody(false) }
-      if (method === 'POST') return gate
       return problem(404, 'not stubbed')
     })
     renderHome()
-    const btn = await screen.findByRole('button', { name: /เช็คอิน/ })
-    fireEvent.click(btn)
-    // Optimistic: the checked state (attendance only, points not yet
-    // claimed) shows while the request is in flight.
-    expect(await screen.findByText('เช็คอินแล้ว')).toBeInTheDocument()
-    expect(screen.getByText('กำลังบันทึก…')).toBeInTheDocument()
-    // Refused: flipped back, server sentence (in our Thai) inline.
-    release(problem(422, 'closed', 'SESSION_CLOSED'))
-    expect(await screen.findByText('คลาสนี้ปิดแล้ว')).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: /สแกนเพื่อเช็คอิน/ }))
+    // jsdom has no camera: the B3 fallback (phone's own camera, same QR).
+    expect(await screen.findByText(/เปิดกล้องในหน้านี้ไม่ได้/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'ปิด' }))
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: /เช็คอิน/ })).toBeInTheDocument(),
+      expect(screen.queryByText(/เปิดกล้องในหน้านี้ไม่ได้/)).not.toBeInTheDocument(),
     )
   })
 
-  it('keeps the checked state on success', async () => {
-    let checked = false
+  it('shows the checked state and no scan action once checked in', async () => {
     stubFetch((path, method) => {
-      if (method === 'GET' && path === '/student/me') return { status: 200, body: homeBody(checked) }
-      if (method === 'POST') {
-        checked = true
-        return { status: 200, body: { points_earned: 10, balance: 250 } }
-      }
+      if (method === 'GET' && path === '/student/me') return { status: 200, body: homeBody(true) }
       return problem(404, 'not stubbed')
     })
     renderHome()
-    const btn = await screen.findByRole('button', { name: /เช็คอิน/ })
-    fireEvent.click(btn)
     expect(await screen.findByText('เช็คอินแล้ว')).toBeInTheDocument()
-    await waitFor(() => expect(screen.queryByText('กำลังบันทึก…')).not.toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: /สแกนเพื่อเช็คอิน/ })).not.toBeInTheDocument()
   })
 })
 
@@ -86,7 +69,6 @@ function cls(over: Record<string, unknown>) {
     points: 10,
     checked_in: false,
     points_earned: 0,
-    can_check_in: false,
     ...over,
   }
 }
@@ -104,7 +86,7 @@ function multiBody(classes: unknown[]) {
 // in whatever timezone the test runs.
 function multiClasses() {
   return [
-    cls({ session_id: 101, session_name: 'สัปดาห์นี้', course_id: 1, course_name: 'Science', status: 'live', starts_at: at(0, 10), can_check_in: true }),
+    cls({ session_id: 101, session_name: 'สัปดาห์นี้', course_id: 1, course_name: 'Science', status: 'live', starts_at: at(0, 10) }),
     cls({ session_id: 109, session_name: 'เช้านี้', course_id: 3, course_name: 'Maths', starts_at: at(0, 8), checked_in: true, points_earned: 10 }),
     cls({ session_id: 102, session_name: 'บ่ายนี้', course_id: 2, course_name: 'English', starts_at: at(0, 13), points: 20 }),
     cls({ session_id: 103, session_name: 'พรุ่งนี้', course_id: 1, course_name: 'Science', starts_at: at(1, 10) }),
@@ -162,15 +144,15 @@ describe('StudentHome multi-course', () => {
 
   it('stacks two live classes, each check-in-able', async () => {
     const body = multiBody([
-      cls({ session_id: 201, session_name: 'ห้องเอ', course_id: 1, course_name: 'Science', status: 'live', starts_at: at(0, 10), can_check_in: true }),
-      cls({ session_id: 202, session_name: 'ห้องบี', course_id: 2, course_name: 'English', status: 'live', starts_at: at(0, 10), points: 20, can_check_in: true }),
+      cls({ session_id: 201, session_name: 'ห้องเอ', course_id: 1, course_name: 'Science', status: 'live', starts_at: at(0, 10) }),
+      cls({ session_id: 202, session_name: 'ห้องบี', course_id: 2, course_name: 'English', status: 'live', starts_at: at(0, 10), points: 20 }),
     ])
     stubFetch((path, method) => {
       if (method === 'GET' && path === '/student/me') return { status: 200, body }
       return problem(404, 'not stubbed')
     })
     renderHome()
-    expect(await screen.findAllByRole('button', { name: /^เช็คอิน$/ })).toHaveLength(2)
+    expect(await screen.findAllByRole('button', { name: /สแกนเพื่อเช็คอิน/ })).toHaveLength(2)
   })
 
   it('distinguishes no classes today from no classes at all', async () => {

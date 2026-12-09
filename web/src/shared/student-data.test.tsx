@@ -137,38 +137,3 @@ describe('useStudentData cancel', () => {
     expect(view.result.current.balance).toBe(240)
   })
 })
-
-describe('useStudentData checkInClass', () => {
-  it('refreshes the catalogue balance after a home check-in award', async () => {
-    let balanceNow = 0
-    const homeBody = (checkedIn: boolean) => ({
-      student: { student_id: 's1', wcode: 'W000001', full_name: 'Test', balance: balanceNow },
-      classes: [
-        { session_id: 3, session_name: 'สัปดาห์นี้', course_id: 1, course_name: 'English', status: 'live', points: 10, checked_in: checkedIn, points_earned: checkedIn ? 10 : 0, can_check_in: true },
-      ],
-    })
-    let checkedIn = false
-    const { view } = setup((path, method, _body) => {
-      if (method === 'GET' && path === '/student/me') return { status: 200, body: homeBody(checkedIn) }
-      if (method === 'GET' && path === '/student/rewards') return { status: 200, body: catalogue(balanceNow) }
-      if (method === 'GET' && path === '/student/bag') return { status: 200, body: profile(balanceNow, []) }
-      if (method === 'POST' && path === '/student/classes/3/checkin') {
-        checkedIn = true
-        balanceNow = 10
-        return { status: 201, body: { already: false, student: profile(10, []).student, points: { awarded: 10, balance: 10, campaign_name: 'cup' }, checked_in: true } }
-      }
-      return problem(404, 'not stubbed')
-    })
-    await act(async () => {
-      await view.result.current.catalogue.refetch()
-      await view.result.current.home.refetch()
-    })
-    expect(view.result.current.balance).toBe(0)
-    act(() => {
-      view.result.current.checkInClass.mutate(3)
-    })
-    await waitFor(() => expect(view.result.current.checkInClass.isSuccess).toBe(true))
-    await waitFor(() => expect(view.result.current.balance).toBe(10))
-    await waitFor(() => expect(view.result.current.home.data?.classes[0]?.checked_in).toBe(true))
-  })
-})

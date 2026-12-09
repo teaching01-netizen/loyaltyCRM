@@ -310,6 +310,16 @@ export function QrIcon() {
   )
 }
 
+export function CameraIcon() {
+  return (
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="2" y="5" width="14" height="10.5" rx="2" />
+      <path d="M6.5 5 7.8 3h2.4L11.5 5" />
+      <circle cx="9" cy="10.25" r="2.6" />
+    </svg>
+  )
+}
+
 export function LivePill() {
   return (
     <span lang="th" className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-bluesoft px-2.5 py-1 text-sub font-medium text-blue">
