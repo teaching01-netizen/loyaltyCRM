@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { BrandMark, WarwickMark } from './student'
+import { BrandMark, WarwickLogo, WarwickMark } from './student'
 
 describe('WarwickMark', () => {
   it('renders the official blade artwork as a decorative image', () => {
@@ -13,10 +13,16 @@ describe('WarwickMark', () => {
 })
 
 describe('BrandMark', () => {
-  it('pairs the mark with the two-line live-text wordmark', () => {
+  it('renders the full original lockup artwork with its name as alt text', () => {
     const { container } = render(<BrandMark />)
-    expect(screen.getByText('Warwick')).toBeInTheDocument()
-    expect(screen.getByText('Institute')).toBeInTheDocument()
+    const img = screen.getByAltText('Warwick Institute')
+    expect(img).toBeInTheDocument()
+    expect(img.getAttribute('src')).toContain('warwick-logo')
     expect(container.querySelectorAll('img')).toHaveLength(1)
+  })
+
+  it('WarwickLogo accepts a sizing class for tight spots', () => {
+    render(<WarwickLogo className="h-6 w-auto" />)
+    expect(screen.getByAltText('Warwick Institute').className).toContain('h-6')
   })
 })

@@ -1,4 +1,5 @@
 import warwickMarkUrl from '../../assets/warwick-mark.png'
+import warwickLogoUrl from '../../assets/warwick-logo.png'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigationType } from 'react-router-dom'
 import * as Dialog from '@radix-ui/react-dialog'
@@ -55,7 +56,7 @@ export function StudentShell({ children, tabs = false }: { children: ReactNode; 
 // pixel-exact from the official logo artwork — gradient fades, top-left
 // notches, pointed tips and all. A redraw was tried first and read as a
 // different logo at arm's length, so the mark is the artwork itself (600px
-// master, transparent) and only the wordmark next to it is live text.
+// master, transparent); the wordmark beside it is WarwickLogo below.
 // Brand colors exist only inside the mark — interactive blue and error red
 // keep their single meanings elsewhere (L4). The favicon/touch icon are
 // derived from this same crop.
@@ -71,23 +72,24 @@ export function WarwickMark({ className = '' }: { className?: string }) {
   )
 }
 
-// The lockup: mark + live-text wordmark (never the raster logo — text scales,
-// reads to screen readers, and needs no image request). Two lines, matching
-// the house lockup: WARWICK strong, INSTITUTE letterspaced under it.
-export function BrandMark() {
+// The full lockup: blades + WARWICK INSTITUTE lettering, cropped pixel-exact
+// from the same official artwork (1200px master, transparent). The custom
+// lettering is part of the logo identity, so front surfaces use the artwork
+// itself; the alt text carries the name for assistive tech. WarwickMark
+// (blades only) remains for tight spots like the staff mobile bar.
+export function WarwickLogo({ className = '' }: { className?: string }) {
   return (
-    <div className="flex items-center gap-3">
-      <WarwickMark className="h-7 w-auto shrink-0" />
-      <span className="leading-none">
-        <span className="block text-md font-semibold uppercase tracking-[0.06em] text-ink">
-          Warwick
-        </span>
-        <span className="mt-1 block text-[0.625rem] font-medium uppercase tracking-[0.42em] text-ink">
-          Institute
-        </span>
-      </span>
-    </div>
+    <img
+      src={warwickLogoUrl}
+      alt="Warwick Institute"
+      draggable={false}
+      className={className}
+    />
   )
+}
+
+export function BrandMark() {
+  return <WarwickLogo className="h-10 w-auto" />
 }
 
 export function PrimaryButton({
