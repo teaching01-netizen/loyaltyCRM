@@ -1,3 +1,4 @@
+import warwickMarkUrl from '../../assets/warwick-mark.png'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigationType } from 'react-router-dom'
 import * as Dialog from '@radix-ui/react-dialog'
@@ -50,19 +51,23 @@ export function StudentShell({ children, tabs = false }: { children: ReactNode; 
   )
 }
 
-// The Warwick mark: four blades forming a W — two grey, then the house teal
-// and red. Drawn flat (no gradients) so it stays crisp from a 16px favicon
-// to a hero lockup; the gradient original muddies below ~24px. Brand colors
-// exist only inside the mark — interactive blue and error red keep their
-// single meanings elsewhere (L4).
+// The Warwick mark: the four house blades (two grey, teal, red) cropped
+// pixel-exact from the official logo artwork — gradient fades, top-left
+// notches, pointed tips and all. A redraw was tried first and read as a
+// different logo at arm's length, so the mark is the artwork itself (600px
+// master, transparent) and only the wordmark next to it is live text.
+// Brand colors exist only inside the mark — interactive blue and error red
+// keep their single meanings elsewhere (L4). The favicon/touch icon are
+// derived from this same crop.
 export function WarwickMark({ className = '' }: { className?: string }) {
   return (
-    <svg aria-hidden="true" viewBox="0 0 90 60" className={className} fill="none">
-      <path d="M20 0h13L23 30H10L20 0Z" fill="#bababd" />
-      <path d="M39 0h13L37 46H24L39 0Z" fill="#8e8e91" />
-      <path d="M58 0h13L51 60H38L58 0Z" fill="#1a88a4" />
-      <path d="M77 0h13L70 60H57L77 0Z" fill="#c71e3d" />
-    </svg>
+    <img
+      src={warwickMarkUrl}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      className={className}
+    />
   )
 }
 

@@ -3,12 +3,12 @@ import { describe, expect, it } from 'vitest'
 import { BrandMark, WarwickMark } from './student'
 
 describe('WarwickMark', () => {
-  it('renders the four-blade mark as decorative svg', () => {
+  it('renders the official blade artwork as a decorative image', () => {
     const { container } = render(<WarwickMark />)
-    const svg = container.querySelector('svg')
-    expect(svg).not.toBeNull()
-    expect(svg?.getAttribute('aria-hidden')).toBe('true')
-    expect(svg?.querySelectorAll('path')).toHaveLength(4)
+    const img = container.querySelector('img')
+    expect(img).not.toBeNull()
+    expect(img?.getAttribute('aria-hidden')).toBe('true')
+    expect(img?.getAttribute('src')).toContain('warwick-mark')
   })
 })
 
@@ -17,6 +17,6 @@ describe('BrandMark', () => {
     const { container } = render(<BrandMark />)
     expect(screen.getByText('Warwick')).toBeInTheDocument()
     expect(screen.getByText('Institute')).toBeInTheDocument()
-    expect(container.querySelectorAll('svg')).toHaveLength(1)
+    expect(container.querySelectorAll('img')).toHaveLength(1)
   })
 })
