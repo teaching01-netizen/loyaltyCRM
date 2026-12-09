@@ -22,6 +22,10 @@ export type StudentSurface = {
   signedIn: boolean
   catalogue?: boolean
   bag?: boolean
+  // Home polls for a class going live while the student watches the page,
+  // instead of asking them to reload. Opt-in: only the Home surface sets
+  // it, so rewards/bag visits do not inherit the interval.
+  homePoll?: boolean
 }
 
 type Snapshots = {
@@ -61,6 +65,10 @@ export function useStudentData(surface: StudentSurface) {
     queryFn: () => api<StudentHome>('/student/me'),
     enabled: signedIn,
     retry: false,
+    // Visible-page polling only (the default pauses off-focus): one small
+    // snapshot every 20s is the price of a class appearing on its own.
+    refetchInterval: surface.homePoll ? 20_000 : false,
+    refetchOnWindowFocus: surface.homePoll ? true : undefined,
   })
 
   // A signed-in student's session ending is a redirect: an effect, never

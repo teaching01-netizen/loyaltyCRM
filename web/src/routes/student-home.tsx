@@ -37,6 +37,7 @@ const HOME_SURFACE: StudentSurface = {
   signedIn: true,
   catalogue: false,
   bag: false,
+  homePoll: true,
 }
 
 const COURSE_PREVIEW = 3

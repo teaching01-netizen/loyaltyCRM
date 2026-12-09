@@ -1,5 +1,5 @@
-import warwickMarkUrl from '../../assets/warwick-mark.png'
-import warwickLogoUrl from '../../assets/warwick-logo.png'
+import warwickMarkUrl from '../../assets/warwick-mark.webp'
+import warwickLogoUrl from '../../assets/warwick-logo.webp'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigationType } from 'react-router-dom'
 import { AnimatePresence, motion } from 'motion/react'
@@ -56,8 +56,9 @@ export function StudentShell({ children, tabs = false }: { children: ReactNode; 
 // The Warwick mark: the four house blades (two grey, teal, red) cropped
 // pixel-exact from the official logo artwork — gradient fades, top-left
 // notches, pointed tips and all. A redraw was tried first and read as a
-// different logo at arm's length, so the mark is the artwork itself (600px
-// master, transparent); the wordmark beside it is WarwickLogo below.
+// different logo at arm's length, so the mark is the artwork itself
+// (320px-wide lossless WebP; largest render is 16px tall); the wordmark
+// beside it is WarwickLogo below.
 // The accent and danger tokens are the brand teal/red shades (see
 // theme.css); the favicon/touch icon are derived from this same crop.
 export function WarwickMark({ className = '' }: { className?: string }) {
@@ -73,7 +74,8 @@ export function WarwickMark({ className = '' }: { className?: string }) {
 }
 
 // The full lockup: blades + WARWICK INSTITUTE lettering, cropped pixel-exact
-// from the same official artwork (1200px master, transparent). The custom
+// from the same official artwork (640px-wide lossless WebP; largest
+// render is ~162px wide). The custom
 // lettering is part of the logo identity, so front surfaces use the artwork
 // itself; the alt text carries the name for assistive tech. WarwickMark
 // (blades only) remains for tight spots like the staff mobile bar.
@@ -136,10 +138,12 @@ export function StudentTabs() {
   // The course detail is a push screen under the classes tab: the tab stays
   // lit there even though /student itself is not the current path.
   const onCourse = pathname.startsWith('/student/courses/')
+  // Solid bar, no backdrop blur: blurring over scrolling content repaints
+  // every frame, which low-end phones feel as scroll jank.
   return (
     <nav
       aria-label="เมนูนักเรียน"
-      className="sticky bottom-0 z-10 -mx-5 mt-auto border-t border-line bg-canvas/95 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1.5 shadow-[0_-1px_0_rgb(0_0_0/0.02)] backdrop-blur-xl backdrop-saturate-150"
+      className="sticky bottom-0 z-10 -mx-5 mt-auto border-t border-line bg-canvas px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1.5 shadow-[0_-1px_0_rgb(0_0_0/0.02)]"
     >
       <ul className="flex items-stretch">
         <Tab to="/student" end active={onCourse} label="คลาส" icon={<GridIcon />} onWarm={() => prefetchStudentHome(queryClient)} />
