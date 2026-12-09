@@ -119,6 +119,8 @@ func (s *Server) staffRoutes() []route {
 	return []route{
 		{http.MethodGet, "/courses", s.handleCourses, ""},
 		{http.MethodGet, "/courses/{courseID}", s.handleCourse, ""},
+		{http.MethodGet, "/courses/{courseID}/campaigns", s.handleCourseCampaigns, domain.PermCourse},
+		{http.MethodGet, "/teachers", s.handleTeachers, domain.PermCourse},
 
 		{http.MethodPost, "/courses", s.handleCreateCourse, domain.PermCourse},
 		{http.MethodPut, "/courses/{courseID}", s.handleUpdateCourse, domain.PermCourse},

@@ -53,7 +53,12 @@ type CourseDraft struct {
 	LimitPoints        *int32
 	EnrollmentCampaign *int64
 	AttendanceCampaign *int64
-	ClassCount         int
+	// Clear*Campaign are update-only: remove the link instead of keeping
+	// it. A nil campaign alone cannot say "clear", because on update nil
+	// means "leave it alone" -- the form must be able to say both.
+	ClearEnrollmentCampaign bool
+	ClearAttendanceCampaign bool
+	ClassCount              int
 }
 
 // CreateCourse writes the course, its campaign links and its classes.
@@ -120,11 +125,16 @@ func (a *Admin) UpdateCourse(ctx context.Context, id int64, d CourseDraft, actor
 		}
 		// Only the campaign links are reassignable. The class rows stay, because
 		// a class that already has a check-in cannot silently change its rule.
-		for purpose, campaignID := range map[string]*int64{
-			"enrollment": d.EnrollmentCampaign,
-			"attendance": d.AttendanceCampaign,
+		for _, link := range []struct {
+			purpose string
+			id      *int64
+			clear   bool
+		}{
+			{"enrollment", d.EnrollmentCampaign, d.ClearEnrollmentCampaign},
+			{"attendance", d.AttendanceCampaign, d.ClearAttendanceCampaign},
 		} {
-			if campaignID == nil {
+			purpose, campaignID := link.purpose, link.id
+			if campaignID == nil && !link.clear {
 				continue
 			}
 			if _, err := tx.Exec(ctx, `
@@ -132,11 +142,13 @@ func (a *Admin) UpdateCourse(ctx context.Context, id int64, d CourseDraft, actor
 				id, purpose); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `
-				insert into course_campaigns (course_id, campaign_id, purpose)
-				values ($1, $2, $3) on conflict do nothing`,
-				id, *campaignID, purpose); err != nil {
-				return err
+			if campaignID != nil {
+				if _, err := tx.Exec(ctx, `
+					insert into course_campaigns (course_id, campaign_id, purpose)
+					values ($1, $2, $3) on conflict do nothing`,
+					id, *campaignID, purpose); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -424,6 +436,29 @@ func (a *Admin) UpdateReward(ctx context.Context, id int64, d RewardDraft) error
 		return errs.Internal(err)
 	}
 	return nil
+}
+
+// TeacherOption is one assignable teacher for the course form picker.
+type TeacherOption struct {
+	ID       uuid.UUID
+	FullName string
+}
+
+// Teachers lists the active staff accounts a course can name as its
+// teacher. Deliberately narrower than Staff: the course form needs ids
+// and names only, and it is reachable by roles that may not list accounts.
+func (a *Admin) Teachers(ctx context.Context) ([]TeacherOption, error) {
+	rows, err := a.admin.Staff(ctx)
+	if err != nil {
+		return nil, errs.Internal(err)
+	}
+	out := make([]TeacherOption, 0, len(rows))
+	for _, row := range rows {
+		if row.IsActive {
+			out = append(out, TeacherOption{ID: row.ID, FullName: row.FullName})
+		}
+	}
+	return out, nil
 }
 
 // CourseCampaigns returns the campaigns preselected on the edit form.

@@ -27,7 +27,11 @@ type courseDraftRequest struct {
 	LimitPoints        *int32  `json:"limit_participation_points"`
 	EnrollmentCampaign *int64  `json:"enrollment_campaign_id"`
 	AttendanceCampaign *int64  `json:"attendance_campaign_id"`
-	ClassCount         int     `json:"class_count"`
+	// Clear* ask an update to remove the link. Sent only by the edit form
+	// when the picker is set to None; absent or false keeps the link.
+	ClearEnrollmentCampaign bool `json:"clear_enrollment_campaign"`
+	ClearAttendanceCampaign bool `json:"clear_attendance_campaign"`
+	ClassCount              int  `json:"class_count"`
 }
 
 func (in courseDraftRequest) draft() (service.CourseDraft, error) {
@@ -41,16 +45,18 @@ func (in courseDraftRequest) draft() (service.CourseDraft, error) {
 	}
 
 	d := service.CourseDraft{
-		Name:               in.Name,
-		Detail:             in.Detail,
-		ImageURL:           in.ImageURL,
-		StartsOn:           start,
-		EndsOn:             end,
-		IsActive:           in.IsActive == nil || *in.IsActive,
-		LimitPoints:        in.LimitPoints,
-		EnrollmentCampaign: in.EnrollmentCampaign,
-		AttendanceCampaign: in.AttendanceCampaign,
-		ClassCount:         in.ClassCount,
+		Name:                    in.Name,
+		Detail:                  in.Detail,
+		ImageURL:                in.ImageURL,
+		StartsOn:                start,
+		EndsOn:                  end,
+		IsActive:                in.IsActive == nil || *in.IsActive,
+		LimitPoints:             in.LimitPoints,
+		EnrollmentCampaign:      in.EnrollmentCampaign,
+		AttendanceCampaign:      in.AttendanceCampaign,
+		ClearEnrollmentCampaign: in.ClearEnrollmentCampaign,
+		ClearAttendanceCampaign: in.ClearAttendanceCampaign,
+		ClassCount:              in.ClassCount,
 	}
 	if in.TeacherID != nil && *in.TeacherID != "" {
 		id, err := uuid.Parse(*in.TeacherID)
@@ -111,6 +117,48 @@ func (s *Server) handleUpdateCourse(w http.ResponseWriter, r *http.Request) {
 
 type toggleRequest struct {
 	IsActive *bool `json:"is_active"`
+}
+
+// handleCourseCampaigns is the preselection pair for the course edit form:
+// which campaigns this course already links to, by purpose.
+func (s *Server) handleCourseCampaigns(w http.ResponseWriter, r *http.Request) {
+	id, err := pathInt(r, "courseID")
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+
+	links, err := s.admin.CourseCampaigns(r.Context(), id)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+
+	resp := courseCampaignsResponse{}
+	if v, ok := links["attendance"]; ok {
+		attendanceID := v
+		resp.AttendanceCampaignID = &attendanceID
+	}
+	if v, ok := links["enrollment"]; ok {
+		enrollmentID := v
+		resp.EnrollmentCampaignID = &enrollmentID
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleTeachers lists assignable teachers for the course form picker.
+func (s *Server) handleTeachers(w http.ResponseWriter, r *http.Request) {
+	teachers, err := s.admin.Teachers(r.Context())
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+
+	out := make([]teacherRow, 0, len(teachers))
+	for _, t := range teachers {
+		out = append(out, toTeacherRow(t))
+	}
+	writeJSON(w, http.StatusOK, teacherListResponse{Teachers: out})
 }
 
 func (s *Server) handleToggleCourse(w http.ResponseWriter, r *http.Request) {

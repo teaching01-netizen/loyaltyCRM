@@ -124,6 +124,7 @@ type courseResponse struct {
 	Enrolled    int32             `json:"enrolled"`
 	IsActive    bool              `json:"is_active"`
 	Teacher     string            `json:"teacher,omitempty"`
+	TeacherID   *uuid.UUID        `json:"teacher_id,omitempty"`
 	LiveSession *int64            `json:"live_session_id,omitempty"`
 	NextSession *int64            `json:"next_session_id,omitempty"`
 	LimitPoints *int32            `json:"limit_participation_points,omitempty"`
@@ -141,10 +142,32 @@ func toCourse(c service.CourseView) courseResponse {
 		Enrolled:    c.Enrolled,
 		IsActive:    c.IsActive,
 		Teacher:     c.TeacherName,
+		TeacherID:   c.TeacherID,
 		LiveSession: c.LiveSessionID,
 		NextSession: c.NextSessionID,
 		LimitPoints: c.LimitParticipationPoints,
 	}
+}
+
+// teacherRow is one assignable teacher: an id and the name a picker shows.
+type teacherRow struct {
+	UserID   uuid.UUID `json:"user_id"`
+	FullName string    `json:"full_name"`
+}
+
+type teacherListResponse struct {
+	Teachers []teacherRow `json:"teachers"`
+}
+
+func toTeacherRow(t service.TeacherOption) teacherRow {
+	return teacherRow{UserID: t.ID, FullName: t.FullName}
+}
+
+// courseCampaignsResponse is the pair the course edit form preselects: the
+// campaigns this course already links to, by purpose.
+type courseCampaignsResponse struct {
+	AttendanceCampaignID *int64 `json:"attendance_campaign_id,omitempty"`
+	EnrollmentCampaignID *int64 `json:"enrollment_campaign_id,omitempty"`
 }
 
 type courseListResponse struct {
@@ -162,6 +185,7 @@ type courseDetailResponse struct {
 	CycleEnd    string            `json:"cycle_end"`
 	CycleState  domain.CycleState `json:"cycle_state"`
 	Teacher     string            `json:"teacher"`
+	TeacherID   *uuid.UUID        `json:"teacher_id,omitempty"`
 	Enrolled    int32             `json:"enrolled"`
 	LimitPoints *int32            `json:"limit_participation_points"`
 	Sessions    []sessionResponse `json:"sessions"`
@@ -181,6 +205,7 @@ func toCourseDetail(c service.Course) courseDetailResponse {
 		CycleEnd:    c.EndsOn.Format("2006-01-02"),
 		CycleState:  c.CycleState,
 		Teacher:     c.TeacherName,
+		TeacherID:   c.TeacherID,
 		Enrolled:    c.Enrolled,
 		LimitPoints: c.LimitParticipationPoints,
 		Sessions:    sessions,
@@ -198,8 +223,13 @@ type studentResponse struct {
 	Nickname    string    `json:"nickname,omitempty"`
 	School      string    `json:"school,omitempty"`
 	AvatarURL   string    `json:"avatar_url,omitempty"`
-	IsActive    bool      `json:"is_active"`
-	Balance     int32     `json:"balance"`
+	// Phones ride the admin shape because the edit form round-trips them:
+	// a field the form sends back blank is a field the update erases, and
+	// the phone is half of the student's login.
+	Phone       string `json:"phone,omitempty"`
+	ParentPhone string `json:"parent_phone,omitempty"`
+	IsActive    bool   `json:"is_active"`
+	Balance     int32  `json:"balance"`
 }
 
 func toStudent(s domain.Student) studentResponse {
@@ -212,6 +242,8 @@ func toStudent(s domain.Student) studentResponse {
 		Nickname:    s.Nickname,
 		School:      s.School,
 		AvatarURL:   s.AvatarURL,
+		Phone:       s.Phone,
+		ParentPhone: s.ParentPhone,
 		IsActive:    s.IsActive,
 		Balance:     s.Balance,
 	}
