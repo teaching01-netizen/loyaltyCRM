@@ -22,6 +22,8 @@ export const qk = {
   roles: () => ['roles'] as const,
   mySessions: () => ['account', 'sessions'] as const,
   campaigns: (kind: string) => ['campaigns', { kind }] as const,
+  teachers: () => ['teachers'] as const,
+  courseCampaigns: (id: number) => ['course-campaigns', id] as const,
   enrolled: (courseId: number) => ['enrolled', courseId] as const,
   staff: () => ['staff'] as const,
 }

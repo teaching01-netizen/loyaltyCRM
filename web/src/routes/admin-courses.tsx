@@ -1,9 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, post, put, ProblemError } from '../shared/api/client'
 import { qk } from '../shared/api/keys'
-import type { Campaign, CourseRow, Student } from '../shared/api/types'
+import type { Campaign, CourseCampaignLinks, CourseRow, Student, TeacherOption } from '../shared/api/types'
 import { formatDate } from '../shared/format'
 import { Checkbox, Field, FormActions, FormError, Select, TextArea, TextInput } from '../shared/ui/form'
 
@@ -124,6 +124,20 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
     queryFn: () => api<{ campaigns: Campaign[] }>('/campaigns'),
   })
 
+  const teachers = useQuery({
+    queryKey: qk.teachers(),
+    queryFn: () => api<{ teachers: TeacherOption[] }>('/teachers'),
+  })
+
+  // The campaigns this course already links to, so Edit opens showing the
+  // truth instead of None. Applied once: a refetch must not overwrite a
+  // choice the coordinator has already made in the form.
+  const links = useQuery({
+    queryKey: qk.courseCampaigns(course?.course_id ?? 0),
+    queryFn: () => api<CourseCampaignLinks>(`/courses/${course!.course_id}/campaigns`),
+    enabled: course !== null,
+  })
+
   const [name, setName] = useState(course?.name ?? '')
   const [detail, setDetail] = useState(course?.detail ?? '')
   const [start, setStart] = useState(course?.cycle_start ?? '')
@@ -133,10 +147,21 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
   )
   const [attendance, setAttendance] = useState('')
   const [enrollment, setEnrollment] = useState('')
+  const [teacher, setTeacher] = useState(course?.teacher_id ?? '')
   const [classCount, setClassCount] = useState(course ? '0' : '10')
-  const [active, setActive] = useState(true)
+  const [active, setActive] = useState(course?.is_active ?? true)
   const [error, setError] = useState<string | null>(null)
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
+
+  const preselected = useRef(false)
+  useEffect(() => {
+    if (!course || !links.data || preselected.current) {
+      return
+    }
+    preselected.current = true
+    setAttendance(links.data.attendance_campaign_id ? String(links.data.attendance_campaign_id) : '')
+    setEnrollment(links.data.enrollment_campaign_id ? String(links.data.enrollment_campaign_id) : '')
+  }, [course, links.data])
 
   const attendanceCampaigns = campaigns.data?.campaigns.filter((c) => c.kind === 'attendance') ?? []
   const enrollmentCampaigns = campaigns.data?.campaigns.filter((c) => c.kind === 'enrollment') ?? []
@@ -146,13 +171,18 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
       const body = {
         name,
         detail,
-        image_url: '',
+        image_url: course?.image_url ?? '',
+        teacher_id: teacher ? teacher : null,
         cycle_start: start,
         cycle_end: end,
         is_active: active,
         limit_participation_points: limit ? Number(limit) : null,
         enrollment_campaign_id: enrollment ? Number(enrollment) : null,
         attendance_campaign_id: attendance ? Number(attendance) : null,
+        // On edit, None in a picker means "remove this link"; on create
+        // there is no link to remove and the flags stay off.
+        clear_enrollment_campaign: !!course && enrollment === '',
+        clear_attendance_campaign: !!course && attendance === '',
         class_count: Number(classCount),
       }
       return course
@@ -232,6 +262,27 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
           )}
         </Field>
 
+        <Field
+          label="Teacher"
+          helper="Optional. Shown with the course."
+          error={fieldErrors.teacher_id}
+        >
+          {(id, invalid) => (
+            <Select id={id} invalid={invalid} value={teacher} onChange={(e) => setTeacher(e.target.value)}>
+              <option value="">None</option>
+              {course?.teacher_id &&
+              !(teachers.data?.teachers ?? []).some((t) => t.user_id === course.teacher_id) ? (
+                <option value={course.teacher_id}>{course.teacher ?? 'Current teacher'}</option>
+              ) : null}
+              {(teachers.data?.teachers ?? []).map((t) => (
+                <option key={t.user_id} value={t.user_id}>
+                  {t.full_name}
+                </option>
+              ))}
+            </Select>
+          )}
+        </Field>
+
         <Field label="Attendance campaign" error={fieldErrors.attendance_campaign_id}>
           {(id, invalid) => (
             <Select
@@ -290,7 +341,12 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
 
       <div className="mt-6 space-y-4">
         <FormError message={error} />
-        <FormActions submitLabel={course ? 'Save course' : 'Create course'} busy={save.isPending} onCancel={onDone} />
+        <FormActions
+          submitLabel={course ? 'Save course' : 'Create course'}
+          busy={save.isPending}
+          disabled={!!course && links.isPending}
+          onCancel={onDone}
+        />
       </div>
     </form>
   )

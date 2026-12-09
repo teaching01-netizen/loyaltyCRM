@@ -62,6 +62,7 @@ export type CourseRow = {
   enrolled: number
   is_active: boolean
   teacher?: string
+  teacher_id?: string
   live_session_id?: number
   next_session_id?: number
   limit_participation_points?: number
@@ -73,6 +74,16 @@ export type CourseList = {
   courses: CourseRow[]
   total: number
   truncated: boolean
+}
+
+export type TeacherOption = {
+  user_id: string
+  full_name: string
+}
+
+export type CourseCampaignLinks = {
+  attendance_campaign_id?: number
+  enrollment_campaign_id?: number
 }
 
 export type QR = {
@@ -111,6 +122,8 @@ export type Student = {
   nickname?: string
   school?: string
   avatar_url?: string
+  phone?: string
+  parent_phone?: string
   is_active: boolean
   balance: number
 }
