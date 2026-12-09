@@ -187,7 +187,17 @@ func (s *Server) serveApp(r chi.Router, files fs.FS) {
 		// A real file (a bundle, a stylesheet) is served as itself. Anything
 		// else is a client route, and the router owns that path, so it gets the
 		// app's index and React Router resolves it.
-		if _, err := fs.Stat(files, strings.TrimPrefix(req.URL.Path, "/")); err != nil {
+		_, statErr := fs.Stat(files, strings.TrimPrefix(req.URL.Path, "/"))
+		switch {
+		case statErr != nil && strings.HasPrefix(req.URL.Path, "/assets/"):
+			// A missing build asset is a stale tab asking for a chunk a
+			// newer deploy replaced. Answer 404 -- not the SPA index: the
+			// client's chunk loader reads a 404 as "reload for the new
+			// bundle", while HTML served as JavaScript is an opaque
+			// parse failure.
+			w.WriteHeader(http.StatusNotFound)
+			return
+		case statErr != nil:
 			req.URL.Path = "/"
 		}
 		// Hashed build assets are immutable by name: a repeat visit (the same
