@@ -30,6 +30,7 @@ import (
 // Consumer interfaces for Capability: exactly the repository methods it
 // calls, copied from the store repositories.
 type capabilityStudents interface {
+	ByID(ctx context.Context, id uuid.UUID) (domain.Student, error)
 	ByWCode(ctx context.Context, wcode string) (domain.Student, error)
 	IsEnrolled(ctx context.Context, courseID int64, studentID uuid.UUID) (bool, error)
 }
@@ -80,6 +81,24 @@ type Resolved struct {
 	CSRFToken string
 }
 
+// ScanProof is what a proven scan carries to its caller: the verified
+// token, the Session it points at, and the Student it proved. It is a
+// plain value -- no transaction, no Querier crosses it -- so a caller
+// decides what (if anything) to mint or record from it. On any error the
+// proof is the zero value: nothing was proven, so nothing may be used.
+type ScanProof struct {
+	Token   qr.Token
+	Session domain.Session
+	Student domain.Student
+}
+
+// ManualProof is the staff-door counterpart: the Session and Student a
+// manual check-in was proven for. Same rule as ScanProof -- zero on error.
+type ManualProof struct {
+	Session domain.Session
+	Student domain.Student
+}
+
 // NewCapability wires the module. now may be nil, meaning the real clock;
 // tests pass a fake so expiry promises are asserted against time itself.
 func NewCapability(students capabilityStudents, sessions capabilitySessions, courses capabilityCourses, gen *qr.Generator, rotations RotationReader, scanTTL, loginIdle, loginMax, refreshAfter time.Duration, now func() time.Time) *Capability {
@@ -122,12 +141,15 @@ func StudentCSRFToken(sessionHash string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// AllowScanAttempt throttles the scan doors (identify and the no-login
+// allowScanAttempt throttles the scan doors (identify and the no-login
 // check-in), which until now were the only doors without a limiter: a
 // photographed QR plus guessed W-codes enumerated student states at full
 // speed. The QR token is the presence proof and is verified before this
 // is consulted; the limiter then bounds guessing per IP and per W-code.
-func (c *Capability) AllowScanAttempt(ip, wcode string) bool {
+// Private: callers reach the throttle only through ProveScan, so the
+// spend ordering (after QR/rotation and W-code validation, before the
+// Student load) cannot be rearranged by a caller.
+func (c *Capability) allowScanAttempt(ip, wcode string) bool {
 	return c.limiter.Allow("ip:"+ip, "wcode:"+domain.NormalizeWCode(wcode))
 }
 
@@ -186,9 +208,146 @@ func (c *Capability) IssueLogin(ctx context.Context, wcode, phone, ip, userAgent
 	return identified, nil
 }
 
+// resolveScan is the one private QR judgement both scan doors share:
+// signature and TTL, the Session it points at open, and the token still
+// at the current rotation (or the one before it). Failures here are
+// distinct -- they leak nothing about a Student, because none has been
+// loaded yet.
+func (c *Capability) resolveScan(ctx context.Context, token string) (qr.Token, domain.Session, error) {
+	tok, err := c.qr.Verify(token, c.now())
+	if err != nil {
+		return qr.Token{}, domain.Session{}, err
+	}
+
+	session, err := c.courses.SessionByID(ctx, tok.SessionID)
+	if err != nil {
+		if store.IsNotFound(err) {
+			return qr.Token{}, domain.Session{}, errs.InvalidToken()
+		}
+		return qr.Token{}, domain.Session{}, errs.Internal(err)
+	}
+	// A closed class accepts nothing, including an identification. The code may
+	// still be inside its own TTL, so the class is what decides.
+	if !session.IsOpen() {
+		return qr.Token{}, domain.Session{}, errs.SessionClosed()
+	}
+
+	current, err := c.rotations.CurrentRotation(ctx, tok.SessionID)
+	if err != nil {
+		return qr.Token{}, domain.Session{}, errs.Internal(err)
+	}
+	if err := qr.CheckRotation(tok, current); err != nil {
+		return qr.Token{}, domain.Session{}, err
+	}
+
+	return tok, session, nil
+}
+
+// ProveScan is the unauthenticated scan door's whole proof, in one
+// private sequence: verify the QR and its rotation, normalize and
+// validate the W-code (malformed spends no limiter token), spend the
+// limiter (ip + wcode) BEFORE loading the Student, load the Student,
+// then refuse uniformly -- unknown, terminated, expired and
+// not-enrolled are the same NotEnrolled code and message, so a photo of
+// the QR cannot enumerate account states. Enrolment is snapshotted here
+// via the context repositories; the recording caller re-checks it
+// authoritatively inside its transaction (the unenrol race). On any
+// error the proof is zero: nothing minted, nothing recorded.
+func (c *Capability) ProveScan(ctx context.Context, token, wcode, ip string) (ScanProof, error) {
+	tok, session, err := c.resolveScan(ctx, token)
+	if err != nil {
+		return ScanProof{}, err
+	}
+
+	wcode = domain.NormalizeWCode(wcode)
+	if !domain.ValidWCode(wcode) {
+		return ScanProof{}, errs.FieldValidation("wcode", "That student number is not valid.")
+	}
+	if !c.allowScanAttempt(ip, wcode) {
+		return ScanProof{}, errs.RateLimited()
+	}
+
+	student, err := c.students.ByWCode(ctx, wcode)
+	if err != nil {
+		if store.IsNotFound(err) {
+			return ScanProof{}, errs.NotEnrolled()
+		}
+		return ScanProof{}, errs.Internal(err)
+	}
+	// Uniform refusal: on this door the W-code is an identifier, not a
+	// credential, so "no such student", "terminated", "account expired"
+	// and "not on this course" must be indistinguishable.
+	if err := c.checkAllowed(student); err != nil {
+		return ScanProof{}, errs.NotEnrolled()
+	}
+
+	enrolled, err := c.students.IsEnrolled(ctx, session.CourseID, student.ID)
+	if err != nil {
+		return ScanProof{}, errs.Internal(err)
+	}
+	if !enrolled {
+		return ScanProof{}, errs.NotEnrolled()
+	}
+
+	return ScanProof{Token: tok, Session: session, Student: student}, nil
+}
+
+// ProveScanForStudent wraps resolveScan for a caller whose Student is
+// already proven (a cookie Resolve in the middleware did the
+// allowed-in gate). No W-code, no limiter, no enrolment snapshot: the
+// recording transaction re-checks enrolment authoritatively.
+func (c *Capability) ProveScanForStudent(ctx context.Context, token string, student domain.Student) (ScanProof, error) {
+	tok, session, err := c.resolveScan(ctx, token)
+	if err != nil {
+		return ScanProof{}, err
+	}
+	return ScanProof{Token: tok, Session: session, Student: student}, nil
+}
+
+// ProveForSession is the staff (manual) door's proof: Session load,
+// Student load, the FULL allowed-in gate with its distinct errors
+// (terminated / account expired -- a staff door has no enumeration
+// oracle to protect, and telling staff why is the point), then
+// enrolment. An expired Student who previously slipped through the
+// IsActive-only check is now refused ACCOUNT_EXPIRED; the remedy is to
+// reactivate or extend the account first.
+func (c *Capability) ProveForSession(ctx context.Context, sessionID int64, studentID uuid.UUID) (ManualProof, error) {
+	session, err := c.courses.SessionByID(ctx, sessionID)
+	if err != nil {
+		if store.IsNotFound(err) {
+			return ManualProof{}, errs.NotFound("class")
+		}
+		return ManualProof{}, errs.Internal(err)
+	}
+
+	student, err := c.students.ByID(ctx, studentID)
+	if err != nil {
+		if store.IsNotFound(err) {
+			return ManualProof{}, errs.NotFound("student")
+		}
+		return ManualProof{}, errs.Internal(err)
+	}
+
+	if err := c.checkAllowed(student); err != nil {
+		return ManualProof{}, err
+	}
+
+	enrolled, err := c.students.IsEnrolled(ctx, session.CourseID, studentID)
+	if err != nil {
+		return ManualProof{}, errs.Internal(err)
+	}
+	if !enrolled {
+		return ManualProof{}, errs.NotEnrolled()
+	}
+
+	return ManualProof{Session: session, Student: student}, nil
+}
+
 // IssueScan verifies a W-code against the session the QR token points at,
 // then issues a scan capability. It refuses a terminated student, an expired
-// account and a student who is not on that course.
+// account and a student who is not on that course. The proof is ProveScan,
+// so the rotation check (current-or-previous) now applies here too --
+// previously only ResolveScan judged rotation; that tightening is intended.
 //
 // reuseToken is the cookie this browser already holds. When it belongs to the
 // same student, the existing session is returned instead of minting a second
@@ -196,56 +355,11 @@ func (c *Capability) IssueLogin(ctx context.Context, wcode, phone, ip, userAgent
 // capability behind either. The reuse check is a pure read (lookup): issuing
 // a scan never renews the login it reuses.
 func (c *Capability) IssueScan(ctx context.Context, token, wcode, ip, userAgent, reuseToken string) (Identified, error) {
-	tok, err := c.qr.Verify(token, c.now())
+	proof, err := c.ProveScan(ctx, token, wcode, ip)
 	if err != nil {
 		return Identified{}, err
 	}
-
-	session, err := c.courses.SessionByID(ctx, tok.SessionID)
-	if err != nil {
-		if store.IsNotFound(err) {
-			return Identified{}, errs.InvalidToken()
-		}
-		return Identified{}, errs.Internal(err)
-	}
-	// A closed class accepts nothing, including an identification. The code may
-	// still be inside its own TTL, so the class is what decides.
-	if !session.IsOpen() {
-		return Identified{}, errs.SessionClosed()
-	}
-
-	wcode = domain.NormalizeWCode(wcode)
-	if !domain.ValidWCode(wcode) {
-		return Identified{}, errs.FieldValidation("wcode", "That student number is not valid.")
-	}
-	if !c.AllowScanAttempt(ip, wcode) {
-		return Identified{}, errs.RateLimited()
-	}
-
-	student, err := c.students.ByWCode(ctx, wcode)
-	if err != nil {
-		if store.IsNotFound(err) {
-			return Identified{}, errs.NotEnrolled()
-		}
-		return Identified{}, errs.Internal(err)
-	}
-	// Uniform refusal: on this door the W-code is an identifier, not a
-	// credential, so "no such student", "terminated", "account expired"
-	// and "not on this course" must be indistinguishable -- otherwise the
-	// door enumerates account states for anyone holding a photo of the QR.
-	// (The login door keeps its distinct sentences: there the phone has
-	// already been proven.)
-	if err := c.checkAllowed(student); err != nil {
-		return Identified{}, errs.NotEnrolled()
-	}
-
-	enrolled, err := c.students.IsEnrolled(ctx, session.CourseID, student.ID)
-	if err != nil {
-		return Identified{}, errs.Internal(err)
-	}
-	if !enrolled {
-		return Identified{}, errs.NotEnrolled()
-	}
+	student := proof.Student
 
 	if reuseToken != "" {
 		if current, sess, rerr := c.lookup(ctx, reuseToken); rerr == nil && current.ID == student.ID {
@@ -281,32 +395,14 @@ func (c *Capability) Resolve(ctx context.Context, token string) (Resolved, error
 
 // ResolveScan proves a QR credential: signature and TTL, the Session it
 // points at open, and the token still at the current rotation (or the one
-// before it). This is the one QR judgement every scan door shares.
+// before it). This is the one QR judgement every scan door shares. Thin
+// adapter over resolveScan, kept for the display path (CheckIn.Info)
+// which proves the QR and nothing about a Student.
 func (c *Capability) ResolveScan(ctx context.Context, token string) (qr.Token, *domain.Session, error) {
-	tok, err := c.qr.Verify(token, c.now())
+	tok, session, err := c.resolveScan(ctx, token)
 	if err != nil {
 		return qr.Token{}, nil, err
 	}
-
-	session, err := c.courses.SessionByID(ctx, tok.SessionID)
-	if err != nil {
-		if store.IsNotFound(err) {
-			return qr.Token{}, nil, errs.InvalidToken()
-		}
-		return qr.Token{}, nil, errs.Internal(err)
-	}
-	if !session.IsOpen() {
-		return qr.Token{}, nil, errs.SessionClosed()
-	}
-
-	current, err := c.rotations.CurrentRotation(ctx, tok.SessionID)
-	if err != nil {
-		return qr.Token{}, nil, errs.Internal(err)
-	}
-	if err := qr.CheckRotation(tok, current); err != nil {
-		return qr.Token{}, nil, err
-	}
-
 	return tok, &session, nil
 }
 

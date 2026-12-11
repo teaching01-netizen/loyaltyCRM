@@ -38,38 +38,17 @@ type AwardedPoints struct {
 	CampaignName string
 }
 
-// ByToken verifies a QR token and records the check-in for a W-code. ip
-// throttles guessing (see Capability.AllowScanAttempt); the QR token is
-// verified before the throttle is consulted, so the limiter only ever
-// sees attempts carrying a live code.
+// ByToken verifies a QR token and records the check-in for a W-code.
+// Capability.ProveScan owns the whole unauthenticated proof (QR and
+// rotation, W-code validation, limiter spend before the Student load,
+// uniform refusal, enrolment snapshot); this door only records it.
 func (a *CheckIn) ByToken(ctx context.Context, token string, wcode string, ip string) (CheckInOutcome, error) {
-	tok, session, err := a.capability.ResolveScan(ctx, token)
+	proof, err := a.capability.ProveScan(ctx, token, wcode, ip)
 	if err != nil {
 		return CheckInOutcome{}, err
 	}
 
-	wcode = domain.NormalizeWCode(wcode)
-	if !domain.ValidWCode(wcode) {
-		return CheckInOutcome{}, errs.FieldValidation("wcode", "That student number is not valid.")
-	}
-	if !a.capability.AllowScanAttempt(ip, wcode) {
-		return CheckInOutcome{}, errs.RateLimited()
-	}
-
-	student, err := a.students.ByWCode(ctx, wcode)
-	if err != nil {
-		if store.IsNotFound(err) {
-			return CheckInOutcome{}, errs.NotEnrolled()
-		}
-		return CheckInOutcome{}, errs.Internal(err)
-	}
-	// Uniform with IssueScan: terminated/expired/not-enrolled are one
-	// refusal on the unauthenticated scan door.
-	if err := a.capability.checkAllowed(student); err != nil {
-		return CheckInOutcome{}, errs.NotEnrolled()
-	}
-
-	return a.forScan(ctx, tok, *session, student, "qr")
+	return a.forScan(ctx, proof.Token, proof.Session, proof.Student, "qr")
 }
 
 // ForStudent is the scan once a student session proved who is holding the
@@ -78,19 +57,19 @@ func (a *CheckIn) ByToken(ctx context.Context, token string, wcode string, ip st
 // proven (Capability.Resolve in the middleware did the allowed-in gate);
 // this module judges the QR credential and the enrolment.
 func (a *CheckIn) ForStudent(ctx context.Context, token string, student domain.Student) (CheckInOutcome, error) {
-	tok, session, err := a.capability.ResolveScan(ctx, token)
+	proof, err := a.capability.ProveScanForStudent(ctx, token, student)
 	if err != nil {
 		return CheckInOutcome{}, err
 	}
 
-	return a.forScan(ctx, tok, *session, student, "qr")
+	return a.forScan(ctx, proof.Token, proof.Session, proof.Student, "qr")
 }
 
 // forScan records the scan and gives the class points when the campaign
 // allows it. Callers prove the student through the Capability module first
-// (Resolve for cookie doors, checkAllowed for the W-code door), so the
-// terminated/expired refusal happens there, once. A student who is not on
-// the course is refused here, not silently recorded.
+// (ProveScan for the W-code door, ProveScanForStudent/Resolve for cookie
+// doors), so the terminated/expired refusal happens there, once. A student
+// who is not on the course is refused here, not silently recorded.
 //
 // The enrolment check, the check-in insert and the scan award run in ONE
 // transaction: an award refusal or skip commits the check-in alone (the
@@ -152,32 +131,14 @@ func (a *CheckIn) Manual(ctx context.Context, sessionID int64, studentID uuid.UU
 		return errs.FieldValidation("note", "Add a short note saying why.")
 	}
 
-	session, err := a.courses.SessionByID(ctx, sessionID)
+	// Capability.ProveForSession owns the staff-door gate: Session and
+	// Student loads (distinct NotFound sentences), the full allowed-in
+	// check with distinct Terminated/AccountExpired errors, and
+	// enrolment. Expired students are now refused here too (previously
+	// only IsActive was judged); reactivate or extend first.
+	_, err := a.capability.ProveForSession(ctx, sessionID, studentID)
 	if err != nil {
-		if store.IsNotFound(err) {
-			return errs.NotFound("class")
-		}
-		return errs.Internal(err)
-	}
-
-	student, err := a.students.ByID(ctx, studentID)
-	if err != nil {
-		if store.IsNotFound(err) {
-			return errs.NotFound("student")
-		}
-		return errs.Internal(err)
-	}
-	if !student.IsActive {
-		return errs.FieldValidation("student_id",
-			"That student is terminated. Reactivate the account before adding a check-in.")
-	}
-
-	enrolled, err := a.students.IsEnrolled(ctx, session.CourseID, studentID)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	if !enrolled {
-		return errs.NotEnrolled()
+		return err
 	}
 
 	// The check-in and its audit row commit together: a manual entry that
