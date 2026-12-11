@@ -10,6 +10,7 @@ import { Button } from '../shared/ui/button'
 import { BottomDialog } from '../shared/ui/dialog'
 import { ChevronRight } from '../shared/ui/icons'
 import { ImportButton, TemplateLink } from '../shared/ui/file-controls'
+import { formatDate } from '../shared/format'
 
 // Students is search-first. 2,695 rows is a report, not a screen, so the page
 // starts empty and asks for a name or a W-code.
@@ -125,14 +126,25 @@ export function AdminStudentsRoute() {
             {/* Whole row navigates to the ledger (chevron disclosure);
                 the name link stretches across the row and the actions
                 sit above it as separate controls. */}
-            <Link
-              to={`/students/${student.student_id}`}
-              className="min-w-0 flex-1 truncate text-base text-ink after:absolute after:inset-0 after:content-[''] group-hover:underline focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-tealdeep"
-            >
-              {student.full_name}
-              {!student.is_active ? <span className="ml-2 text-sub text-secondary">Terminated</span> : null}
-            </Link>
-            <span className="num hidden shrink-0 text-sub text-secondary md:block">{student.wcode}</span>
+            <div className="min-w-0 flex-1">
+              <Link
+                to={`/students/${student.student_id}`}
+                className="block truncate text-base text-ink after:absolute after:inset-0 after:content-[''] group-hover:underline focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-tealdeep"
+              >
+                {student.full_name}
+              </Link>
+              <p className="mt-0.5 truncate text-sub text-secondary">
+                <span className="num">{student.wcode}</span>
+                {student.school ? ` · ${student.school}` : ' · No school'}
+              </p>
+              <p className="mt-0.5 truncate text-sub text-secondary">
+                Mobile phone: <span className="num">{student.phone || '—'}</span> · Parent phone:{' '}
+                <span className="num">{student.parent_phone || '—'}</span>
+              </p>
+              <p className="mt-0.5 truncate text-sub text-secondary">
+                {studentStatus(student)} · {studentExpiresLabel(student)}
+              </p>
+            </div>
             <span className="hidden w-16 shrink-0 text-right text-sub text-secondary md:block">
               <span className="num text-ink">{student.balance}</span> pts
             </span>
@@ -190,6 +202,20 @@ export function AdminStudentsRoute() {
   )
 }
 
+// The source list separates Status, Terminate Status and Expired Date;
+// here one status word carries them: terminated wins (termination clears
+// the expiry), then a past expiry reads Expired, otherwise Active.
+function studentStatus(student: Student): string {
+  if (!student.is_active) return 'Terminated'
+  if (student.expires_at && new Date(student.expires_at).getTime() <= Date.now()) return 'Expired'
+  return 'Active'
+}
+
+function studentExpiresLabel(student: Student): string {
+  if (!student.expires_at) return 'No expiry date'
+  return `Expired date: ${formatDate(student.expires_at.slice(0, 10)) || student.expires_at}`
+}
+
 function StudentForm({
   student,
   formRef,
@@ -245,12 +271,6 @@ function StudentForm({
           )}
         </Field>
 
-        <Field label="Nickname" error={fields.nickname}>
-          {(id, invalid) => (
-            <TextInput id={id} invalid={invalid} value={nickname} onChange={(e) => setNickname(e.target.value)} />
-          )}
-        </Field>
-
         <Field label="First name" error={fields.first_name_en}>
           {(id, invalid) => (
             <TextInput id={id} invalid={invalid} value={first} onChange={(e) => setFirst(e.target.value)} />
@@ -263,13 +283,11 @@ function StudentForm({
           )}
         </Field>
 
-        <Field label="School" error={fields.school}>
+        <Field label="Nickname" error={fields.nickname}>
           {(id, invalid) => (
-            <TextInput id={id} invalid={invalid} value={school} onChange={(e) => setSchool(e.target.value)} />
+            <TextInput id={id} invalid={invalid} value={nickname} onChange={(e) => setNickname(e.target.value)} />
           )}
         </Field>
-
-        <div />
 
         <Field label="Phone" helper="Ten digits, or blank." error={fields.phone}>
           {(id, invalid) => (
@@ -280,6 +298,12 @@ function StudentForm({
         <Field label="Parent phone" helper="Ten digits, or blank." error={fields.parent_phone}>
           {(id, invalid) => (
             <TextInput id={id} invalid={invalid} value={parentPhone} onChange={(e) => setParentPhone(e.target.value)} />
+          )}
+        </Field>
+
+        <Field label="School" error={fields.school}>
+          {(id, invalid) => (
+            <TextInput id={id} invalid={invalid} value={school} onChange={(e) => setSchool(e.target.value)} />
           )}
         </Field>
       </div>

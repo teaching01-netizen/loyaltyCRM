@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"time"
+
 	"github.com/google/uuid"
 
 	"github.com/warwick/checkin/internal/domain"
@@ -20,10 +22,11 @@ type studentResponse struct {
 	// Phones ride the admin shape because the edit form round-trips them:
 	// a field the form sends back blank is a field the update erases, and
 	// the phone is half of the student's login.
-	Phone       string `json:"phone,omitempty"`
-	ParentPhone string `json:"parent_phone,omitempty"`
-	IsActive    bool   `json:"is_active"`
-	Balance     int32  `json:"balance"`
+	Phone       string     `json:"phone,omitempty"`
+	ParentPhone string     `json:"parent_phone,omitempty"`
+	IsActive    bool       `json:"is_active"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	Balance     int32      `json:"balance"`
 }
 
 func toStudent(s domain.Student) studentResponse {
@@ -39,6 +42,7 @@ func toStudent(s domain.Student) studentResponse {
 		Phone:       s.Phone,
 		ParentPhone: s.ParentPhone,
 		IsActive:    s.IsActive,
+		ExpiresAt:   s.ExpiresAt,
 		Balance:     s.Balance,
 	}
 }
