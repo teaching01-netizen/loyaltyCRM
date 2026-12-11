@@ -374,10 +374,14 @@ func (a *AdminCourses) CourseCampaigns(ctx context.Context, courseID int64) (Cou
 	if err != nil {
 		return CourseCampaignLinks{}, errs.Internal(err)
 	}
+	other := out.OtherIDs
+	if other == nil {
+		other = []int64{}
+	}
 	return CourseCampaignLinks{
-		EnrollmentID: out.EnrollmentID,
 		AttendanceID: out.AttendanceID,
-		OtherIDs:     out.OtherIDs,
+		EnrollmentID: out.EnrollmentID,
+		OtherIDs:     other,
 	}, nil
 }
 
@@ -404,7 +408,7 @@ type TeacherOption struct {
 // CourseCampaignLinks is a course's campaign links as the edit form needs
 // them: the enrolment, attendance and other campaigns already attached.
 type CourseCampaignLinks struct {
-	EnrollmentID *int64
-	AttendanceID *int64
-	OtherIDs     []int64
+	AttendanceID *int64  `json:"attendance_campaign_id,omitempty"`
+	EnrollmentID *int64  `json:"enrollment_campaign_id,omitempty"`
+	OtherIDs     []int64 `json:"other_campaign_ids"`
 }

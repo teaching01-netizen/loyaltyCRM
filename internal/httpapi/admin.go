@@ -137,15 +137,7 @@ func (s *Server) handleCourseCampaigns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := courseCampaignsResponse{
-		AttendanceCampaignID: links.AttendanceID,
-		EnrollmentCampaignID: links.EnrollmentID,
-		OtherCampaignIDs:     links.OtherIDs,
-	}
-	if resp.OtherCampaignIDs == nil {
-		resp.OtherCampaignIDs = []int64{}
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusOK, links)
 }
 
 // handleTeachers lists assignable teachers for the course form picker.

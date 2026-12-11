@@ -103,14 +103,6 @@ type teacherListResponse struct {
 	Teachers []service.TeacherOption `json:"teachers"`
 }
 
-// courseCampaignsResponse is the pair the course edit form preselects: the
-// campaigns this course already links to, by purpose.
-type courseCampaignsResponse struct {
-	AttendanceCampaignID *int64  `json:"attendance_campaign_id,omitempty"`
-	EnrollmentCampaignID *int64  `json:"enrollment_campaign_id,omitempty"`
-	OtherCampaignIDs     []int64 `json:"other_campaign_ids"`
-}
-
 type courseListResponse struct {
 	Courses   []courseResponse `json:"courses"`
 	Total     int              `json:"total"`

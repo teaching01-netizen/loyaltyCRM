@@ -27,7 +27,7 @@ var clientTypes = []clientType{
 	{courseResponse{}, "CourseRow"},
 	{courseListResponse{}, "CourseList"},
 	{service.TeacherOption{}, "TeacherOption"},
-	{courseCampaignsResponse{}, "CourseCampaignLinks"},
+	{service.CourseCampaignLinks{}, "CourseCampaignLinks"},
 	{sessionResponse{}, "Session"},
 	{campaignResponse{}, "Campaign"},
 	{studentResponse{}, "Student"},
