@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { api, del, post } from './api/client'
+import { api, del, post, ProblemError } from './api/client'
 import { qk } from './api/keys'
 import type {
   CheckInInfo,
@@ -121,11 +121,13 @@ function useStudentPocketState(kind: PocketKind) {
     refetchOnWindowFocus: homeWanted ? true : undefined,
   })
 
-  // A signed-in student's session ending is a redirect: an effect, never
-  // a write during render.
-  const homeError = home.isError
+  // A signed-in student's session ending (401) is a redirect: an effect,
+  // never a write during render. Any other home failure (5xx, dropped
+  // connection) is not a sign-out — no bounce to login; the 20s poll and
+  // focus refetch carry on instead.
+  const homeError = home.error
   useEffect(() => {
-    if (signedIn && homeError) {
+    if (signedIn && homeError instanceof ProblemError && homeError.problem.status === 401) {
       navigate('/student/login', { replace: true })
     }
   }, [signedIn, homeError, navigate])

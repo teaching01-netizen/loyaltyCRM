@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { NavLink, Navigate, Outlet, ScrollRestoration, useLocation, useNavigationType } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
+import { ProblemError } from '../shared/api/client'
 import { meQuery, signOutStaff } from '../shared/api/ops/session'
+import { queryGate } from '../shared/ui/async'
 import type { Permission } from '../shared/api/types'
 import { WarwickLogo, WarwickMark } from '../shared/ui/student'
 import { Button } from '../shared/ui/button'
@@ -33,8 +35,11 @@ export function AppShell() {
   }, [location.pathname, navigationType])
 
   // A signed-out visitor on a staff route belongs at the staff door, not in a
-  // shell with no navigation.
-  if (me.isError) {
+  // shell with no navigation. Only a 401 is a sign-out: a 5xx or a dropped
+  // connection is a failed load, not an ended session, and bounces a
+  // signed-in teacher to the login door for a server hiccup. Other errors
+  // fall through to the shell with the retry gate in the main area.
+  if (me.isError && me.error instanceof ProblemError && me.error.problem.status === 401) {
     return <Navigate to="/login" replace />
   }
 
@@ -57,7 +62,7 @@ export function AppShell() {
             Courses, Campaigns, Students, Rewards, Points, Security.
             Sign out stays last in the top bar identity block. */}
         <nav aria-label="Main" className="mt-1 flex flex-1 flex-col overflow-y-auto">
-          <RailItem to="/courses" end expanded={expanded} label="Class Attendance" icon={<GridIcon />} />
+          <RailItem to="/courses" expanded={expanded} label="Class Attendance" icon={<GridIcon />} />
 
           {can('course') || can('campaign') || can('student') ? (
             <RailGroup label="Admin" expanded={expanded}>
@@ -117,7 +122,7 @@ export function AppShell() {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <MobileBar can={can} />
+        <MobileBar can={can} signedIn={me.data !== undefined} />
 
         <header className="sticky top-0 z-header hidden h-[54px] items-center gap-4 border-b border-line bg-surface px-5 md:flex">
           <button
@@ -143,10 +148,7 @@ export function AppShell() {
               <form
                 action="/api/v1/auth/logout"
                 method="post"
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  void signOutStaff().then(() => window.location.assign('/login'))
-                }}
+                onSubmit={submitSignOut}
               >
                 <Button type="submit" variant="secondary" size="xs">
                   Sign out
@@ -158,7 +160,10 @@ export function AppShell() {
 
         <main ref={mainRef} className="min-w-0 flex-1 bg-surface px-6 pb-24 pt-6 md:px-10 md:pt-8">
           <div className="mx-auto max-w-content">
-            <Outlet />
+            {/* While the session loads (or fails non-401) the main area
+                says so once, instead of rendering pages that read every
+                permission-gated section as absent. */}
+            {me.isPending || me.isError ? queryGate(me, 'your session') : <Outlet />}
           </div>
         </main>
       </div>
@@ -226,45 +231,171 @@ function RailGroup({
   )
 }
 
-// MobileBar is the same destinations as a horizontal strip under the
-// institute mark, where a 70px rail would leave nothing for content.
-function MobileBar({ can }: { can: (p: Permission) => boolean }) {
+// The one sign-out submit, desktop header and mobile menu alike: post
+// the logout, then go to the staff door. A failed post rejects silently
+// (the pre-existing desktop behaviour, mirrored unchanged) and the
+// person stays where they are.
+function submitSignOut(event: React.FormEvent<HTMLFormElement>) {
+  event.preventDefault()
+  void signOutStaff().then(() => window.location.assign('/login'))
+}
+
+// MobileBar is the same destinations as the rail, where a 70px rail would
+// leave nothing for content: the institute mark (not a second link —
+// Class Attendance below is the bar's one /courses entry), that entry,
+// and a Menu disclosure holding every remaining rail destination plus
+// Sessions and Sign out, grouped and permission-gated exactly as the
+// rail is. A native button + links, so the whole bar is keyboard-operable;
+// Escape closes and returns focus to the button, and a navigation closes
+// it too.
+function MobileBar({ can, signedIn }: { can: (p: Permission) => boolean; signedIn: boolean }) {
+  const [open, setOpen] = useState(false)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const { pathname } = useLocation()
+
+  useEffect(() => {
+    setOpen(false)
+  }, [pathname])
+
   return (
-    <header className="sticky top-0 z-header w-full border-b border-line bg-surface md:hidden">
+    <header
+      className="sticky top-0 z-header w-full border-b border-line bg-surface md:hidden"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && open) {
+          setOpen(false)
+          buttonRef.current?.focus()
+        }
+      }}
+    >
       <div className="flex h-12 items-center gap-1 px-3">
         <WarwickMark className="mr-1 h-4 w-auto shrink-0" />
-        <NavLink to="/courses" className="mr-1 shrink-0 text-sub font-semibold text-ink">
-          Check-in
-        </NavLink>
         <nav aria-label="Main" className="min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <ul className="flex list-none items-center gap-1 [&>li]:list-none">
-            <Item to="/courses" end compact>
+            <Item to="/courses" compact>
               Class Attendance
             </Item>
-            {can('course') || can('campaign') || can('student') ? (
-              <Item to="/admin/courses" compact>
-                Admin
-              </Item>
-            ) : null}
-            {can('reward') ? (
-              <Item to="/rewards" end compact>
-                Rewards
-              </Item>
-            ) : null}
-            {can('redemption') ? (
-              <Item to="/rewards/redemptions" compact>
-                Redemptions
-              </Item>
-            ) : null}
-            {can('point') ? (
-              <Item to="/points" compact>
-                Points
-              </Item>
-            ) : null}
           </ul>
         </nav>
+        <button
+          ref={buttonRef}
+          type="button"
+          aria-expanded={open}
+          aria-controls="mobile-nav-menu"
+          onClick={() => setOpen((v) => !v)}
+          className="inline-flex h-11 shrink-0 items-center gap-2 rounded-md px-3 text-sub font-semibold text-ink transition-[color,background-color,opacity,transform] duration-140 active:bg-subtle"
+        >
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+            <path d="M2 4h14M2 9h14M2 14h14" />
+          </svg>
+          Menu
+        </button>
       </div>
+      {open ? (
+        <div id="mobile-nav-menu" className="border-t border-line px-3 pb-4">
+          <nav
+            aria-label="All destinations"
+            onClick={(event) => {
+              if ((event.target as HTMLElement).closest('a')) setOpen(false)
+            }}
+          >
+            {can('course') || can('campaign') || can('student') ? (
+              <MobileGroup label="Admin">
+                {can('course') ? (
+                  <Item to="/admin/courses" compact>
+                    Courses
+                  </Item>
+                ) : null}
+                {can('campaign') ? (
+                  <Item to="/admin/campaigns" compact>
+                    Campaigns
+                  </Item>
+                ) : null}
+                {can('student') ? (
+                  <Item to="/admin/students" compact>
+                    Students
+                  </Item>
+                ) : null}
+              </MobileGroup>
+            ) : null}
+
+            {can('reward') || can('redemption') ? (
+              <MobileGroup label="Rewards">
+                {can('reward') ? (
+                  <Item to="/rewards" end compact>
+                    Rewards
+                  </Item>
+                ) : null}
+                {can('redemption') ? (
+                  <Item to="/rewards/redemptions" compact>
+                    Redemptions
+                  </Item>
+                ) : null}
+              </MobileGroup>
+            ) : null}
+
+            {can('point') ? (
+              <MobileGroup label="Points">
+                <Item to="/points" compact>
+                  Movement
+                </Item>
+              </MobileGroup>
+            ) : null}
+
+            {can('administrator') ? (
+              <MobileGroup label="Data">
+                <Item to="/admin/migration" compact>
+                  Migration & sync
+                </Item>
+              </MobileGroup>
+            ) : null}
+
+            {can('role_permission') || can('administrator') ? (
+              <MobileGroup label="Security">
+                {can('role_permission') ? (
+                  <Item to="/admin/roles" compact>
+                    Roles
+                  </Item>
+                ) : null}
+                {can('administrator') ? (
+                  <Item to="/admin/audit" compact>
+                    Audit
+                  </Item>
+                ) : null}
+                {can('administrator') ? (
+                  <Item to="/admin/staff" compact>
+                    Staff
+                  </Item>
+                ) : null}
+              </MobileGroup>
+            ) : null}
+
+            {signedIn ? (
+              <div className="mt-4 border-t border-line pt-3">
+                <ul className="list-none [&>li]:list-none">
+                  <Item to="/account" compact>
+                    Sessions
+                  </Item>
+                </ul>
+                <form action="/api/v1/auth/logout" method="post" onSubmit={submitSignOut} className="px-3 pt-2">
+                  <Button type="submit" variant="secondary" size="sm" className="w-full">
+                    Sign out
+                  </Button>
+                </form>
+              </div>
+            ) : null}
+          </nav>
+        </div>
+      ) : null}
     </header>
+  )
+}
+
+function MobileGroup({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="mt-3">
+      <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-secondary">{label}</p>
+      <ul className="list-none [&>li]:list-none">{children}</ul>
+    </div>
   )
 }
 

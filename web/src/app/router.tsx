@@ -263,14 +263,18 @@ function RouteError() {
 }
 
 function NotFound() {
+  // The catch-all serves every tree: a mistyped student or check-in path
+  // belongs back at the front door, not on the staff courses page.
+  const { pathname } = useLocation()
+  const studentTree = pathname.startsWith('/student') || pathname.startsWith('/checkin')
   return (
     <main className="mx-auto max-w-narrow px-6 py-24">
       <h1 className="text-xl">That page does not exist</h1>
       <a
-        href="/courses"
+        href={studentTree ? '/' : '/courses'}
         className="mt-6 inline-flex h-10 items-center rounded-md bg-tealdeep px-4 text-base font-medium text-surface"
       >
-        Back to courses
+        {studentTree ? 'Back to start' : 'Back to courses'}
       </a>
     </main>
   )
