@@ -12,7 +12,8 @@ import { Button } from '../shared/ui/button'
 import { BottomDialog } from '../shared/ui/dialog'
 import { chipClass } from '../shared/ui/chip'
 import { ImageUploadField } from '../shared/ui/file-controls'
-import { Checkbox, Field, FormActions, FormError, SearchField, TextArea, TextInput, useEntityForm } from '../shared/ui/form'
+import { Checkbox, Field, FormActions, FormError, SearchField, TextInput, useEntityForm } from '../shared/ui/form'
+import { RichTextEditor } from '../shared/richtext/RichTextEditor'
 
 // The catalogue. Every reward is shown, live or not: a teacher asking why a
 // student cannot see a voucher needs to see the voucher and its window.
@@ -311,17 +312,11 @@ function RewardForm({
 
   return (
     <form ref={formRef} onSubmit={submit}>
-
-      {imageUrl.trim() ? (
-        <img
-          src={imageUrl}
-          alt=""
-          className="mt-4 h-16 w-28 rounded-md border border-line object-cover"
-          onError={(event) => event.currentTarget.remove()}
-        />
-      ) : null}
-
       <div className="mt-6 grid gap-5 md:grid-cols-2">
+        <div className="md:col-span-2">
+          <Checkbox label="Active" checked={active} onChange={setActive} />
+        </div>
+
         <div className="md:col-span-2">
           <Field label="Name" error={fields.name}>
             {(id, invalid) => (
@@ -333,10 +328,22 @@ function RewardForm({
         <div className="md:col-span-2">
           <Field label="Description" helper="Optional. Shown to students considering this reward.">
             {(id) => (
-              <TextArea id={id} value={description} onChange={(e) => setDescription(e.target.value)} />
+              <RichTextEditor id={id} ariaLabel="Description" value={description} onChange={setDescription} />
             )}
           </Field>
         </div>
+
+        <Field label="Starts on" error={fields.starts_on}>
+          {(id, invalid) => (
+            <TextInput id={id} invalid={invalid} type="date" value={startsOn} onChange={(e) => setStartsOn(e.target.value)} />
+          )}
+        </Field>
+
+        <Field label="Ends on" error={fields.ends_on}>
+          {(id, invalid) => (
+            <TextInput id={id} invalid={invalid} type="date" value={endsOn} onChange={(e) => setEndsOn(e.target.value)} />
+          )}
+        </Field>
 
         <div className="md:col-span-2">
           <ImageUploadField
@@ -345,6 +352,14 @@ function RewardForm({
             onChange={setImageUrl}
             helper="Upload a PNG or JPEG, or paste a link."
           />
+          {imageUrl.trim() ? (
+            <img
+              src={imageUrl}
+              alt=""
+              className="mt-3 h-16 w-28 rounded-md border border-line object-cover"
+              onError={(event) => event.currentTarget.remove()}
+            />
+          ) : null}
         </div>
 
         <Field label="Points" helper="What a student pays to redeem this reward." error={fields.points}>
@@ -372,22 +387,6 @@ function RewardForm({
             />
           )}
         </Field>
-
-        <Field label="Starts on" error={fields.starts_on}>
-          {(id, invalid) => (
-            <TextInput id={id} invalid={invalid} type="date" value={startsOn} onChange={(e) => setStartsOn(e.target.value)} />
-          )}
-        </Field>
-
-        <Field label="Ends on" error={fields.ends_on}>
-          {(id, invalid) => (
-            <TextInput id={id} invalid={invalid} type="date" value={endsOn} onChange={(e) => setEndsOn(e.target.value)} />
-          )}
-        </Field>
-
-        <div className="flex items-end">
-          <Checkbox label="Active" checked={active} onChange={setActive} />
-        </div>
       </div>
 
       <div className="mt-6 space-y-4">
