@@ -1,8 +1,6 @@
 package httpapi
 
 import (
-	"context"
-	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -156,20 +154,7 @@ func (s *Server) handleCourses(w http.ResponseWriter, r *http.Request) {
 		From:            from,
 		To:              to,
 	}
-	// catalogSvc (server.go) is the pre-filter interface; the wired Catalog
-	// offers the filtered read, and a Catalog without it must not silently
-	// ignore a filter the coordinator asked for.
-	var courses service.CourseList
-	var err error
-	if filtered, ok := s.Catalog.(interface {
-		CoursesFiltered(ctx context.Context, f service.CourseFilter) (service.CourseList, error)
-	}); ok {
-		courses, err = filtered.CoursesFiltered(r.Context(), filter)
-	} else if status != nil || from != nil || to != nil {
-		err = errs.Internal(errors.New("catalog does not support course filters"))
-	} else {
-		courses, err = s.Catalog.Courses(r.Context(), filter.Query, limit, filter.IncludeArchived)
-	}
+	courses, err := s.Catalog.CoursesFiltered(r.Context(), filter)
 	if err != nil {
 		writeProblem(w, r, err)
 		return

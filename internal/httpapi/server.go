@@ -105,6 +105,7 @@ type rewardsSvc interface {
 
 type catalogSvc interface {
 	Courses(ctx context.Context, query string, limit int, includeArchived ...bool) (service.CourseList, error)
+	CoursesFiltered(ctx context.Context, f service.CourseFilter) (service.CourseList, error)
 	CourseByID(ctx context.Context, id int64) (service.Course, error)
 	Students(ctx context.Context, query string, limit int) ([]domain.Student, error)
 }
