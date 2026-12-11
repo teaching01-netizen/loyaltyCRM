@@ -98,33 +98,34 @@ func run() error {
 	// One ledger write module for the whole process: every writer of points
 	// goes through this instance, so the balance lock, the audit discipline
 	// and the published events cannot drift between services.
-	ledger := service.NewLedger(db, service.HubPublisher(hub))
+	eligibility := service.NewEligibility(db.Points(), db.Attendance())
+	ledger := service.NewLedger(db, db.Points(), db.Attendance(), db.Courses(), db.Rewards(), db.Admin(), db.Students(), eligibility, service.HubPublisher(hub))
 	// One Capability module for the whole process: every student door proves
 	// identity through it, so resolution, renewal and revocation cannot drift
 	// between routes. A scan is a fixed 30-minute capability. A login is
 	// remembered on the phone: 180 days of idle time, renewed on use once an
 	// hour at most, capped at five years.
-	capability := service.NewCapability(db, gen, store.NewAttendance(db.Pool()),
+	capability := service.NewCapability(db.Students(), db.StudentSessions(), db.Courses(), gen, db.Attendance(),
 		30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, time.Now)
-	attend := service.NewAttendance(db, hub, gen, cfg.QRRotations, 480, ledger, capability)
+	attend := service.NewAttendance(db, db.Courses(), db.Students(), db.Attendance(), eligibility, hub, gen, cfg.QRRotations, 480, ledger, capability)
 	adminSvc := service.NewAdmin(db, ledger)
 
 	deps := httpapi.Deps{
 		Config:     &cfg,
 		Log:        log,
 		DB:         db,
-		Auth:       service.NewAuth(store.NewUsers(pool), cfg.SessionIdleTTL, cfg.SessionMaxTTL),
+		Auth:       service.NewAuth(db.Users(), cfg.SessionIdleTTL, cfg.SessionMaxTTL),
 		Attend:     attend,
-		Points:     service.NewPoints(db, cfg.BangkokLocation, ledger),
-		Rewards:    service.NewRewards(db, ledger),
-		Catalog:    service.NewCatalog(db),
-		Students:   service.NewStudent(db, ledger, time.Now),
+		Points:     service.NewPoints(db, db.Points(), db.Presets(), db.Students(), cfg.BangkokLocation, ledger),
+		Rewards:    service.NewRewards(db, db.Rewards(), ledger),
+		Catalog:    service.NewCatalog(db.Courses(), db.Students()),
+		Students:   service.NewStudent(db.Students(), db.Rewards(), db.Attendance(), db.Points(), db.Courses(), ledger, time.Now),
 		Capability: capability,
 		Ledger:     ledger,
-		Audit:      service.NewAudit(db),
+		Audit:      service.NewAudit(db.Audit()),
 		Admin:      adminSvc,
-		Media:      service.NewMediaService(db),
-		Importer:   service.NewImporter(db, adminSvc, ledger),
+		Media:      service.NewMediaService(db.MediaStore()),
+		Importer:   service.NewImporter(db, db.Students(), db.Imports(), adminSvc, ledger),
 		Migration: service.NewMigration(legacy.New(db, service.MigrationConfig{
 			OldSiteBaseURL: cfg.OldSiteBaseURL, OldSiteUsername: cfg.OldSiteUsername,
 			OldSitePassword: cfg.OldSitePassword, DataDir: cfg.DataDir, Bangkok: cfg.BangkokLocation,
@@ -168,19 +169,19 @@ func run() error {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if n, err := store.NewUsers(pool).PurgeExpiredSessions(ctx); err != nil {
+				if n, err := db.Users().PurgeExpiredSessions(ctx); err != nil {
 					log.Warn("purge sessions", "err", err)
 				} else if n > 0 {
 					log.Info("purged sessions", "count", n)
 				}
-				if n, err := store.NewStudentSessions(pool).Purge(ctx, time.Now()); err != nil {
+				if n, err := db.StudentSessions().Purge(ctx, time.Now()); err != nil {
 					log.Warn("purge student sessions", "err", err)
 				} else if n > 0 {
 					log.Info("purged student sessions", "count", n)
 				}
 				// Uploads nobody referenced (abandoned forms) older than a
 				// week are garbage; referenced images are never touched.
-				if n, err := store.NewMediaStore(pool).DeleteOrphans(ctx, time.Now().Add(-7*24*time.Hour)); err != nil {
+				if n, err := db.MediaStore().DeleteOrphans(ctx, time.Now().Add(-7*24*time.Hour)); err != nil {
 					log.Warn("purge orphan media", "err", err)
 				} else if n > 0 {
 					log.Info("purged orphan media", "count", n)

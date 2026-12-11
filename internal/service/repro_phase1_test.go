@@ -39,8 +39,8 @@ import (
 func TestReproRedemptionDeliverVsRefundRace(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
 	db := store.New(pool)
-	ledger := NewLedger(db, nil)
-	rewardsSvc := NewRewards(db, ledger)
+	ledger := testLedger(db, nil)
+	rewardsSvc := NewRewards(db, db.Rewards(), ledger)
 	ctx := context.Background()
 
 	fx := newRaceFixture(t, pool, nil)
@@ -153,7 +153,7 @@ func TestReproEnrollRetryCompletesCrashedAward(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newParityFixture(t, pool)
 	db := store.New(pool)
-	admin := NewAdmin(db, NewLedger(db, nil))
+	admin := NewAdmin(db, testLedger(db, nil))
 	ctx := context.Background()
 
 	if _, err := pool.Exec(ctx, `
@@ -216,8 +216,8 @@ func TestReproInterruptedImportLeavesBatchRecord(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newParityFixture(t, pool)
 	db := store.New(pool)
-	ledger := NewLedger(db, nil)
-	imp := NewImporter(db, NewAdmin(db, ledger), ledger)
+	ledger := testLedger(db, nil)
+	imp := NewImporter(db, db.Students(), db.Imports(), NewAdmin(db, ledger), ledger)
 
 	rows := [][]string{{"wcode", "first_name", "last_name"}}
 	wcodes := make([]string, 0, 2000)
@@ -355,7 +355,7 @@ func TestReproStudentLimiterSharedIPLockout(t *testing.T) {
 func TestLedgerCorrectBelowZeroIsNamedRefusal(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newRaceFixture(t, pool, nil)
-	ledger := NewLedger(store.New(pool), nil)
+	ledger := testLedger(store.New(pool), nil)
 	ctx := context.Background()
 
 	res, err := ledger.AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor)
@@ -435,7 +435,7 @@ func TestMediaOrphanGarbageCollection(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newParityFixture(t, pool)
 	db := store.New(pool)
-	media := NewMediaService(db)
+	media := NewMediaService(db.MediaStore())
 	ctx := context.Background()
 
 	img := image.NewRGBA(image.Rect(0, 0, 4, 4))

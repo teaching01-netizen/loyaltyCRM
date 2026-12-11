@@ -16,28 +16,29 @@ import (
 )
 
 // Rewards is the catalogue and the redemption queue.
-type Rewards struct {
-	rewards  *store.Rewards
-	points   *store.Points
-	students *store.Students
-	attend   *store.Attendance
-	db       *store.Store
-	audit    *Audit
-	ledger   *Ledger
-	now      func() time.Time
+// rewardsRepo is the consumer interface for Rewards: exactly the reward
+// repository methods it calls, copied from the store repository.
+type rewardsRepo interface {
+	List(ctx context.Context, q string, limit int) ([]store.Reward, error)
+	Queue(ctx context.Context, f store.RedemptionFilter) ([]store.RedemptionRow, error)
+	RedemptionByID(ctx context.Context, q store.Querier, id int64) (store.RedemptionRow, error)
+	SetRedemptionStatus(ctx context.Context, q store.Querier, id int64, status domain.RedemptionStatus, reason string, actorID *uuid.UUID) error
 }
 
-// NewRewards wires the rewards service.
-func NewRewards(db *store.Store, ledger *Ledger) *Rewards {
+type Rewards struct {
+	rewards rewardsRepo
+	db      TxRunner
+	ledger  *Ledger
+	now     func() time.Time
+}
+
+// NewRewards wires the rewards service over an injected repository.
+func NewRewards(tx TxRunner, rewards rewardsRepo, ledger *Ledger) *Rewards {
 	return &Rewards{
-		rewards:  store.NewRewards(db.Pool()),
-		points:   store.NewPoints(db.Pool()),
-		students: store.NewStudents(db.Pool()),
-		attend:   store.NewAttendance(db.Pool()),
-		db:       db,
-		audit:    NewAudit(db),
-		ledger:   ledger,
-		now:      time.Now,
+		rewards: rewards,
+		db:      tx,
+		ledger:  ledger,
+		now:     time.Now,
 	}
 }
 
@@ -167,7 +168,7 @@ func (r *Rewards) Deliver(ctx context.Context, ids []int64, actor domain.User) (
 
 	for _, id := range ids {
 		key := strconv.FormatInt(id, 10)
-		row, err := r.rewards.RedemptionByID(ctx, r.db.Pool(), id)
+		row, err := r.rewards.RedemptionByID(ctx, r.db, id)
 		if err != nil {
 			if store.IsNotFound(err) {
 				out.AddFailure(key, "NOT_FOUND", "That redemption no longer exists.")

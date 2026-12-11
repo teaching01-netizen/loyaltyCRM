@@ -94,7 +94,7 @@ type Legacy struct {
 func New(db *store.Store, cfg service.MigrationConfig) *Legacy {
 	return &Legacy{
 		db:         db,
-		imports:    store.NewImports(db.Pool()),
+		imports:    db.Imports(),
 		cfg:        cfg,
 		now:        time.Now,
 		httpClient: &http.Client{Timeout: 120 * time.Second},
@@ -129,7 +129,7 @@ func noteAudit(ctx context.Context, q pgx.Tx, actor *uuid.UUID, action, entity, 
 	if actor != nil && *actor == uuid.Nil {
 		actor = nil
 	}
-	return store.NewAudit(nil).Write(ctx, q, actor, action, entity, entityID, before, after)
+	return store.WriteAudit(ctx, q, actor, action, entity, entityID, before, after)
 }
 
 // detachedCtx mirrors service's unexported helper (10s, WithoutCancel):

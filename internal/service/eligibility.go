@@ -31,15 +31,25 @@ import (
 // caps even though Balance was reversed. Correction reverses points; it does
 // not reopen eligibility.
 type Eligibility struct {
-	points *store.Points
-	attend *store.Attendance
+	points eligibilityPoints
+	attend eligibilityAttendance
 }
 
-// NewEligibility wires the module over the store's pool.
-func NewEligibility(db *store.Store) *Eligibility {
+// Consumer interfaces for Eligibility: exactly the count queries it calls.
+type eligibilityPoints interface {
+	AwardsInSessionFor(ctx context.Context, q store.Querier, sessionID int64, studentID uuid.UUID) (int32, int32, error)
+}
+
+type eligibilityAttendance interface {
+	AwardsFromCampaign(ctx context.Context, q store.Querier, campaignID int64, studentID uuid.UUID) (int32, error)
+	AwardsFromCampaignInSession(ctx context.Context, q store.Querier, campaignID, sessionID int64, studentID uuid.UUID) (int32, error)
+}
+
+// NewEligibility wires the module over injected repositories.
+func NewEligibility(points eligibilityPoints, attend eligibilityAttendance) *Eligibility {
 	return &Eligibility{
-		points: store.NewPoints(db.Pool()),
-		attend: store.NewAttendance(db.Pool()),
+		points: points,
+		attend: attend,
 	}
 }
 

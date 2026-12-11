@@ -3,6 +3,7 @@ package httpapi
 import (
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -235,6 +236,34 @@ func TestStaffRoutesWithoutPermissionAreAllowlisted(t *testing.T) {
 	for key := range staffRoutesWithoutPermission {
 		if _, ok := seen[key]; !ok {
 			t.Errorf("allowlist entry %s no longer matches a staff route with permission \"\"; remove it or re-check the route's permission", key)
+		}
+	}
+}
+
+// TestMethodNotAllowedSetsAllowHeader pins the 405 contract: a wrong-method
+// request to a known path answers METHOD_NOT_ALLOWED and an Allow header
+// naming the methods that path does accept, derived from the route table.
+func TestMethodNotAllowedSetsAllowHeader(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	router := New(Deps{Config: &config.Config{}, Log: log}).Router()
+	cases := []struct {
+		method, path, wantAllow string
+	}{
+		{http.MethodDelete, "/api/v1/auth/login", http.MethodPost},
+		{http.MethodPost, "/healthz", http.MethodGet},
+		{http.MethodDelete, "/api/v1/courses/123", http.MethodPatch},
+	}
+	for _, tc := range cases {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s %s: status got %d, want 405 (body %s)", tc.method, tc.path, rec.Code, rec.Body)
+		}
+		if allow := rec.Header().Get("Allow"); !strings.Contains(allow, tc.wantAllow) {
+			t.Fatalf("%s %s: Allow got %q, want it to contain %s", tc.method, tc.path, allow, tc.wantAllow)
+		}
+		if !strings.Contains(rec.Body.String(), "METHOD_NOT_ALLOWED") {
+			t.Fatalf("%s %s: body got %s, want a METHOD_NOT_ALLOWED problem", tc.method, tc.path, rec.Body)
 		}
 	}
 }

@@ -36,10 +36,21 @@ const (
 // window: an active session costs one UPDATE per minute, not per request.
 const sessionTouchInterval = time.Minute
 
+// authUsers is the consumer interface for Auth: exactly the user/session
+// repository methods it calls, copied from the store repository.
+type authUsers interface {
+	ByEmail(ctx context.Context, email string) (domain.User, error)
+	TouchSession(ctx context.Context, sessionID string, now, expiresAt, refreshBefore time.Time) error
+	CreateSession(ctx context.Context, s store.Session) error
+	SessionByID(ctx context.Context, sessionID string) (store.Session, domain.User, error)
+	DeleteSession(ctx context.Context, sessionID string) error
+	RecordLoginAttempt(ctx context.Context, email, ip string, succeeded bool) error
+}
+
 // Auth handles sign-in, sessions and the throttle.
 type Auth struct {
-	users    *store.Users
-	sessions *store.Users
+	users    authUsers
+	sessions authUsers
 	idleTTL  time.Duration
 	maxTTL   time.Duration
 	limiter  *loginLimiter
@@ -49,7 +60,7 @@ type Auth struct {
 // NewAuth wires the service. The throttle is dimensioned (per IP and per
 // account, see loginLimiter): the old single global bucket let one script
 // lock out every staff member at once.
-func NewAuth(users *store.Users, idleTTL, maxTTL time.Duration) *Auth {
+func NewAuth(users authUsers, idleTTL, maxTTL time.Duration) *Auth {
 	a := &Auth{
 		users:    users,
 		sessions: users,

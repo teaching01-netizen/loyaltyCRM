@@ -27,10 +27,29 @@ import (
 //
 // The three windows and the refresh interval are passed in so the product
 // decision is one line in cmd/api rather than constants buried here.
+// Consumer interfaces for Capability: exactly the repository methods it
+// calls, copied from the store repositories.
+type capabilityStudents interface {
+	ByWCode(ctx context.Context, wcode string) (domain.Student, error)
+	IsEnrolled(ctx context.Context, courseID int64, studentID uuid.UUID) (bool, error)
+}
+
+type capabilitySessions interface {
+	Create(ctx context.Context, s store.StudentSession) error
+	Resolve(ctx context.Context, hash string, now time.Time) (domain.Student, store.StudentSession, error)
+	Renew(ctx context.Context, hash string, now time.Time, idle, refreshAfter time.Duration) (time.Time, bool, error)
+	Delete(ctx context.Context, hash string) error
+	DeleteForStudent(ctx context.Context, studentID uuid.UUID, kind string) (int64, error)
+}
+
+type capabilityCourses interface {
+	SessionByID(ctx context.Context, id int64) (domain.Session, error)
+}
+
 type Capability struct {
-	students     *store.Students
-	sessions     *store.StudentSessions
-	courses      *store.Courses
+	students     capabilityStudents
+	sessions     capabilitySessions
+	courses      capabilityCourses
 	qr           *qr.Generator
 	rotations    RotationReader
 	limiter      *loginLimiter
@@ -63,14 +82,14 @@ type Resolved struct {
 
 // NewCapability wires the module. now may be nil, meaning the real clock;
 // tests pass a fake so expiry promises are asserted against time itself.
-func NewCapability(db *store.Store, gen *qr.Generator, rotations RotationReader, scanTTL, loginIdle, loginMax, refreshAfter time.Duration, now func() time.Time) *Capability {
+func NewCapability(students capabilityStudents, sessions capabilitySessions, courses capabilityCourses, gen *qr.Generator, rotations RotationReader, scanTTL, loginIdle, loginMax, refreshAfter time.Duration, now func() time.Time) *Capability {
 	if now == nil {
 		now = time.Now
 	}
 	return &Capability{
-		students:     store.NewStudents(db.Pool()),
-		sessions:     store.NewStudentSessions(db.Pool()),
-		courses:      store.NewCourses(db.Pool()),
+		students:     students,
+		sessions:     sessions,
+		courses:      courses,
 		qr:           gen,
 		rotations:    rotations,
 		limiter:      newLoginLimiter(now),

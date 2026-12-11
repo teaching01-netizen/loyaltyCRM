@@ -74,12 +74,13 @@ func (l *loginLimiter) bucketFor(key string) (rate.Limit, int) {
 	}
 }
 
-// Allow consumes one attempt from the global budget and from every key.
+// Allow consumes one attempt from the global budget and from every key, or
+// from none of them: every bucket is reserved first under the one mutex,
+// and a rejection in any bucket rolls every reservation back, so a refused
+// attempt spends nothing -- not the exhausted bucket's neighbour, not the
+// global ceiling. Reservations that stand are the consumption.
 func (l *loginLimiter) Allow(keys ...string) bool {
 	now := l.now()
-	if !l.global.AllowN(now, 1) {
-		return false
-	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -91,6 +92,9 @@ func (l *loginLimiter) Allow(keys ...string) bool {
 		}
 	}
 
+	// Resolve (creating when new or idle-expired) every bucket up front, so
+	// the reserve phase touches only token buckets, never the map.
+	var buckets []*loginLimit
 	for _, key := range keys {
 		if key == "" {
 			continue
@@ -101,10 +105,38 @@ func (l *loginLimiter) Allow(keys ...string) bool {
 			entry = &loginLimit{lim: rate.NewLimiter(limit, burst)}
 			l.entries[key] = entry
 		}
-		entry.seen = now
-		if !entry.lim.AllowN(now, 1) {
+		buckets = append(buckets, entry)
+	}
+
+	var held []*rate.Reservation
+	rollback := func() {
+		for _, res := range held {
+			res.CancelAt(now)
+		}
+	}
+	avail := func(res *rate.Reservation) bool {
+		return res.OK() && res.DelayFrom(now) <= 0
+	}
+
+	global := l.global.ReserveN(now, 1)
+	if !avail(global) {
+		global.CancelAt(now)
+		return false
+	}
+	held = append(held, global)
+
+	for _, entry := range buckets {
+		res := entry.lim.ReserveN(now, 1)
+		if !avail(res) {
+			res.CancelAt(now)
+			rollback()
 			return false
 		}
+		held = append(held, res)
+	}
+
+	for _, entry := range buckets {
+		entry.seen = now
 	}
 	return true
 }

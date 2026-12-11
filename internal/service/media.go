@@ -25,13 +25,19 @@ const MaxMediaBytes = 5 << 20
 // MediaService stores and serves uploaded images. Bytes live in Postgres
 // (media_assets), so the one-binary deployment needs no object store; the
 // URL a course or reward carries is simply /api/v1/media/{id}.
-type MediaService struct {
-	media *store.MediaStore
-	db    *store.Store
+// mediaRepo is the consumer interface for MediaService: exactly the media
+// repository methods it calls, copied from the store repository.
+type mediaRepo interface {
+	Create(ctx context.Context, data []byte, contentType, filename string, actorID uuid.UUID) (store.Media, error)
+	ByID(ctx context.Context, id uuid.UUID) (store.Media, error)
 }
 
-func NewMediaService(db *store.Store) *MediaService {
-	return &MediaService{media: store.NewMediaStore(db.Pool()), db: db}
+type MediaService struct {
+	media mediaRepo
+}
+
+func NewMediaService(media mediaRepo) *MediaService {
+	return &MediaService{media: media}
 }
 
 // MediaView is one uploaded image as the upload and serving doors use it.

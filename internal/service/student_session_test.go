@@ -34,7 +34,7 @@ func (c *testClock) now() time.Time { return c.at }
 func sessionService(t *testing.T, pool *pgxpool.Pool, clock *testClock) *Student {
 	t.Helper()
 	db := store.New(pool)
-	return NewStudent(db, NewLedger(db, nil), clock.now)
+	return NewStudent(db.Students(), db.Rewards(), db.Attendance(), db.Points(), db.Courses(), testLedger(db, nil), clock.now)
 }
 
 // capabilityService wires the Capability module with the fake clock injected
@@ -43,7 +43,7 @@ func capabilityService(t *testing.T, pool *pgxpool.Pool, clock *testClock) *Capa
 	t.Helper()
 	db := store.New(pool)
 	gen := qr.New([]byte("test-secret-test-secret-test-secret"), 45*time.Second)
-	return NewCapability(db, gen, store.NewAttendance(db.Pool()),
+	return NewCapability(db.Students(), db.StudentSessions(), db.Courses(), gen, db.Attendance(),
 		30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, clock.now)
 }
 
@@ -406,7 +406,7 @@ func TestPurgeRemovesBothKinds(t *testing.T) {
 	}
 
 	clock.at = clock.at.Add(31 * time.Minute)
-	if _, err := svc.sessions.Purge(ctx, clock.at); err != nil {
+	if _, err := store.NewStudentSessions(pool).Purge(ctx, clock.at); err != nil {
 		t.Fatalf("purge: %v", err)
 	}
 	if n := countSessions(t, pool, studentID, store.SessionScan); n != 0 {
@@ -422,7 +422,7 @@ func TestPurgeRemovesBothKinds(t *testing.T) {
 		studentID, clock.at.Add(-time.Minute)); err != nil {
 		t.Fatalf("age login: %v", err)
 	}
-	if _, err := svc.sessions.Purge(ctx, clock.at); err != nil {
+	if _, err := store.NewStudentSessions(pool).Purge(ctx, clock.at); err != nil {
 		t.Fatalf("purge capped: %v", err)
 	}
 	if n := countSessions(t, pool, studentID, store.SessionLogin); n != 0 {

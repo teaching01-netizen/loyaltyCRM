@@ -37,6 +37,16 @@ func (r *recordingPublisher) count() int {
 	return len(r.events)
 }
 
+// testLedger wires a Ledger over db's repositories the way main does.
+func testLedger(db *store.Store, pub EventPublisher) *Ledger {
+	return NewLedger(db, db.Points(), db.Attendance(), db.Courses(), db.Rewards(), db.Admin(), db.Students(), NewEligibility(db.Points(), db.Attendance()), pub)
+}
+
+// testEligibility wires an Eligibility over db's repositories.
+func testEligibility(db *store.Store) *Eligibility {
+	return NewEligibility(db.Points(), db.Attendance())
+}
+
 func ledgerBalance(t *testing.T, pool *pgxpool.Pool, studentID uuid.UUID) int32 {
 	t.Helper()
 	var balance int32
@@ -114,7 +124,7 @@ func race[T any](n int, fn func() (T, error)) (successes int, results []T, errsL
 func TestLedgerAdjustRaceNeverBelowZero(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newRaceFixture(t, pool, nil)
-	ledger := NewLedger(store.New(pool), nil)
+	ledger := testLedger(store.New(pool), nil)
 	seedLedgerBalance(t, pool, fx.studentID, 10, fx.actor.ID)
 
 	successes, _, _ := race(8, func() (Result, error) {
@@ -132,7 +142,7 @@ func TestLedgerAdjustRaceNeverBelowZero(t *testing.T) {
 func TestLedgerCorrectExactlyOnce(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newRaceFixture(t, pool, nil)
-	ledger := NewLedger(store.New(pool), nil)
+	ledger := testLedger(store.New(pool), nil)
 
 	res, err := ledger.AwardClass(context.Background(), fx.sessionID, fx.studentID, 10, fx.actor)
 	if err != nil {
@@ -152,7 +162,7 @@ func TestLedgerCorrectExactlyOnce(t *testing.T) {
 
 func TestLedgerAwardScanOutcomes(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
-	ledger := NewLedger(store.New(pool), nil)
+	ledger := testLedger(store.New(pool), nil)
 	ctx := context.Background()
 
 	one := int32(1)
@@ -193,7 +203,7 @@ func TestLedgerAwardScanOutcomes(t *testing.T) {
 func TestLedgerSpendAndRefundRace(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newRaceFixture(t, pool, nil)
-	ledger := NewLedger(store.New(pool), nil)
+	ledger := testLedger(store.New(pool), nil)
 	ctx := context.Background()
 	seedLedgerBalance(t, pool, fx.studentID, 100, fx.actor.ID)
 
@@ -244,7 +254,7 @@ func TestLedgerSpendAndRefundRace(t *testing.T) {
 func TestLedgerFailedAuditRollsBack(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newRaceFixture(t, pool, nil)
-	ledger := NewLedger(store.New(pool), nil)
+	ledger := testLedger(store.New(pool), nil)
 	ctx := context.Background()
 
 	bogus := fx.actor
@@ -270,7 +280,7 @@ func TestLedgerAwardClassPublishesOnce(t *testing.T) {
 	one := int32(1)
 	fx := newRaceFixture(t, pool, &one)
 	rec := &recordingPublisher{}
-	ledger := NewLedger(store.New(pool), rec)
+	ledger := testLedger(store.New(pool), rec)
 	ctx := context.Background()
 
 	if _, err := ledger.AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor); err != nil {
@@ -305,7 +315,7 @@ func TestRewardsRejectAuditIsAtomic(t *testing.T) {
 
 	bogus := fx.actor
 	bogus.ID = uuid.New() // audit FK must fail, and the status must roll back with it
-	svc := NewRewards(store.New(pool), NewLedger(store.New(pool), nil))
+	svc := NewRewards(store.New(pool), store.NewRewards(pool), testLedger(store.New(pool), nil))
 	if err := svc.Reject(ctx, redemptionID, "no longer wanted", bogus); err == nil {
 		t.Fatal("reject with unwritable audit row passed; want rollback")
 	}
@@ -336,7 +346,7 @@ func TestRewardsRejectAuditIsAtomic(t *testing.T) {
 func TestLedgerAwardClassCapRace(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newRaceFixture(t, pool, nil)
-	ledger := NewLedger(store.New(pool), nil)
+	ledger := testLedger(store.New(pool), nil)
 	ctx := context.Background()
 
 	if _, err := pool.Exec(ctx, `
@@ -371,7 +381,7 @@ func TestLedgerAwardClassCapRace(t *testing.T) {
 func TestLedgerAwardCampaignRace(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newRaceFixture(t, pool, nil)
-	ledger := NewLedger(store.New(pool), nil)
+	ledger := testLedger(store.New(pool), nil)
 	ctx := context.Background()
 
 	one := int32(1)
