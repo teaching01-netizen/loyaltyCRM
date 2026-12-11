@@ -1,0 +1,75 @@
+package service
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/warwick/checkin/internal/store"
+	"github.com/warwick/checkin/internal/testdb"
+)
+
+// TestRewardsQueueDateRange exercises the store Queue SQL with from/to
+// bounds against a real database. The HTTP layer is unit-pinned elsewhere;
+// this pins the parameter binding end to end (a numbering slip here once
+// shipped as a live 500: could not determine data type of parameter $5).
+func TestRewardsQueueDateRange(t *testing.T) {
+	pool := testdb.Open(t)
+	fx := newRaceFixture(t, pool, nil)
+	ctx := context.Background()
+
+	var rewardID int64
+	if err := pool.QueryRow(ctx, `
+		insert into rewards (name, points, starts_on, ends_on, is_active)
+		values ('Queue date-range reward ' || $1, 10, current_date - 1, current_date + 30, true)
+		returning id`, uuid.NewString()[:8]).Scan(&rewardID); err != nil {
+		t.Fatalf("reward: %v", err)
+	}
+	var redemptionID int64
+	if err := pool.QueryRow(ctx, `
+		insert into redemptions (student_id, reward_id, points)
+		values ($1, $2, 10) returning id`, fx.studentID, rewardID).Scan(&redemptionID); err != nil {
+		t.Fatalf("redemption: %v", err)
+	}
+
+	svc := NewRewards(store.New(pool), store.NewRewards(pool), testLedger(store.New(pool), nil))
+	contains := func(rows []QueueRow) bool {
+		for _, r := range rows {
+			if r.ID == redemptionID {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Unfiltered call (nil bounds) must work and include the row.
+	rows, err := svc.Queue(ctx, QueueFilter{Limit: 50})
+	if err != nil {
+		t.Fatalf("queue unfiltered: %v", err)
+	}
+	if !contains(rows) {
+		t.Fatal("unfiltered queue missed the seeded redemption")
+	}
+
+	// A range covering now includes it; a range starting tomorrow excludes it.
+	now := time.Now()
+	from, to := now.Add(-time.Hour), now.Add(time.Hour)
+	rows, err = svc.Queue(ctx, QueueFilter{From: &from, To: &to, Limit: 50})
+	if err != nil {
+		t.Fatalf("queue in-range: %v", err)
+	}
+	if !contains(rows) {
+		t.Fatal("in-range queue missed the seeded redemption")
+	}
+
+	tomorrow := now.Add(24 * time.Hour)
+	rows, err = svc.Queue(ctx, QueueFilter{From: &tomorrow, Limit: 50})
+	if err != nil {
+		t.Fatalf("queue future-range: %v", err)
+	}
+	if contains(rows) {
+		t.Fatal("future-range queue included a redemption from today")
+	}
+}
