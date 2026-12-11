@@ -99,18 +99,8 @@ func toCourse(c service.CourseView) courseResponse {
 	}
 }
 
-// teacherRow is one assignable teacher: an id and the name a picker shows.
-type teacherRow struct {
-	UserID   uuid.UUID `json:"user_id"`
-	FullName string    `json:"full_name"`
-}
-
 type teacherListResponse struct {
-	Teachers []teacherRow `json:"teachers"`
-}
-
-func toTeacherRow(t service.TeacherOption) teacherRow {
-	return teacherRow{UserID: t.ID, FullName: t.FullName}
+	Teachers []service.TeacherOption `json:"teachers"`
 }
 
 // courseCampaignsResponse is the pair the course edit form preselects: the

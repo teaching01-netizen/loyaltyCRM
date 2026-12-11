@@ -65,7 +65,7 @@ func TestWireGoldenZeroValues(t *testing.T) {
 		{"sessionResponse", sessionResponse{}, sessionZero},
 		{"campaignResponse", campaignResponse{}, campaignZero},
 		{"courseResponse", courseResponse{}, `{"course_id":0,"name":"","cycle_start":"","cycle_end":"","cycle_state":"","enrolled":0,"is_active":false}`},
-		{"teacherRow", teacherRow{}, `{"user_id":` + gz + `,"full_name":""}`},
+		{"service.TeacherOption", service.TeacherOption{}, `{"user_id":` + gz + `,"full_name":""}`},
 		{"teacherListResponse", teacherListResponse{}, `{"teachers":null}`},
 		{"courseCampaignsResponse", courseCampaignsResponse{}, `{"other_campaign_ids":null}`},
 		{"courseListResponse", courseListResponse{}, `{"courses":null,"total":0,"truncated":false}`},
@@ -197,7 +197,7 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 	role := roleResponse{RoleID: 3, Name: "Teacher", Permissions: []domain.Permission{"home"}}
 	sess := sessionResponse{SessionID: 11, CourseID: 12, Seq: 2, Name: "S", Status: domain.StatusLive, StartsAt: timep(t1), EndsAt: timep(t2), Enrolled: 30, CheckedIn: 10, Campaign: camp, LimitPoints: i32p(5)}
 	course := courseResponse{CourseID: 1, Name: "Math", Detail: "D", ImageURL: "/i.png", CycleStart: "2026-01-01", CycleEnd: "2026-03-01", CycleState: domain.CycleInCycle, Enrolled: 20, IsActive: true, Teacher: "T", TeacherID: &uid, LiveSession: i64p(9), NextSession: i64p(10), LimitPoints: i32p(4)}
-	teacher := teacherRow{UserID: uid, FullName: "Teach"}
+	teacher := service.TeacherOption{ID: uid, FullName: "Teach"}
 	entCount := service.EntityDiffView{Entity: "students", Total: 10, New: 1, Changed: 2, Conflict: 3, Quarantined: 4}
 	quar := service.QuarantineView{Entity: "students", Key: "k1", Reason: "bad"}
 	harvest := service.HarvestStatsView{Requests: 1, Retries: 2, CacheHits: 3, DetailsFetched: 4, MediaFetched: 5, MediaCacheHits: 6, DeletedKeys: 7, ElapsedSeconds: 8}
@@ -253,8 +253,8 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 		{"campaignResponse", camp, campJSON},
 		{"campaignResponse code omitted", campaignResponse{CampaignID: 7, Name: "Attend", Kind: domain.KindAttendance, Points: 5, IsActive: true}, `{"campaign_id":7,"name":"Attend","kind":"attendance","points":5,"is_active":true}`},
 		{"courseResponse", course, courseJSON},
-		{"teacherRow", teacher, teacherJSON},
-		{"teacherListResponse", teacherListResponse{Teachers: []teacherRow{teacher}}, `{"teachers":[` + teacherJSON + `]}`},
+		{"service.TeacherOption", teacher, teacherJSON},
+		{"teacherListResponse", teacherListResponse{Teachers: []service.TeacherOption{teacher}}, `{"teachers":[` + teacherJSON + `]}`},
 		{"courseCampaignsResponse", courseCampaignsResponse{AttendanceCampaignID: i64p(1), EnrollmentCampaignID: i64p(2), OtherCampaignIDs: []int64{3, 4}}, `{"attendance_campaign_id":1,"enrollment_campaign_id":2,"other_campaign_ids":[3,4]}`},
 		{"courseListResponse", courseListResponse{Courses: []courseResponse{course}, Total: 1}, `{"courses":[` + courseJSON + `],"total":1,"truncated":false}`},
 		{"courseDetailResponse", courseDetailResponse{CourseID: 1, Name: "Math", Detail: "D", ImageURL: "/i.png", CycleStart: "2026-01-01", CycleEnd: "2026-03-01", CycleState: domain.CycleInCycle, Teacher: "T", TeacherID: &uid, Enrolled: 20, LimitPoints: i32p(6), Sessions: []sessionResponse{sess}}, `{"course_id":1,"name":"Math","detail":"D","image_url":"/i.png","cycle_start":"2026-01-01","cycle_end":"2026-03-01","cycle_state":"in_cycle","teacher":"T","teacher_id":` + u1 + `,"enrolled":20,"limit_participation_points":6,"sessions":[` + sessionJSON + `]}`},

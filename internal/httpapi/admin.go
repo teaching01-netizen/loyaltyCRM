@@ -156,11 +156,7 @@ func (s *Server) handleTeachers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := make([]teacherRow, 0, len(teachers))
-	for _, t := range teachers {
-		out = append(out, toTeacherRow(t))
-	}
-	writeJSON(w, http.StatusOK, teacherListResponse{Teachers: out})
+	writeJSON(w, http.StatusOK, teacherListResponse{Teachers: teachers})
 }
 
 func (s *Server) handleToggleCourse(w http.ResponseWriter, r *http.Request) {

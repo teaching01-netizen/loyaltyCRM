@@ -396,8 +396,8 @@ type EnrollResult struct {
 
 // TeacherOption is one assignable teacher for the course form picker.
 type TeacherOption struct {
-	ID       uuid.UUID
-	FullName string
+	ID       uuid.UUID `json:"user_id"`
+	FullName string    `json:"full_name"`
 }
 
 // CourseCampaigns returns the campaigns preselected on the edit form.
