@@ -7,6 +7,7 @@ import { studentProblemCopy } from './student-copy'
 import { useStudentPocket } from './student-data'
 import { BagSpot, CheckBadge, ErrorBanner, GiftSpot, PrimaryButton, ProgressBar, Skeleton, Spinner } from './ui/student'
 import { Sheet } from './ui/sheet'
+import { RichTextView } from './richtext/RichTextView'
 
 // The two spending views, shared by the signed-in student's pages and by the
 // page a QR token opens. Both read and mutate through the pocket provider
@@ -218,7 +219,7 @@ function RewardDetail({
       </div>
       <p className="mt-4 text-lg font-semibold leading-snug text-ink">{reward.name}</p>
       {reward.description ? (
-        <p className="mt-1.5 text-base leading-relaxed text-body">{reward.description}</p>
+        <RichTextView html={reward.description} className="mt-1.5 text-base leading-relaxed text-body" />
       ) : null}
       <div className="mt-4 flex items-baseline justify-between gap-4 text-base">
         <p className="num text-secondary">

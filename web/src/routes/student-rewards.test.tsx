@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react'
+import { fireEvent, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { stubFetch, problem } from '../test/fetch-stub'
 import { mountPocket } from '../test/mount-pocket'
@@ -65,11 +65,13 @@ function renderStudentRewards() {
 }
 
 describe('StudentRewards rich descriptions', () => {
-  it('renders the description sanitized: formatting visible, script absent', async () => {
+  it('renders the description sanitized in the detail sheet: formatting visible, script absent', async () => {
     stubCatalogue()
     const { container } = renderStudentRewards()
 
     expect(await screen.findByRole('heading', { name: 'Rewards' })).toBeInTheDocument()
+    fireEvent.click(await screen.findByText('Coffee voucher'))
+
     const strong = await screen.findByText('coffee')
     expect(strong.tagName).toBe('STRONG')
     expect(container.querySelector('script')).toBeNull()
