@@ -21,7 +21,7 @@ import { Button } from '../shared/ui/button'
 import { Segmented } from '../shared/ui/segmented'
 import { ExportLink } from '../shared/ui/link'
 import { BottomDialog } from '../shared/ui/dialog'
-import { SearchField } from '../shared/ui/form'
+import { ConfirmDialog, SearchField } from '../shared/ui/form'
 
 const FILTERS: { value: RedemptionStatus; label: string }[] = [
   { value: 'awaiting', label: 'Awaiting' },
@@ -54,6 +54,7 @@ export function RedemptionsRoute() {
   const [failures, setFailures] = useState<Record<number, string>>({})
   const [notice, setNotice] = useState<string | null>(null)
   const [rejectOpen, setRejectOpen] = useState(false)
+  const [deliverOpen, setDeliverOpen] = useState(false)
 
   const key = qk.redemptions(status, query)
 
@@ -87,6 +88,7 @@ listRedemptions(status, query, PAGE_SIZE, pageParam),
       setNotice(problemDetail(error, 'Nothing changed. Try again.'))
     },
     onSuccess: (result, job) => {
+      setDeliverOpen(false)
       setFailures(Object.fromEntries(result.failed.map((f) => [Number(f.id), f.detail])))
       setSelected(new Set(result.failed.map((f) => Number(f.id))))
       setNotice(summary(result, job.verb))
@@ -101,6 +103,11 @@ listRedemptions(status, query, PAGE_SIZE, pageParam),
   const ids = [...selected]
   // "+" only while more pages exist; a short final page makes the count exact.
   const countLabel = queue.hasNextPage ? `${rows.length}+` : `${rows.length}`
+  const selectedRows = rows.filter((row) => selected.has(row.redemption_id))
+  const selectedPoints = selectedRows.reduce((sum, row) => sum + row.points, 0)
+  // Points are named in the confirmation only when every selected row is
+  // among the loaded rows the total was summed from.
+  const pointsKnown = selectedRows.length === selected.size
 
   function chooseStatus(next: RedemptionStatus) {
     setStatus(next)
@@ -153,11 +160,13 @@ listRedemptions(status, query, PAGE_SIZE, pageParam),
 
       <h1 className="mt-6 text-xl">Redemptions</h1>
       <p className="mt-1 text-sub text-secondary">
-        {queue.data
-          ? awaiting
-            ? `${countLabel} ${plural(rows.length, 'redemption')} waiting, oldest first`
-            : `${countLabel} ${statusLabel(status).toLowerCase()}`
-          : 'Loading redemptions'}
+        {queue.isPlaceholderData
+          ? 'Updating…'
+          : queue.data
+            ? awaiting
+              ? `${countLabel} ${plural(rows.length, 'redemption')} waiting, oldest first`
+              : `${countLabel} ${statusLabel(status).toLowerCase()}`
+            : 'Loading redemptions'}
       </p>
 
       <div className="mt-6 flex flex-wrap items-center gap-3">
@@ -189,10 +198,13 @@ listRedemptions(status, query, PAGE_SIZE, pageParam),
         </p>
       ) : null}
 
-      <div className="mt-4 border-t border-line">
+      <div
+        aria-busy={queue.isPlaceholderData || undefined}
+        className={['mt-4 border-t border-line', queue.isPlaceholderData ? 'pointer-events-none opacity-60' : ''].join(' ')}
+      >
         {queryGate(queue, 'redemptions', { pending: <SkeletonRows /> })}
 
-        {queue.data && rows.length === 0 ? (
+        {queue.data && !queue.isPlaceholderData && rows.length === 0 ? (
           <div className="py-10">
             {query ? (
               <>
@@ -239,7 +251,7 @@ listRedemptions(status, query, PAGE_SIZE, pageParam),
           </>
         ) : null}
 
-        {queue.hasNextPage ? (
+        {!queue.isPlaceholderData && queue.hasNextPage ? (
           <div className="py-4">
             <Button
               variant="secondary"
@@ -258,11 +270,26 @@ listRedemptions(status, query, PAGE_SIZE, pageParam),
         <BulkBar
           count={selected.size}
           busy={bulk.isPending}
-          onDeliver={deliver}
+          onDeliver={() => setDeliverOpen(true)}
           onReject={() => setRejectOpen(true)}
           onClear={() => setSelected(new Set())}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={deliverOpen}
+        title={`Deliver ${selected.size} ${plural(selected.size, 'redemption')}?`}
+        description={
+          pointsKnown
+            ? `${selected.size} ${plural(selected.size, 'redemption')} will be marked delivered, totalling ${selectedPoints} ${plural(selectedPoints, 'point')}. This cannot be undone.`
+            : `${selected.size} ${plural(selected.size, 'redemption')} will be marked delivered. This cannot be undone.`
+        }
+        confirmLabel="Deliver"
+        busy={bulk.isPending}
+        error={bulk.isError ? problemDetail(bulk.error, 'Nothing changed. Try again.') : null}
+        onConfirm={deliver}
+        onClose={() => setDeliverOpen(false)}
+      />
 
       <RejectSheet
         open={rejectOpen}
@@ -367,7 +394,7 @@ function BulkBar({
       <Button variant="dangerQuiet" size="sm" disabled={busy} onClick={onReject}>
         Reject
       </Button>
-      <Button size="sm" disabled={busy} onClick={onDeliver}>
+      <Button size="sm" pending={busy} pendingLabel="Delivering" onClick={onDeliver}>
         Deliver
       </Button>
     </div>
