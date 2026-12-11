@@ -111,4 +111,32 @@ describe('CheckInRoute scan kind', () => {
     renderCheckin()
     expect(await screen.findByText("This code doesn't work")).toBeInTheDocument()
   })
+
+  it('offers retry and a way back when the code check fails transiently', async () => {
+    let attempts = 0
+    stubFetch((path, method, _body) => {
+      if (method === 'GET' && path === '/checkin/tok1') {
+        attempts += 1
+        if (attempts === 1) return problem(500, 'The corridor connection blinked', 'INTERNAL')
+        return {
+          status: 200,
+          body: {
+            valid: true,
+            course_name: 'Maths',
+            session_name: 'Class 1',
+            expires_at: '2026-12-09T10:00:00Z',
+            student: null,
+          },
+        }
+      }
+      return problem(404, 'not stubbed')
+    })
+    renderCheckin()
+    expect(await screen.findByText("This code doesn't work")).toBeInTheDocument()
+    expect(await screen.findByText('The corridor connection blinked')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Back to start' })).toHaveAttribute('href', '/')
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByLabelText('Student number')).toBeInTheDocument()
+    expect(attempts).toBe(2)
+  })
 })

@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import { formatDate, formatDateTime, formatPoints } from './format'
+import { ProblemError } from './api/client'
 import type { StudentBagRow, StudentReward } from './api/types'
 import { studentProblemCopy } from './student-copy'
 import { useStudentPocket } from './student-data'
@@ -358,8 +359,9 @@ export type PocketNeed = 'catalogue' | 'bag' | 'home'
 // while any needed snapshot loads, pocket-voiced error copy with retry when
 // one fails, and children only when ready — never a blank page. A page
 // declares which snapshots it needs (`needs`); the copy stays at the call
-// site. A signed-in Home error is not shown here: the provider redirects to
-// login instead, so it reads as pending until the redirect lands.
+// site. A signed-in Home 401 is not shown here: the provider redirects to
+// login instead, so it reads as pending until the redirect lands. Any other
+// Home failure reaches the failed state below like every other snapshot.
 export function PocketGate({
   needs,
   loading,
@@ -373,7 +375,12 @@ export function PocketGate({
 }) {
   const pocket = useStudentPocket()
   const queries = needs.map((need) => pocket[need])
-  const homeRedirecting = needs.includes('home') && pocket.home.isError
+  const homeError = pocket.home.error
+  const homeRedirecting =
+    needs.includes('home') &&
+    pocket.home.isError &&
+    homeError instanceof ProblemError &&
+    homeError.problem.status === 401
   const pending = queries.some((q) => q.isPending) || homeRedirecting
   const errored = !homeRedirecting && queries.some((q) => q.isError)
 
