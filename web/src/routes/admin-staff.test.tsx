@@ -86,11 +86,18 @@ describe('Admin staff dialogs and in-row reset', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'New account' }))
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('New account')
+    const email = within(dialog).getByLabelText('Email')
+    expect(email).toHaveFocus()
+    // Source order: Email -> Full Name -> Temporary password -> Role.
     const fullName = within(dialog).getByLabelText('Full name')
-    expect(fullName).toHaveFocus()
+    const passwordField = within(dialog).getByLabelText('Temporary password')
+    const roleField = within(dialog).getByLabelText('Role')
+    expect(email.compareDocumentPosition(fullName) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(fullName.compareDocumentPosition(passwordField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(passwordField.compareDocumentPosition(roleField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
+    fireEvent.change(email, { target: { value: 'new@example.com' } })
     fireEvent.change(fullName, { target: { value: 'New Person' } })
-    fireEvent.change(within(dialog).getByLabelText('Email'), { target: { value: 'new@example.com' } })
     fireEvent.change(within(dialog).getByLabelText('Temporary password'), { target: { value: 'password123' } })
     fireEvent.click(within(dialog).getByText('Create account').closest('button') as HTMLElement)
 

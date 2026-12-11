@@ -246,12 +246,6 @@ function StaffForm({ roles, onDone }: { roles: RoleRow[]; onDone: () => void }) 
     >
       <form ref={formRef} onSubmit={submit}>
         <div className="mt-6 grid gap-5 md:grid-cols-2">
-          <Field label="Full name" error={fields.full_name}>
-            {(id, invalid) => (
-              <TextInput id={id} invalid={invalid} value={fullName} onChange={(e) => setFullName(e.target.value)} />
-            )}
-          </Field>
-
           <Field label="Email" error={fields.email}>
             {(id, invalid) => (
               <TextInput
@@ -262,6 +256,12 @@ function StaffForm({ roles, onDone }: { roles: RoleRow[]; onDone: () => void }) 
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
               />
+            )}
+          </Field>
+
+          <Field label="Full name" error={fields.full_name}>
+            {(id, invalid) => (
+              <TextInput id={id} invalid={invalid} value={fullName} onChange={(e) => setFullName(e.target.value)} />
             )}
           </Field>
 
