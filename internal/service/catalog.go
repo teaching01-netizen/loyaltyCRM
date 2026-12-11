@@ -13,8 +13,8 @@ import (
 // and the search field sit on.
 // Consumer interfaces for Catalog: exactly the repository methods it calls.
 type catalogCourses interface {
-	List(ctx context.Context, q string, limit int, includeArchived ...bool) ([]store.CourseRow, error)
-	Count(ctx context.Context, q string, includeArchived ...bool) (int, error)
+	List(ctx context.Context, f store.CourseListFilter) ([]store.CourseRow, error)
+	Count(ctx context.Context, f store.CourseListFilter) (int, error)
 	ByID(ctx context.Context, id int64) (domain.Course, []domain.Session, error)
 }
 
@@ -53,15 +53,44 @@ type CourseList struct {
 	Truncated bool
 }
 
+// CourseFilter is the course list's filter, mirrored from the store.
+// Status nil means any status (IncludeArchived decides); From/To bound the
+// cycle start date, inclusive.
+type CourseFilter struct {
+	Query           string
+	Limit           int
+	IncludeArchived bool
+	Status          *bool
+	From            *time.Time
+	To              *time.Time
+}
+
 // Courses lists courses matching a search. Admin screens pass includeArchived so
 // a coordinator can find and reactivate one; every staff-facing list does not.
 func (c *Catalog) Courses(ctx context.Context, query string, limit int, includeArchived ...bool) (CourseList, error) {
-	rows, err := c.courses.List(ctx, query, limit, includeArchived...)
+	return c.CoursesFiltered(ctx, CourseFilter{
+		Query:           query,
+		Limit:           limit,
+		IncludeArchived: len(includeArchived) > 0 && includeArchived[0],
+	})
+}
+
+// CoursesFiltered lists courses matching a filtered search.
+func (c *Catalog) CoursesFiltered(ctx context.Context, f CourseFilter) (CourseList, error) {
+	storeFilter := store.CourseListFilter{
+		Query:           f.Query,
+		Limit:           f.Limit,
+		IncludeArchived: f.IncludeArchived,
+		Status:          f.Status,
+		From:            f.From,
+		To:              f.To,
+	}
+	rows, err := c.courses.List(ctx, storeFilter)
 	if err != nil {
 		return CourseList{}, errs.Internal(err)
 	}
 
-	total, err := c.courses.Count(ctx, query, includeArchived...)
+	total, err := c.courses.Count(ctx, storeFilter)
 	if err != nil {
 		return CourseList{}, errs.Internal(err)
 	}

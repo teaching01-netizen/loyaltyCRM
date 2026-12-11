@@ -55,6 +55,132 @@ describe('AdminCourses rows', () => {
     expect(screen.getByRole('link', { name: 'Open room' })).toHaveAttribute('href', '/rooms/42')
     expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Archive/ })).toBeInTheDocument()
+    // The row names the teacher, the derived cycle, and the enrolment count.
+    const rowText = name.parentElement?.textContent ?? ''
+    expect(rowText).toContain('Pi Johm')
+    expect(rowText).toContain('6 enrolled')
+    expect(rowText).toContain('In cycle')
+    const pill = screen.getByText('Active', { selector: 'span.rounded-pill' })
+    expect(pill.className).toContain('rounded-pill')
+    expect(pill.className).toContain('bg-tealsoft')
+    expect(pill.className).toContain('text-tealdeep')
+  })
+
+  it('shows an inactive course with the Inactive pill, no-teacher marker, and ended cycle', async () => {
+    stubFetch((path, method) => {
+      if (method === 'GET' && path.startsWith('/courses')) {
+        return {
+          status: 200,
+          body: {
+            courses: [
+              {
+                course_id: 9,
+                name: 'Old Course',
+                cycle_start: '2025-01-06',
+                cycle_end: '2025-03-02',
+                cycle_state: 'ended',
+                enrolled: 0,
+                is_active: false,
+              },
+            ],
+            total: 1,
+            truncated: false,
+          },
+        }
+      }
+      return problem(404, 'not stubbed')
+    })
+    renderAdminCourses()
+
+    const name = await screen.findByRole('link', { name: /Old Course/ })
+    const rowText = name.parentElement?.textContent ?? ''
+    expect(rowText).toContain('No teacher')
+    expect(rowText).toContain('Ended')
+    const pill = screen.getByText('Inactive', { selector: 'span.rounded-pill' })
+    expect(pill.className).toContain('rounded-pill')
+    expect(pill.className).toContain('bg-subtle')
+    expect(pill.className).toContain('text-secondary')
+    expect(pill.className).not.toContain('bg-tealsoft')
+    expect(screen.getByRole('button', { name: /Restore/ })).toBeInTheDocument()
+  })
+
+  it('sends status and cycle-start range filters to the list endpoint', async () => {
+    const { calls } = stubFetch((path, method) => {
+      if (method === 'GET' && path.startsWith('/courses')) {
+        return { status: 200, body: { courses: [], total: 0, truncated: false } }
+      }
+      return problem(404, 'not stubbed')
+    })
+    renderAdminCourses()
+    await screen.findByLabelText('Status')
+
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'inactive' } })
+    await waitFor(() =>
+      expect(calls.some((call) => call.path.includes('status=inactive'))).toBe(true),
+    )
+
+    fireEvent.change(screen.getByLabelText('Starts from'), { target: { value: '2026-12-01' } })
+    await waitFor(() =>
+      expect(calls.some((call) => call.path.includes('from=2026-12-01'))).toBe(true),
+    )
+
+    await screen.findByText('No courses match these filters.')
+    fireEvent.change(screen.getByLabelText('Starts to'), { target: { value: '2026-12-31' } })
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (call) =>
+            call.path.includes('status=inactive') &&
+            call.path.includes('from=2026-12-01') &&
+            call.path.includes('to=2026-12-31'),
+        ),
+      ).toBe(true),
+    )
+  })
+
+  it('orders the new-course form Active first, Starts and Ends on one row, participation limit last', async () => {
+    stubFetch((path, method) => {
+      if (method === 'GET' && path.startsWith('/courses')) {
+        return { status: 200, body: { courses: [], total: 0, truncated: false } }
+      }
+      if (method === 'GET' && path.startsWith('/campaigns')) {
+        return { status: 200, body: { campaigns: [] } }
+      }
+      if (method === 'GET' && path.startsWith('/teachers')) {
+        return { status: 200, body: { teachers: [] } }
+      }
+      return problem(404, 'not stubbed')
+    })
+    renderAdminCourses()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'New course' }))
+    const dialog = await screen.findByRole('dialog', { name: /New course/ })
+
+    const expected = [
+      'Active',
+      'Name',
+      'Detail',
+      'Starts',
+      'Ends',
+      'Course image',
+      'Teacher',
+      'Enrolment campaign',
+      'Attendance campaign',
+      'Other campaigns',
+      'Classes',
+      'Participation limit',
+    ]
+    const labels = Array.from(dialog.querySelectorAll('label'))
+      .map((el) => el.textContent?.trim() ?? '')
+      .filter((text) => expected.includes(text))
+    expect(labels).toEqual(expected)
+
+    // Starts and Ends share one two-column row container.
+    const starts = within(dialog).getByLabelText('Starts')
+    const ends = within(dialog).getByLabelText('Ends')
+    const row = starts.closest('div.grid-cols-2')
+    expect(row).not.toBeNull()
+    expect(ends.closest('div.grid-cols-2')).toBe(row)
   })
 
   it('opens Edit in a dialog with the clicked course values, then the next course without stale campaign preselect', async () => {
@@ -137,9 +263,11 @@ describe('AdminCourses rows', () => {
     )
     expect(within(dialog).getByLabelText('Enrolment campaign')).toHaveValue('21')
     expect(within(dialog).getByLabelText('Teacher')).toHaveValue('t1')
+    // Active is the first checkbox now; the Other-campaign boxes follow it.
     const otherCheckboxes = within(dialog).getAllByRole('checkbox')
     expect(otherCheckboxes[0]).toBeChecked()
-    expect(otherCheckboxes[1]).not.toBeChecked()
+    expect(otherCheckboxes[1]).toBeChecked()
+    expect(otherCheckboxes[2]).not.toBeChecked()
     await waitFor(() => expect(within(dialog).getByLabelText('Name')).toHaveFocus())
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
@@ -156,8 +284,9 @@ describe('AdminCourses rows', () => {
     )
     expect(within(second).getByLabelText('Enrolment campaign')).toHaveValue('')
     const secondCheckboxes = within(second).getAllByRole('checkbox')
-    expect(secondCheckboxes[0]).not.toBeChecked()
+    expect(secondCheckboxes[0]).toBeChecked()
     expect(secondCheckboxes[1]).not.toBeChecked()
+    expect(secondCheckboxes[2]).not.toBeChecked()
     expect(within(second).getByRole('button', { name: /Save course/ })).not.toBeDisabled()
   })
 })

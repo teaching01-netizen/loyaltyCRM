@@ -12,10 +12,19 @@ import type {
 // surfaces. Query keys and invalidation stay with the screens (qk registry);
 // these functions own only the wire conversation.
 
-export function listCourses(params?: { q?: string; includeArchived?: boolean }) {
+export function listCourses(params?: {
+  q?: string
+  includeArchived?: boolean
+  status?: 'active' | 'inactive'
+  from?: string
+  to?: string
+}) {
   const qs = new URLSearchParams()
   if (params?.q) qs.set('q', params.q)
   if (params?.includeArchived) qs.set('include_archived', 'true')
+  if (params?.status) qs.set('status', params.status)
+  if (params?.from) qs.set('from', params.from)
+  if (params?.to) qs.set('to', params.to)
   const suffix = qs.toString() ? `?${qs}` : ''
   return api<CourseList>(`/courses${suffix}`)
 }
