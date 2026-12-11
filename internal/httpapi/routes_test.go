@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -171,4 +172,69 @@ func TestCampaignAwardTakesCampaignPermission(t *testing.T) {
 		return
 	}
 	t.Fatal("the campaign award route is not in the staff table")
+}
+
+// staffRoutesWithoutPermission lists every staff route deliberately mounted
+// with permission "". Scope is the staff group only (Server.staffRoutes, the
+// same table TestCampaignAwardTakesCampaignPermission reads): walking the
+// built router cannot see a route's permission, and student, public, health
+// and auth routes are gated by their own session/token doors rather than a
+// staff permission, so they are out of scope here. A staff route added with
+// permission "" fails TestStaffRoutesWithoutPermissionAreAllowlisted until
+// it is given a permission or listed here with a reason. Deliberately absent:
+// the student ledger and adjustments, gated on domain.PermPoint (frozen
+// authz decision, docs/superpowers/plans/2026-12-11-cleanup-contracts.md).
+var staffRoutesWithoutPermission = map[string]string{
+	"GET /courses":                         "course catalogue read for any staff session",
+	"GET /courses/{courseID}":              "course read for any staff session",
+	"POST /media":                          "handler checks the course-or-reward permission; either catalogue may upload",
+	"GET /templates/{kind}":                "handler checks the per-kind import permission its import route carries",
+	"GET /account/sessions":                "caller's own sessions only",
+	"DELETE /account/sessions/{sessionID}": "revokes a caller's own session only",
+
+	// Room-adjacent session traffic: session-scoped staff actions, frozen
+	// authz decision. The staff session and CSRF token are the gate.
+	"GET /sessions/{sessionID}":                         "room-adjacent session traffic",
+	"POST /sessions/{sessionID}/open":                   "room-adjacent session traffic",
+	"POST /sessions/{sessionID}/close":                  "room-adjacent session traffic",
+	"POST /sessions/{sessionID}/qr/rotate":              "room-adjacent session traffic",
+	"POST /sessions/{sessionID}/qr/restart":             "room-adjacent session traffic",
+	"GET /sessions/{sessionID}/stream":                  "room-adjacent session traffic",
+	"POST /sessions/{sessionID}/awards":                 "room-adjacent session traffic (in-room award)",
+	"POST /awards/{entryID}/correct":                    "room-adjacent session traffic (award correction)",
+	"GET /sessions/{sessionID}/absences":                "room-adjacent session traffic",
+	"GET /sessions/{sessionID}/absences.csv":            "room-adjacent session traffic",
+	"POST /sessions/{sessionID}/checkins/manual":        "room-adjacent session traffic",
+	"DELETE /sessions/{sessionID}/checkins/{studentID}": "room-adjacent session traffic",
+	"PUT /sessions/{sessionID}/absences/{studentID}":    "room-adjacent session traffic",
+
+	"GET /students": "student list read for any staff session (frozen authz decision; ledger and adjustments take PermPoint)",
+}
+
+// TestStaffRoutesWithoutPermissionAreAllowlisted fails when a staff route
+// carries permission "" without a listed reason, and when an allowlist entry
+// no longer matches a ""-permission staff route (it gained a permission or
+// was removed, so the stale entry must go).
+func TestStaffRoutesWithoutPermissionAreAllowlisted(t *testing.T) {
+	seen := make(map[string]struct{})
+	for _, ro := range (&Server{}).staffRoutes() {
+		if ro.permission != "" {
+			continue
+		}
+		key := ro.method + " " + ro.pattern
+		seen[key] = struct{}{}
+		reason, ok := staffRoutesWithoutPermission[key]
+		if !ok {
+			t.Errorf("staff route %s has no permission and is not allowlisted: give it a permission or list it in staffRoutesWithoutPermission with a reason", key)
+			continue
+		}
+		if strings.TrimSpace(reason) == "" {
+			t.Errorf("allowlisted staff route %s has no reason", key)
+		}
+	}
+	for key := range staffRoutesWithoutPermission {
+		if _, ok := seen[key]; !ok {
+			t.Errorf("allowlist entry %s no longer matches a staff route with permission \"\"; remove it or re-check the route's permission", key)
+		}
+	}
 }

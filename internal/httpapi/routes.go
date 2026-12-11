@@ -215,9 +215,9 @@ func (s *Server) staffRoutes() []route {
 		{http.MethodPut, "/sessions/{sessionID}/absences/{studentID}", s.handleNoteAbsence, ""},
 
 		{http.MethodGet, "/students", s.handleStudents, ""},
-		{http.MethodGet, "/students/{studentID}/ledger", s.handleLedger, ""},
-		{http.MethodGet, "/students/{studentID}/ledger.csv", s.handleLedgerCSV, ""},
-		{http.MethodPost, "/students/{studentID}/adjustments", s.handleAdjustment, ""},
+		{http.MethodGet, "/students/{studentID}/ledger", s.handleLedger, domain.PermPoint},
+		{http.MethodGet, "/students/{studentID}/ledger.csv", s.handleLedgerCSV, domain.PermPoint},
+		{http.MethodPost, "/students/{studentID}/adjustments", s.handleAdjustment, domain.PermPoint},
 
 		{http.MethodGet, "/rewards", s.handleRewards, domain.PermReward},
 		{http.MethodPost, "/rewards", s.handleCreateReward, domain.PermReward},
