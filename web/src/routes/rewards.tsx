@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { textLinkClass } from '../shared/ui/link'
@@ -9,6 +9,7 @@ import type { Reward } from '../shared/api/types'
 import { formatDate, plural } from '../shared/format'
 import { queryGate } from '../shared/ui/async'
 import { Button } from '../shared/ui/button'
+import { BottomDialog } from '../shared/ui/dialog'
 import { chipClass } from '../shared/ui/chip'
 import { ImageUploadField } from '../shared/ui/file-controls'
 import { Checkbox, Field, FormActions, FormError, SearchField, TextArea, TextInput, useEntityForm } from '../shared/ui/form'
@@ -19,6 +20,8 @@ export function RewardsRoute() {
   const [query, setQuery] = useState('')
   const [editing, setEditing] = useState<Reward | null>(null)
   const [creating, setCreating] = useState(false)
+  const [formPending, setFormPending] = useState(false)
+  const formRef = useRef<HTMLFormElement>(null)
   const me = useQuery(meQuery)
   const canRedeem = me.data?.permissions.includes('redemption') ?? false
   const canReward = me.data?.permissions.includes('reward') ?? false
@@ -28,6 +31,23 @@ export function RewardsRoute() {
     queryFn: () => listRewards(query),
     placeholderData: keepPreviousData,
   })
+
+  // nextOrdering must come from the whole catalogue, not the searched
+  // subset: deriving it from a filtered list can mint a duplicate
+  // ordering while a search is showing only low-ordered rewards.
+  const allRewards = useQuery({
+    queryKey: qk.rewards(''),
+    queryFn: () => listRewards(''),
+  })
+  const nextOrdering =
+    (allRewards.data?.rewards.reduce((max, r) => Math.max(max, r.ordering), 0) ?? 0) + 1
+
+  const formOpen = creating || editing !== null
+  const closeForm = () => {
+    setCreating(false)
+    setEditing(null)
+    setFormPending(false)
+  }
 
   return (
     <section>
@@ -49,6 +69,7 @@ export function RewardsRoute() {
             onClick={() => {
               setCreating(true)
               setEditing(null)
+              setFormPending(false)
             }}
           >
             New reward
@@ -56,15 +77,29 @@ export function RewardsRoute() {
         ) : null}
       </div>
 
-      {creating || editing ? (
-        <RewardForm
-          reward={editing}
-          nextOrdering={(rewards.data?.rewards.reduce((max, r) => Math.max(max, r.ordering), 0) ?? 0) + 1}
-          onDone={() => {
-            setCreating(false)
-            setEditing(null)
+      {formOpen ? (
+        <BottomDialog
+          open
+          onOpenChange={(next) => {
+            if (!next && !formPending) {
+              closeForm()
+            }
           }}
-        />
+          title={editing ? 'Edit reward' : 'New reward'}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault()
+            formRef.current?.querySelector<HTMLInputElement>('[data-first-field]')?.focus()
+          }}
+        >
+          <RewardForm
+            key={editing?.reward_id ?? 'new'}
+            reward={editing}
+            nextOrdering={nextOrdering}
+            formRef={formRef}
+            onPendingChange={setFormPending}
+            onDone={closeForm}
+          />
+        </BottomDialog>
       ) : null}
 
       <div className="mt-6 max-w-search">
@@ -102,6 +137,7 @@ export function RewardsRoute() {
                   ? () => {
                       setEditing(reward)
                       setCreating(false)
+                      setFormPending(false)
                     }
                   : undefined
               }
@@ -228,10 +264,14 @@ function stateLabel(reward: Reward): string {
 function RewardForm({
   reward,
   nextOrdering,
+  formRef,
+  onPendingChange,
   onDone,
 }: {
   reward: Reward | null
   nextOrdering: number
+  formRef: RefObject<HTMLFormElement | null>
+  onPendingChange: (pending: boolean) => void
   onDone: () => void
 }) {
   const queryClient = useQueryClient()
@@ -265,12 +305,12 @@ function RewardForm({
     },
   })
 
+  useEffect(() => {
+    onPendingChange(pending)
+  }, [pending, onPendingChange])
+
   return (
-    <form
-      className="mt-6 rounded-lg border border-line bg-surface p-6"
-      onSubmit={submit}
-    >
-      <h2 className="text-md font-semibold text-ink">{reward ? 'Edit reward' : 'New reward'}</h2>
+    <form ref={formRef} onSubmit={submit}>
 
       {imageUrl.trim() ? (
         <img
@@ -285,7 +325,7 @@ function RewardForm({
         <div className="md:col-span-2">
           <Field label="Name" error={fields.name}>
             {(id, invalid) => (
-              <TextInput id={id} invalid={invalid} value={name} onChange={(e) => setName(e.target.value)} />
+              <TextInput data-first-field id={id} invalid={invalid} value={name} onChange={(e) => setName(e.target.value)} />
             )}
           </Field>
         </div>
@@ -352,7 +392,15 @@ function RewardForm({
 
       <div className="mt-6 space-y-4">
         <FormError message={error} />
-        <FormActions submitLabel={reward ? 'Save reward' : 'Create reward'} busy={pending} onCancel={onDone} />
+        <FormActions
+          submitLabel={reward ? 'Save reward' : 'Create reward'}
+          busy={pending}
+          onCancel={() => {
+            if (!pending) {
+              onDone()
+            }
+          }}
+        />
       </div>
     </form>
   )
