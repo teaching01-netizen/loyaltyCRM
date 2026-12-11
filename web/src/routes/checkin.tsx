@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { useParams, useSearchParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { animate, MotionConfig, motion, useMotionValue, useReducedMotion, useTransform } from 'motion/react'
+import { problemDetail } from '../shared/api/client'
 import { formatPoints } from '../shared/format'
 import { studentProblemCopy } from '../shared/student-copy'
 import { StudentPocketProvider, useStudentPocket } from '../shared/student-data'
@@ -49,8 +50,19 @@ function CheckInScreen() {
         <div className="mt-10">
           <h1 className="text-xl font-semibold tracking-tight text-ink">This code doesn't work</h1>
           <p className="mt-2.5 text-base leading-relaxed text-body">
-            {studentProblemCopy(info.error, 'Ask your teacher for a new code')}
+            {studentProblemCopy(info.error, problemDetail(info.error, 'Ask your teacher for a new code'))}
           </p>
+          <div className="mt-6">
+            <PrimaryButton type="button" onClick={() => void info.refetch()}>
+              <span>Try again</span>
+            </PrimaryButton>
+            <Link
+              to="/"
+              className="mt-3 flex h-pocket-control items-center justify-center rounded-xl border border-line bg-surface text-base font-medium text-ink transition-colors duration-140 hover:border-muted"
+            >
+              Back to start
+            </Link>
+          </div>
         </div>
       </Shell>
     )

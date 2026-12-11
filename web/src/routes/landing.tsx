@@ -3,7 +3,7 @@ import { Navigate, Link, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { meQuery } from '../shared/api/ops/session'
 import { QrScanner } from '../shared/ui/qr-scanner'
-import { LandingSpot, QrIcon, StudentShell, WarwickLogo } from '../shared/ui/student'
+import { LandingSpot, QrIcon, Skeleton, StudentShell, WarwickLogo } from '../shared/ui/student'
 
 // The front door. A student standing in a corridor with a phone is the person
 // this product is for, so the front door is theirs and it says one thing: scan
@@ -16,6 +16,16 @@ export function LandingRoute() {
   const me = useQuery({ ...meQuery, retry: false })
   const navigate = useNavigate()
   const [scanning, setScanning] = useState(false)
+
+  if (me.isPending) {
+    return (
+      <StudentShell>
+        <Skeleton className="mt-8 h-7 w-48" />
+        <Skeleton className="mt-3 h-5 w-64" />
+        <Skeleton className="mt-10 h-pocket-control w-full rounded-xl" />
+      </StudentShell>
+    )
+  }
 
   if (me.data) {
     return <Navigate to="/courses" replace />

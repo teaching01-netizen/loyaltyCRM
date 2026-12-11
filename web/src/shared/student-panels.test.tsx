@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { stubFetch, problem } from '../test/fetch-stub'
 import { mountPocket } from '../test/mount-pocket'
 import { PocketGate, RewardsPanel, BagPanel } from './student-panels'
+import { useStudentHomeInterest, useStudentPocket } from './student-data'
 import type { StudentBagRow } from './api/types'
 
 const CATALOGUE = {
@@ -20,6 +21,16 @@ const ROW: StudentBagRow = {
   points: 150,
   status: 'awaiting',
   at: '2026-12-09T00:00:00Z',
+}
+
+function HomeInterest() {
+  useStudentHomeInterest()
+  return null
+}
+
+function HomeErrorProbe() {
+  const { home } = useStudentPocket()
+  return <p>{home.isError ? 'home-errored' : 'home-not-errored'}</p>
 }
 
 function ui(children: ReactNode) {
@@ -128,5 +139,59 @@ describe('BagPanel', () => {
     await waitFor(() =>
       expect(calls.some((c) => c.method === 'POST' && c.path === '/student/redeem')).toBe(true),
     )
+  })
+})
+
+describe('PocketGate home', () => {
+  it('shows the failed state for a non-401 home error and retries', async () => {
+    let attempts = 0
+    stubFetch((path, method, body) => {
+      if (method === 'GET' && path === '/student/me') {
+        attempts += 1
+        if (attempts === 1) return problem(500, 'boom')
+        return {
+          status: 200,
+          body: { student: { student_id: 's1', wcode: 'W1', full_name: 'T', balance: 240 }, classes: [] },
+        }
+      }
+      return reads(240, [])(path, method, body)
+    })
+    ui(
+      <>
+        <HomeInterest />
+        <PocketGate needs={['home']} loading="Loading home" failed="Home couldn't load">
+          <p>Home content</p>
+        </PocketGate>
+      </>,
+    )
+    expect(await screen.findByText("Home couldn't load")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('Home content')).toBeInTheDocument()
+    expect(attempts).toBe(2)
+  })
+
+  it('keeps masking a 401 home error as pending while the redirect lands', async () => {
+    stubFetch((path, method, body) => {
+      if (method === 'GET' && path === '/student/me')
+        return problem(401, 'unauthenticated', 'UNAUTHENTICATED')
+      return reads(240, [])(path, method, body)
+    })
+    ui(
+      <>
+        <HomeInterest />
+        <HomeErrorProbe />
+        <PocketGate needs={['home']} loading="Loading home" failed="Home couldn't load">
+          <p>Home content</p>
+        </PocketGate>
+      </>,
+    )
+    // The probe proves the home error has settled; the gate must still
+    // read as pending (the provider is redirecting to login), never the
+    // failed state.
+    expect(await screen.findByText('home-errored')).toBeInTheDocument()
+    expect(screen.getByText('Loading home')).toBeInTheDocument()
+    expect(screen.queryByText("Home couldn't load")).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Home content')).not.toBeInTheDocument()
   })
 })
