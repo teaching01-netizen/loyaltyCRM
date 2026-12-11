@@ -1,5 +1,10 @@
 /* The token layer, expressed for Tailwind v4.
  *
+ * Direction (2026-12-09, owner request): match the source Warwick admin
+ * look — INSPINIA palette (charcoal rail, brand blue #3A83F7, Open Sans,
+ * small radii, light headings) — inside this token system. Blue-deep is
+ * a darker shade of the brand blue so text-grade uses keep AA contrast.
+ *
  * These are the values in docs/design/tokens.css. There is one source of truth:
  * this block. A component with a hex value in it is a bug.
  *
@@ -11,60 +16,207 @@
 
 @theme {
   /* Two hues. Everything else is a gray. */
-  --color-canvas: #fbfbfd;
+  --color-canvas: #f3f3f4;
   --color-surface: #ffffff;
-  --color-subtle: #f5f5f7;
-  --color-line: #e6e6eb;
-  --color-muted: #86868b;
-  --color-body: #424245;
-  --color-ink: #1d1d1f;
+  --color-subtle: #f3f3f4;
+  --color-line: #e7eaec;
+  --color-muted: #767676;
+  /* Pocket secondary text that must be read at corridor distance:
+     5.8:1 on canvas (AA at 13px), still well quieter than body 9.7:1.
+     Muted stays for decoration and the checked-in recession. */
+  --color-secondary: #676a6c;
+  --color-body: #676a6c;
+  --color-ink: #555555;
 
-  /* Interactive. Only for something pressable or live. Brand teal carries
-     this role: the exact house teal for fills, a deep shade of the same hue
-     for text and focus (AA-comppliant on white). */
-  --color-teal: #1c8faa;
-  --color-tealdeep: #0e6b84;
-  --color-tealdark: #0a5569;
-  --color-tealsoft: #e3f2f5;
+  /* Interactive. Only for something pressable or live. Brand blue carries
+     this role: the exact #3A83F7 for fills, deep shades of the same hue
+     for text, focus and hover (AA-compliant on white). Token names keep
+     the legacy teal names; the hue is blue everywhere now. */
+  --color-teal: #3a83f7;
+  --color-tealdeep: #0f62c4;
+  --color-tealdark: #0b4ea6;
+  --color-tealsoft: #eaf2fe;
+
+  /* Source-admin chrome: the charcoal icon rail and its active wash. */
+  --color-rail: #404040;
+  --color-railactive: #595959;
+  --color-railtxt: #a7b1c2;
 
   /* Stops. Only for destructive and error. */
   --color-red: #c62f4d;
   --color-redsoft: #fbe9ee;
 
+
   /* The platform's own faces. Thai falls to the OS Thai face:
      Thonburi on Apple, Leelawadee UI on Windows, Noto Sans Thai on Android. */
-  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text",
-    "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display",
-    "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-ui: "Open Sans", "Helvetica Neue", Helvetica, Arial, -apple-system, "Segoe UI", Roboto, system-ui, sans-serif;
+  --font-display: "Open Sans", "Helvetica Neue", Helvetica, Arial, -apple-system, "Segoe UI", Roboto, system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
 
   /* Apple's scale, 11 to 48. */
-  --text-xs: 0.6875rem;
-  --text-sm: 0.75rem;
-  --text-sub: 0.8125rem;
-  --text-base: 0.9375rem;
-  --text-md: 1.0625rem;
-  --text-lg: 1.25rem;
+  --text-xs: 0.625rem;
+  --text-sm: 0.6875rem;
+  --text-sub: 0.75rem;
+  --text-base: 0.8125rem;
+  --text-md: 0.9375rem;
+  --text-lg: 1.0625rem;
   --text-xl: 1.5rem;
   --text-2xl: 2rem;
   --text-display: 3rem;
 
   /* One radius scale. The QR image is the only 0-radius object. */
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-xl: 20px;
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --radius-lg: 6px;
+  --radius-xl: 10px;
+  /* Pocket cards sit one step softer than desk cards (06 section 3);
+     the sheet's top corners take the last step. These pin Tailwind's
+     defaults into the token scale so no component invents a radius. */
+  --radius-2xl: 1rem;
+  --radius-3xl: 1.5rem;
+  --radius-pill: 980px;
 
-  /* A spring, approximated. Settles without overshoot and starts fast. */
+  /* The loud numbers, as type tokens instead of arbitrary sizes. */
+  --text-wallet: 2.75rem; /* 44px balance on student home */
+  --text-hero: 3.5rem; /* 56px balance inside the dark wallet hero (Home only) */
+  --text-moment: 4.75rem; /* 76px earned number on check-in arrival */
+
+  /* Elevation (5-step Step 3): hairline first, shadow only where a
+     surface genuinely floats. Card replaces the inline 0.04/0.05
+     variants; float is doc 01's one floating shadow. */
+  --shadow-card: 0 1px 3px rgb(0 0 0 / 0.05);
+  --shadow-control: 0 1px 2px rgb(0 0 0 / 0.05);
+  --shadow-float: 0 8px 24px rgb(0 0 0 / 0.08);
+  --shadow-sheet: 0 12px 32px rgb(0 0 0 / 0.12);
+  --shadow-tabbar: 0 -1px 0 rgb(0 0 0 / 0.02);
+
+  /* Stacking ladder, replacing raw z-10..z-50. Toast and scanner sit
+     above sheets on purpose: an undo notice and the camera must win. */
+  --z-index-tabs: 10;
+  --z-index-header: 20;
+  --z-index-overlay: 30;
+  --z-index-dialog: 40;
+  --z-index-sheet: 50;
+  --z-index-toast: 60;
+  --z-index-scanner: 70;
+
+  /* Recurring layout widths, replacing max-w-[...] arbitrary values. */
+  --container-pocket: 26rem;
+  --container-sheet: 28rem;
+  --container-dialog: 32rem;
+  --container-narrow: 40rem;
+  --container-account: 42rem;
+  --container-content: 64rem;
+  --container-search: 24rem;
+  --container-search-sm: 20rem;
+
+  /* Control heights that are not on the spacing scale. */
+  --height-touch: 2.75rem; /* 44px minimum touch target */
+  --width-touch: 2.75rem;
+  --height-pocket-control: 3.25rem; /* 52px pocket primary/input */
+  --width-sidebar: 4.375rem;
+
+  /* Critically damped spring approximation (damping 1.0): starts fast, settles without overshoot. */
   --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+
+  /* Dialog travel (Step 5 motion policy): entrances ride the spring
+     curve, exits ease in faster. Colour/state feedback stays at the
+     140ms button/input transitions; travel is the only place longer
+     durations live. Keyframes are plain CSS below the @theme block. */
+  --animate-fade-in: fade-in 200ms cubic-bezier(0.32, 0.72, 0, 1);
+  --animate-fade-out: fade-out 140ms cubic-bezier(0.7, 0, 0.84, 0);
+  --animate-dialog-in: dialog-in 300ms cubic-bezier(0.32, 0.72, 0, 1);
+  --animate-dialog-out: dialog-out 180ms cubic-bezier(0.7, 0, 0.84, 0);
+  --animate-rise-in: rise-in 220ms cubic-bezier(0.32, 0.72, 0, 1);
+  --animate-balance-in: balance-in 160ms ease-out;
+  --animate-check-draw: check-draw 240ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  --animate-badge-pop: badge-pop 260ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  --animate-mig-bar: mig-bar 1.4s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+  --animate-mig-pulse: mig-pulse 1.6s ease-in-out infinite;
 
   /* Three breakpoints, not modes. */
   --breakpoint-md: 48rem;
   --breakpoint-lg: 64rem;
 }
 
+/* Translucent chrome over scrolling content (doc 01 section 6). The
+   pocket sheet and tab bar deliberately stay solid: blur over scrolling
+   content repaints every frame on low-end phones. */
+@utility material-chrome {
+  background-color: var(--material-chrome);
+  -webkit-backdrop-filter: var(--material-blur);
+  backdrop-filter: var(--material-blur);
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes dialog-in {
+  /* A bottom sheet enters from the bottom edge, not from mid-air,
+     and exits along the same path (spatial consistency). */
+  from { opacity: 0; transform: translateY(100%); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes dialog-out {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(100%); }
+}
+
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes balance-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes check-draw {
+  /* Presence check: stroke draws itself when a row flips to checked-in.
+     Dash length covers the tick path; both keyframes keep it set so the
+     final state persists without a fill-mode surprise. */
+  from { stroke-dashoffset: 20; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes badge-pop {
+  from { transform: scale(0.6); }
+  to { transform: scale(1); }
+}
+
+@keyframes mig-bar {
+  /* Indeterminate job progress: a 30% segment sweeping the track.
+     Transform-only, linear-ish constant motion; the global
+     reduced-motion rule collapses it to a static segment. */
+  from { transform: translateX(-120%); }
+  to { transform: translateX(340%); }
+}
+
+@keyframes mig-pulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.82); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
 @layer base {
+  :root {
+    /* Materials (doc 01 section 6). Wired into chrome utilities in the
+       depth pass; named here so reduced-transparency and higher-contrast
+       fallbacks have one place to land. */
+    --material-chrome: #ffffff;
+    --material-sheet: rgb(255 255 255 / 0.86);
+    --material-blur: none;
+    --material-edge: rgb(255 255 255 / 0.6);
+  }
+
   html {
     -webkit-text-size-adjust: 100%;
     font: 100% / 1.47 var(--font-ui);
@@ -86,7 +238,7 @@
     margin: 0;
     color: var(--color-ink);
     font-family: var(--font-display);
-    font-weight: 590;
+    font-weight: 300;
     line-height: 1.18;
     letter-spacing: -0.01em;
   }
@@ -97,13 +249,29 @@
     cursor: pointer;
   }
 
-  /* Feedback on the press, not the release. */
-  button {
+  /* Feedback on the press, not the release: respond on pointer-down,
+     commit on up. Buttons scale on :active; this base transition
+     smooths raw buttons that carry no transition utility, and any
+     utility with its own transition list wins over it. Links dim on
+     :active because hover never fires on touch. touch-action:
+     manipulation removes double-tap zoom delay on every pressable. */
+  button,
+  a,
+  [role='button'] {
     -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+
+  button:not(:disabled) {
+    transition: transform 140ms var(--ease-spring);
   }
 
   button:active:not(:disabled) {
     transform: scale(0.97);
+  }
+
+  a:active {
+    opacity: 0.7;
   }
 
   :focus-visible {
@@ -140,6 +308,37 @@
   }
 
   button:active:not(:disabled) {
+    /* Reduced motion keeps the press cue, as a dim instead of a scale. */
     transform: none;
+    opacity: 0.7;
   }
 }
+/* Frostier surfaces when transparency is reduced: solid fills, no blur. */
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --material-chrome: var(--color-surface);
+    --material-sheet: var(--color-surface);
+    --material-blur: none;
+  }
+
+  *,
+  *::before,
+  *::after {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+/* Near-solid surfaces with a defined border when more contrast is
+   requested. Unlayered on purpose: these override the layered @theme
+   token definitions (doc 01 section 6, docs/design/tokens.css). */
+@media (prefers-contrast: more) {
+  :root {
+    --color-line: #b9b9c0;
+    --color-muted: #5a5a5f;
+    --color-secondary: #4a4a4f;
+    --material-chrome: var(--color-surface);
+    --material-blur: none;
+  }
+}
+

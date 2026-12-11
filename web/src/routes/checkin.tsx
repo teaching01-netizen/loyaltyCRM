@@ -1,23 +1,22 @@
 import { useEffect, useState } from 'react'
-import { useParams } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { animate, motion, useMotionValue, useReducedMotion, useTransform } from 'motion/react'
-import { api, post } from '../shared/api/client'
-import { qk } from '../shared/api/keys'
+import { useParams, useSearchParams } from 'react-router-dom'
+import { animate, MotionConfig, motion, useMotionValue, useReducedMotion, useTransform } from 'motion/react'
 import { formatPoints } from '../shared/format'
-import type { CheckInInfo, PublicCheckIn, StudentIdentity } from '../shared/api/types'
-import { problemInThai } from '../shared/student-copy'
-import { useStudentData, type StudentSurface } from '../shared/student-data'
-import { BagPanel, nearestRewardOf, RewardsPanel } from '../shared/student-panels'
+import { studentProblemCopy } from '../shared/student-copy'
+import { StudentPocketProvider, useStudentPocket } from '../shared/student-data'
+import { BagPanel, PocketGate, RewardsPanel } from '../shared/student-panels'
 import {
   Avatar,
-  BalanceNumber,
+  BagIcon,
   BrandMark,
+  GiftIcon,
   CheckBadge,
   ErrorBanner,
   Field,
+  PointsPill,
   PrimaryButton,
   ProgressBar,
+  QrIcon,
   Skeleton,
   StudentShell,
   UserIcon,
@@ -33,42 +32,24 @@ type View = 'checkin' | 'rewards' | 'bag'
 // students, so the page is Thai and nothing here is translated twice.
 export function CheckInRoute() {
   const token = useParams().token ?? ''
-  const [student, setStudent] = useState<StudentIdentity | null>(null)
-  const [signInError, setSignInError] = useState<string | null>(null)
+  return (
+    <StudentPocketProvider kind={{ type: 'scan', token }}>
+      <CheckInScreen />
+    </StudentPocketProvider>
+  )
+}
 
-  const info = useQuery({
-    queryKey: qk.checkin(token),
-    queryFn: () => api<CheckInInfo>(`/checkin/${encodeURIComponent(token)}`),
-    enabled: token.length > 0,
-    retry: false,
-  })
-
-  // A reload keeps the student session, so the page restores it rather than
-  // asking for the number again. A student who already identified is not asked
-  // twice for the same day.
-  const restored = useQuery({
-    queryKey: qk.studentSession(token),
-    queryFn: () => api<{ student: StudentIdentity }>(`/checkin/${encodeURIComponent(token)}/me`),
-    retry: false,
-    staleTime: 5 * 60_000,
-  })
-
-  // Restoring is an effect, not a write during render: React forbids that and
-  // warns about it in development.
-  const restoredStudent = restored.data?.student
-  useEffect(() => {
-    if (restoredStudent) {
-      setStudent(restoredStudent)
-    }
-  }, [restoredStudent])
+function CheckInScreen() {
+  const pocket = useStudentPocket()
+  const { info, student } = pocket.scan
 
   if (info.isError) {
     return (
       <Shell brand>
         <div className="mt-10">
-          <h1 className="text-xl font-semibold tracking-tight text-ink">โค้ดนี้ใช้ไม่ได้</h1>
-          <p lang="th" className="mt-2.5 text-base leading-relaxed text-body">
-            {problemInThai(info.error, 'ขอโค้ดใหม่จากครูได้เลย')}
+          <h1 className="text-xl font-semibold tracking-tight text-ink">This code doesn't work</h1>
+          <p className="mt-2.5 text-base leading-relaxed text-body">
+            {studentProblemCopy(info.error, 'Ask your teacher for a new code')}
           </p>
         </div>
       </Shell>
@@ -80,9 +61,9 @@ export function CheckInRoute() {
       <Shell brand>
         <Skeleton className="mt-8 h-7 w-48" />
         <Skeleton className="mt-3 h-5 w-64" />
-        <Skeleton className="mt-10 h-[52px] w-full rounded-xl" />
-        <p lang="th" className="mt-5 text-base text-muted">
-          กำลังตรวจโค้ด
+        <Skeleton className="mt-10 h-pocket-control w-full rounded-xl" />
+        <p className="mt-5 text-base text-secondary">
+          Checking code…
         </p>
       </Shell>
     )
@@ -91,31 +72,20 @@ export function CheckInRoute() {
   if (!student) {
     return (
       <Shell brand>
-        <p lang="th" className="text-sub font-medium uppercase tracking-wide text-muted">
-          เช็คอินเข้าคลาส
+        <p className="text-base font-medium text-secondary">
+          Check in to class
         </p>
         <h1 className="mt-2.5 text-xl font-semibold tracking-tight text-ink">{info.data.course_name}</h1>
-        <p lang="th" className="mt-1 text-base text-muted">
+        <p className="mt-1 text-base text-secondary">
           {info.data.session_name}
         </p>
 
-        <IdentifyForm
-          token={token}
-          onIdentified={setStudent}
-          error={signInError}
-          setError={setSignInError}
-        />
+        <IdentifyForm />
       </Shell>
     )
   }
 
-  return (
-    <StudentWorkspace
-      token={token}
-      student={student}
-      sessionName={info.data.session_name}
-    />
-  )
+  return <StudentWorkspace sessionName={info.data.session_name} />
 }
 
 function Shell({ children, brand = false }: { children: React.ReactNode; brand?: boolean }) {
@@ -131,143 +101,185 @@ function Shell({ children, brand = false }: { children: React.ReactNode; brand?:
   )
 }
 
-// StudentWorkspace mounts only after identify, so the data module's queries
-// (bag via .../me, catalogue) fire against the student session the identify
-// just minted — never anonymously before it.
-function StudentWorkspace({
-  token,
-  student,
-  sessionName,
-}: {
-  token: string
-  student: StudentIdentity
-  sessionName: string
-}) {
-  const [view, setView] = useState<View>('checkin')
-  const surface: StudentSurface = {
-    base: `/checkin/${encodeURIComponent(token)}`,
-    profilePath: `/checkin/${encodeURIComponent(token)}/me`,
-    signedIn: false,
-  }
-  const { catalogue, bag, balance } = useStudentData(surface)
-  // Until the module's first snapshots land, the identify response's balance
-  // is the freshest truth we hold.
-  const shownBalance = catalogue.data || bag.data ? balance : student.balance
+// StudentWorkspace mounts only after identity is proven (restore or
+// identify), which is also what enables the provider's catalogue/bag
+// queries — they never fire anonymously before the session exists.
+function StudentWorkspace({ sessionName }: { sessionName: string }) {
+  const pocket = useStudentPocket()
+  const student = pocket.scan.student
+  const balance = pocket.balance
+  const [searchParams, setSearchParams] = useSearchParams();
+  const viewParam = searchParams.get('view');
+  const view: View = viewParam === 'rewards' || viewParam === 'bag' ? viewParam : 'checkin';
+  if (!student) return null;
+
+  const selectView = (next: View) =>
+    setSearchParams(next === 'checkin' ? {} : { view: next }, { replace: true });
+  const awaiting = (pocket.bag.data?.bag ?? []).filter((row) => row.status === 'awaiting').length;
+  const canRedeem = (pocket.catalogue.data?.rewards ?? []).some(
+    (rw) => !rw.redeemed && rw.points <= balance,
+  );
 
   return (
-    <Shell>
-      <header className="flex items-center gap-3">
-        <Avatar name={student.nickname || student.full_name} />
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-xl font-semibold tracking-tight text-ink">
-            {student.nickname || student.full_name}
-          </h1>
-          <p className="num mt-0.5 text-sub text-muted">{student.wcode}</p>
-        </div>
-        <span className="shrink-0 rounded-full bg-subtle px-3 py-1.5 text-sub font-medium text-ink">
-          <BalanceNumber value={shownBalance} />{' '}
-          <span lang="th">คะแนน</span>
-        </span>
-      </header>
+    <MotionConfig reducedMotion="user">
+      <StudentShell
+        tabs
+        footer={
+          <ScanTabBar
+            current={view}
+            onSelect={selectView}
+            bagCount={awaiting}
+            rewardsAccent={canRedeem || pocket.nearestReward !== null}
+          />
+        }
+      >
+        <header className="flex items-center gap-3">
+          <Avatar name={student.nickname || student.full_name} />
+          <div className="min-w-0 flex-1">
+            <h1 className="truncate text-xl font-semibold tracking-tight text-ink">
+              {student.nickname || student.full_name}
+            </h1>
+            <p className="num mt-0.5 text-sub text-secondary">{student.wcode}</p>
+          </div>
+          <PointsPill value={balance} />
+        </header>
 
-      <div role="tablist" aria-label="มุมมองของนักเรียน" className="mt-6 flex gap-1 rounded-xl bg-subtle p-1">
-        <ViewTab current={view} value="checkin" onSelect={setView}>
-          เช็คอิน
-        </ViewTab>
-        <ViewTab current={view} value="rewards" onSelect={setView}>
-          รางวัล
-        </ViewTab>
-        <ViewTab current={view} value="bag" onSelect={setView}>
-          กระเป๋า
-        </ViewTab>
-      </div>
-
-      {view === 'checkin' ? (
-        <CheckInView token={token} sessionName={sessionName} surface={surface} />
-      ) : null}
-      {view === 'rewards' ? <RewardsPanel surface={surface} /> : null}
-      {view === 'bag' ? <BagPanel surface={surface} /> : null}
-    </Shell>
-  )
+        {view === 'checkin' ? <CheckInView sessionName={sessionName} /> : null}
+        {view === 'rewards' ? (
+          <PocketGate needs={['catalogue']} loading="Loading rewards" failed="Rewards couldn't load">
+            <RewardsPanel />
+          </PocketGate>
+        ) : null}
+        {view === 'bag' ? (
+          <PocketGate needs={['bag']} loading="Loading bag" failed="Bag couldn't load">
+            <BagPanel />
+          </PocketGate>
+        ) : null}
+      </StudentShell>
+    </MotionConfig>
+  );
 }
 
-function ViewTab({
+// ScanTabBar is the scan pocket's bottom bar \u2014 the same chrome, in the
+// same place, as the signed-in pocket's StudentTabs, so a student who
+// arrived by QR and one who signed in at home meet the same navigation.
+// It stays button-based (the three views swap in place over one URL, the
+// token) with the view mirrored into ?view= so a reload or a shared link
+// keeps the student's place. Badges mirror the signed-in bar: a count on
+// Bag while anything awaits pickup, a dot on Rewards when something is
+// redeemable now or nearly there.
+function ScanTabBar({
+  current,
+  onSelect,
+  bagCount,
+  rewardsAccent,
+}: {
+  current: View;
+  onSelect: (view: View) => void;
+  bagCount: number;
+  rewardsAccent: boolean;
+}) {
+  return (
+    <nav
+      aria-label="Student menu"
+      className="sticky bottom-0 z-tabs -mx-5 mt-auto border-t border-line bg-canvas px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1.5 shadow-tabbar"
+    >
+      <ul className="flex items-stretch">
+        <ScanTab current={current} value="checkin" onSelect={onSelect} label="Check in" icon={<QrIcon />} />
+        <ScanTab
+          current={current}
+          value="rewards"
+          onSelect={onSelect}
+          label="Rewards"
+          icon={<GiftIcon />}
+          badge={rewardsAccent ? 'dot' : undefined}
+        />
+        <ScanTab
+          current={current}
+          value="bag"
+          onSelect={onSelect}
+          label="Bag"
+          icon={<BagIcon />}
+          badge={bagCount > 0 ? bagCount : undefined}
+        />
+      </ul>
+    </nav>
+  );
+}
+
+function ScanTab({
   current,
   value,
   onSelect,
-  children,
+  label,
+  icon,
+  badge,
 }: {
-  current: View
-  value: View
-  onSelect: (view: View) => void
-  children: React.ReactNode
+  current: View;
+  value: View;
+  onSelect: (view: View) => void;
+  label: string;
+  icon: React.ReactNode;
+  badge?: number | 'dot';
 }) {
-  const active = current === value
+  const active = current === value;
+  const a11yLabel =
+    label + ' view' + (typeof badge === 'number' ? ', ' + badge + ' awaiting pickup' : '');
   return (
-    <button
-      role="tab"
-      type="button"
-      aria-selected={active}
-      onClick={() => onSelect(value)}
-      className={[
-        'relative h-11 flex-1 rounded-lg text-base transition-colors duration-140',
-        active ? 'font-semibold text-ink' : 'text-muted hover:text-ink',
-      ].join(' ')}
-    >
-      {active ? (
-        <motion.span
-          layoutId="checkin-view-tab"
-          aria-hidden="true"
-          className="absolute inset-0 rounded-lg bg-surface shadow-[0_1px_2px_rgb(0_0_0/0.08)]"
-          transition={{ type: 'spring', stiffness: 420, damping: 36 }}
-        />
-      ) : null}
-      <span className="relative">{children}</span>
-    </button>
-  )
+    <li className="flex-1">
+      <button
+        type="button"
+        aria-label={a11yLabel}
+        aria-pressed={active}
+        onClick={() => onSelect(value)}
+        className={
+          'relative flex h-12 w-full flex-col items-center justify-center gap-0.5 rounded-lg text-sub transition-colors duration-140 ' +
+          (active ? 'font-medium text-ink' : 'text-secondary hover:text-body')
+        }
+      >
+        {active ? (
+          <motion.span
+            layoutId="checkin-view-tab"
+            aria-hidden="true"
+            className="absolute inset-0 rounded-lg bg-subtle"
+            transition={{ type: 'spring', stiffness: 420, damping: 36 }}
+          />
+        ) : null}
+        <span aria-hidden="true" className="relative">
+          {icon}
+          {badge === 'dot' ? (
+            <span className="absolute -right-1.5 -top-0.5 h-2 w-2 rounded-full bg-tealdeep" />
+          ) : typeof badge === 'number' ? (
+            <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-tealdeep px-1 text-xs font-semibold leading-none text-surface">
+              {badge}
+            </span>
+          ) : null}
+        </span>
+        <span className="relative">{label}</span>
+      </button>
+    </li>
+  );
 }
 
 // IdentifyForm asks for the number on the first visit, then the device
 // remembers it for the life of the session, so a student does not retype it in a
 // corridor.
-function IdentifyForm({
-  token,
-  onIdentified,
-  error,
-  setError,
-}: {
-  token: string
-  onIdentified: (student: StudentIdentity) => void
-  error: string | null
-  setError: (message: string | null) => void
-}) {
+function IdentifyForm() {
+  const pocket = useStudentPocket()
   const [wcode, setWcode] = useState('')
-
-  const identify = useMutation({
-    mutationFn: () =>
-      post<StudentIdentity>(`/checkin/${encodeURIComponent(token)}/identify`, {
-        wcode: wcode.trim().toUpperCase(),
-      }),
-    onSuccess: (data) => {
-      setError(null)
-      onIdentified(data)
-    },
-    onError: (err) => {
-      setError(problemInThai(err, 'ทำต่อไม่ได้ ขอความช่วยเหลือจากครู'))
-    },
-  })
+  const error = pocket.scan.identifyError
 
   return (
     <form
-      className="mt-7 rounded-2xl border border-line bg-surface p-5 shadow-[0_1px_3px_rgb(0_0_0/0.05)]"
+      className="mt-7 rounded-2xl border border-line bg-surface p-5 shadow-card"
       onSubmit={(event) => {
         event.preventDefault()
-        identify.mutate()
+        pocket.scan.identify(wcode)
       }}
     >
       <Field
         id="checkin-wcode"
-        label="เลขนักเรียน"
+        label="Student number"
         name="wcode"
         inputMode="text"
         autoCapitalize="characters"
@@ -277,7 +289,7 @@ function IdentifyForm({
         placeholder="W000000"
         value={wcode}
         onChange={(event) => setWcode(event.target.value.toUpperCase())}
-        helper="เลขบนบัตรนักเรียน ขึ้นต้นด้วย W"
+        helper="The number on your student card, starting with W"
         left={<UserIcon />}
       />
 
@@ -288,8 +300,8 @@ function IdentifyForm({
       ) : null}
 
       <div className="mt-5">
-        <PrimaryButton type="submit" disabled={wcode.trim().length < 7} pending={identify.isPending} pendingLabel="กำลังตรวจ">
-          <span lang="th">ดำเนินการต่อ</span>
+        <PrimaryButton type="submit" disabled={wcode.trim().length < 7} pending={pocket.scan.identifyPending} pendingLabel="Checking…">
+          <span>Continue</span>
         </PrimaryButton>
       </div>
     </form>
@@ -329,70 +341,45 @@ function CountUp({ value }: { value: number }) {
 // carries it: no card, no border, no confetti. Everything else is quiet so the
 // points are the only loud thing on the screen. The scan stays pessimistic:
 // the arrival shows server truth only, never an optimistic promise.
-function CheckInView({
-  token,
-  sessionName,
-  surface,
-}: {
-  token: string
-  sessionName: string
-  surface: StudentSurface
-}) {
-  const [result, setResult] = useState<PublicCheckIn | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const queryClient = useQueryClient()
-  const { bag, catalogue } = useStudentData(surface)
-
-  const you = bag.data?.you
-
-  const scan = useMutation({
-    mutationFn: () => post<PublicCheckIn>(`/checkin/${encodeURIComponent(token)}/scan`),
-    onSuccess: (data) => {
-      setError(null)
-      setResult(data)
-      void queryClient.invalidateQueries({ queryKey: qk.studentBag(surface.base) })
-      void queryClient.invalidateQueries({ queryKey: qk.studentCatalogue(surface.base) })
-    },
-    onError: (err) => {
-      setResult(null)
-      setError(problemInThai(err, 'ทำต่อไม่ได้ ลองอีกครั้ง'))
-    },
-  })
+function CheckInView({ sessionName }: { sessionName: string }) {
+  const pocket = useStudentPocket()
+  const scan = pocket.scan
+  const error = scan.checkInError
 
   // The arrival has one source: the state of this student in this class. A scan
   // sets it, a reload reads it, and a duplicate scan says the same thing.
-  const checkedIn = result !== null || you?.checked_in === true
-  const earned = result?.points?.awarded ?? you?.points_earned ?? 0
-  const balance = result?.points?.balance ?? bag.data?.student.balance ?? 0
+  const checkedIn = scan.checkedIn
+  const earned = scan.earned
+  const balance = pocket.balance
 
-  // The nearest reward is a plan, not a fact: "อีก 2 คลาส" is something a
-  // student can act on, where "อีก 30 คะแนน" is a wall.
+  // The nearest reward is a plan, not a fact: "2 more classes" is something a
+  // student can act on, where "30 more points" is a wall.
   if (checkedIn) {
-    const nearest = nearestRewardOf(catalogue.data)
+    const nearest = pocket.nearestReward
 
     return (
       <motion.div className="mt-9" variants={arriveContainer} initial="hidden" animate="show">
         <motion.div variants={arriveItem} className="flex items-center gap-3">
           <CheckBadge />
-          <span lang="th" className="text-base text-muted">
-            {result?.already || you?.checked_in ? 'คุณเข้าเรียนแล้ว' : 'เช็คอินแล้ว'}
+          <span className="text-base text-secondary">
+            {scan.already ? "You're checked in" : 'Checked in'}
           </span>
         </motion.div>
 
         {earned > 0 ? (
           <>
             <motion.div variants={arriveItem} className="mt-5">
-              <p className="num text-[76px] font-semibold leading-none tracking-[-0.04em] text-ink">
+              <p className="num text-moment font-semibold leading-none tracking-[-0.04em] text-ink">
                 <CountUp value={earned} />
               </p>
-              <p lang="th" className="mt-3 text-md font-medium leading-relaxed text-body">
+              <p className="mt-3 text-md font-medium leading-relaxed text-body">
                 {sessionName}
               </p>
             </motion.div>
 
-            <motion.div variants={arriveItem} className="mt-7 rounded-2xl border border-line bg-surface px-5 py-4 shadow-[0_1px_3px_rgb(0_0_0/0.04)]">
-              <p lang="th" className="text-sub font-medium text-muted">
-                คะแนนที่มี
+            <motion.div variants={arriveItem} className="mt-7 rounded-2xl border border-line bg-surface px-5 py-4 shadow-card">
+              <p className="text-sub font-medium text-secondary">
+                Your points
               </p>
               <p className="num mt-1 text-2xl font-semibold leading-none text-ink">{formatPoints(balance)}</p>
             </motion.div>
@@ -400,18 +387,18 @@ function CheckInView({
         ) : null}
 
         {nearest ? (
-          <motion.div variants={arriveItem} className="mt-5 rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_3px_rgb(0_0_0/0.04)]">
-            <p lang="th" className="text-sub font-medium text-muted">
-              ใกล้ถึงแล้ว
+          <motion.div variants={arriveItem} className="mt-5 rounded-2xl border border-line bg-surface p-4 shadow-card">
+            <p className="text-sub font-medium text-secondary">
+              Almost there
             </p>
-            <p lang="th" className="mt-1.5 text-md font-semibold leading-snug text-ink">
+            <p className="mt-1.5 text-md font-semibold leading-snug text-ink">
               {nearest.name}
             </p>
             <div className="mt-3">
               <ProgressBar value={balance} max={nearest.points} label={nearest.name} />
             </div>
-            <p lang="th" className="mt-2.5 text-base font-medium text-tealdeep">
-              ขาดอีก {formatPoints(nearest.points - balance)} คะแนน
+            <p className="mt-2.5 text-base font-medium text-tealdeep">
+              {formatPoints(nearest.points - balance)} more points
             </p>
           </motion.div>
         ) : null}
@@ -421,11 +408,11 @@ function CheckInView({
 
   return (
     <div className="mt-8">
-      <div className="rounded-2xl border border-line bg-surface p-5 shadow-[0_1px_3px_rgb(0_0_0/0.05)]">
-        <p lang="th" className="text-md font-medium text-ink">
-          สแกนโค้ดที่ครูเปิดอยู่
+      <div className="rounded-2xl border border-line bg-surface p-5 shadow-card">
+        <p className="text-md font-medium text-ink">
+          Scan the code your teacher has open
         </p>
-        <p lang="th" className="mt-1 text-base text-muted">
+        <p className="mt-1 text-base text-secondary">
           {sessionName}
         </p>
 
@@ -436,8 +423,8 @@ function CheckInView({
         ) : null}
 
         <div className="mt-5">
-          <PrimaryButton type="button" onClick={() => scan.mutate()} pending={scan.isPending} pendingLabel="กำลังเช็คอิน">
-            <span lang="th">เช็คอิน</span>
+          <PrimaryButton type="button" onClick={() => scan.checkIn()} pending={scan.checkInPending} pendingLabel="Checking in…">
+            <span>Check in</span>
           </PrimaryButton>
         </div>
       </div>

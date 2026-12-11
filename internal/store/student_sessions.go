@@ -60,10 +60,7 @@ func (r *StudentSessions) Create(ctx context.Context, s StudentSession) error {
 func (r *StudentSessions) Resolve(ctx context.Context, hash string, now time.Time) (domain.Student, StudentSession, error) {
 	row := r.db.QueryRow(ctx, `
 		select ss.token_hash, ss.kind, ss.expires_at, ss.absolute_expires_at,
-		       s.id, s.wcode, s.first_name_en, s.last_name_en,
-		       coalesce(s.nickname, ''), s.full_name, coalesce(s.school, ''),
-		       coalesce(s.phone, ''), coalesce(s.parent_phone, ''),
-		       coalesce(s.avatar_url, ''), s.is_active, s.expires_at,
+		       `+studentColumns+`,
 		       coalesce(b.balance, 0)
 		from student_sessions ss
 		join students s on s.id = ss.student_id
@@ -134,8 +131,10 @@ func (r *StudentSessions) DeleteForStudent(ctx context.Context, studentID uuid.U
 }
 
 // DeleteAllForStudent ends every session a student holds, on every device.
-func (r *StudentSessions) DeleteAllForStudent(ctx context.Context, studentID uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `delete from student_sessions where student_id = $1`, studentID)
+// It takes the caller's Querier so termination can include it in its
+// transaction: a closed account keeps no live device, atomically.
+func (r *StudentSessions) DeleteAllForStudent(ctx context.Context, q Querier, studentID uuid.UUID) error {
+	_, err := q.Exec(ctx, `delete from student_sessions where student_id = $1`, studentID)
 	return err
 }
 

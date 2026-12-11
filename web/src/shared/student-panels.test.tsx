@@ -1,15 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
 import { stubFetch, problem } from '../test/fetch-stub'
-import { RewardsPanel, BagPanel } from './student-panels'
-import { SnackbarViewport } from './snackbar'
-import type { StudentSurface } from './student-data'
+import { mountPocket } from '../test/mount-pocket'
+import { PocketGate, RewardsPanel, BagPanel } from './student-panels'
 import type { StudentBagRow } from './api/types'
-
-const SURFACE: StudentSurface = { base: '/student', profilePath: '/student/bag', signedIn: true }
 
 const CATALOGUE = {
   balance: 240,
@@ -28,15 +23,7 @@ const ROW: StudentBagRow = {
 }
 
 function ui(children: ReactNode) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter>
-        {children}
-        <SnackbarViewport />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  )
+  return mountPocket({ kind: { type: 'login' }, children })
 }
 
 function reads(balance: number, bag: StudentBagRow[]) {
@@ -60,28 +47,49 @@ describe('RewardsPanel', () => {
       if (method === 'POST' && path === '/student/redeem') return gate
       return reads(240, [])(path, method, body)
     })
-    ui(<RewardsPanel surface={SURFACE} />)
-    const first = await screen.findByRole('button', { name: 'แลก' })
-    fireEvent.click(first)
-    expect(await screen.findByText('กำลังจอง…')).toBeInTheDocument()
+    ui(<RewardsPanel />)
+    // Single redeem path: the card opens the sheet, the sheet spends.
+    fireEvent.click(await screen.findByRole('button', { name: /View details for บัตรกาแฟ/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Redeem now' }))
+    expect(await screen.findByText('Reserving…')).toBeInTheDocument()
     release({ status: 200, body: { balance: 90 } })
-    await waitFor(() => expect(screen.queryByText('กำลังจอง…')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText('Reserving…')).not.toBeInTheDocument())
   })
 
   it('shows points missing, never classes away, when the server sends a class count', async () => {
     stubFetch(reads(240, []))
-    ui(<RewardsPanel surface={SURFACE} />)
-    expect(await screen.findByText('ขาดอีก 60 คะแนน')).toBeInTheDocument()
-    expect(screen.queryByText(/อีก 2 คลาส/)).not.toBeInTheDocument()
+    ui(<RewardsPanel />)
+    expect(await screen.findByText('60 more points')).toBeInTheDocument()
+    expect(screen.queryByText(/more classes/)).not.toBeInTheDocument()
   })
+  it('gate shows error copy and retry refetches', async () => {
+    let attempts = 0
+    stubFetch((path, method, body) => {
+      if (method === 'GET' && path === '/student/rewards') {
+        attempts += 1
+        if (attempts === 1) return problem(500, 'boom')
+        return { status: 200, body: CATALOGUE }
+      }
+      return reads(240, [])(path, method, body)
+    })
+    ui(
+      <PocketGate needs={['catalogue']} loading="Loading rewards" failed="Rewards couldn't load">
+        <RewardsPanel />
+      </PocketGate>,
+    )
+    expect(await screen.findByText("Rewards couldn't load")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findAllByRole('button', { name: /View details for/ })).not.toHaveLength(0)
+  })
+
   it('opens the detail sheet and returns focus to the row', async () => {
     stubFetch(reads(240, []))
-    ui(<RewardsPanel surface={SURFACE} />)
-    const row = await screen.findByRole('button', { name: /ดูรายละเอียด บัตรกาแฟ/ })
+    ui(<RewardsPanel />)
+    const row = await screen.findByRole('button', { name: /View details for บัตรกาแฟ/ })
     row.focus()
     fireEvent.click(row)
     expect(await screen.findByText('กาแฟมูลค่า 100 บาท รับที่ร้านในสถาบัน')).toBeInTheDocument()
-    expect(screen.getByText(/คงเหลือ/)).toHaveTextContent('90')
+    expect(screen.getByText(/Left:/)).toHaveTextContent('90')
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() =>
       expect(screen.queryByText('กาแฟมูลค่า 100 บาท รับที่ร้านในสถาบัน')).not.toBeInTheDocument(),
@@ -96,11 +104,11 @@ describe('BagPanel', () => {
       if (method === 'DELETE') return { status: 200, body: { balance: 390 } }
       return reads(240, [ROW])(path, method, body)
     })
-    ui(<BagPanel surface={SURFACE} />)
-    const cancelBtn = await screen.findByRole('button', { name: 'ยกเลิก' })
+    ui(<BagPanel />)
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancel' })
     fireEvent.click(cancelBtn)
-    await waitFor(() => expect(screen.queryByText('รอรับที่ออฟฟิศ')).not.toBeInTheDocument())
-    expect(await screen.findByRole('status')).toHaveTextContent('ยกเลิกการจองแล้ว')
+    await waitFor(() => expect(screen.queryByText('Pick up at the office')).not.toBeInTheDocument())
+    expect(await screen.findByRole('status')).toHaveTextContent('Reservation cancelled')
   })
 
   it('undo from the snackbar re-redeems the reward', async () => {
@@ -113,9 +121,9 @@ describe('BagPanel', () => {
         return { status: 200, body: { ...CATALOGUE, rewards: CATALOGUE.rewards.map((r) => r.reward_id === 1 ? { ...r, redeemed: true } : r) } }
       return reads(240, [ROW])(path, method, body)
     })
-    ui(<BagPanel surface={SURFACE} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'ยกเลิก' }))
-    const undo = await screen.findByRole('button', { name: 'เลิกทำ' })
+    ui(<BagPanel />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    const undo = await screen.findByRole('button', { name: 'Undo' })
     fireEvent.click(undo)
     await waitFor(() =>
       expect(calls.some((c) => c.method === 'POST' && c.path === '/student/redeem')).toBe(true),

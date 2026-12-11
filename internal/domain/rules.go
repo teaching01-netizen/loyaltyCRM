@@ -7,14 +7,15 @@ import (
 )
 
 // AwardRequest is what the points rules are checked against. It exists so the
-// rules can be tested with no database: the store fills it, the rules judge it.
+// rules can be tested with no database: the Eligibility module fills the
+// counts, the rules judge them. Openness is derived from Session.Status —
+// there is no separate flag for a caller to disagree with.
 type AwardRequest struct {
 	Session                    Session
 	StudentID                  string
 	Points                     int32
 	AlreadyAwardedThisSession  int32
 	AlreadyAwardedFromCampaign int32
-	SessionIsOpen              bool
 }
 
 // AwardDecision is either an error code or an acceptance.
@@ -35,7 +36,6 @@ type EligibilityRequest struct {
 	Session                    Session
 	AlreadyAwardedThisSession  int32
 	AlreadyAwardedFromCampaign int32
-	SessionIsOpen              bool
 }
 
 // closedDetail is the sentence a closed class gives. Both entry points use it,
@@ -47,7 +47,7 @@ const closedDetail = "This class is closed. Reopen it to award points."
 // the award path both call it, so the stepper and the refusal cannot disagree:
 // an enabled stepper is an award that will be accepted.
 func AwardEligibility(req EligibilityRequest) AwardDecision {
-	if !req.SessionIsOpen {
+	if !req.Session.IsOpen() {
 		return AwardDecision{Code: "SESSION_CLOSED", Detail: closedDetail}
 	}
 	return withinCaps(req.Session, req.AlreadyAwardedThisSession,
@@ -58,7 +58,7 @@ func AwardEligibility(req EligibilityRequest) AwardDecision {
 // This is the single place the rules live; AwardEligibility is the same caps
 // asked without an amount, and a test asserts the two agree.
 func EvaluateAward(req AwardRequest) AwardDecision {
-	if !req.SessionIsOpen {
+	if !req.Session.IsOpen() {
 		return AwardDecision{Code: "SESSION_CLOSED", Detail: closedDetail}
 	}
 	if req.Points <= 0 {

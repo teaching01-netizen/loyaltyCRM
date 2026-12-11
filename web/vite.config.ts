@@ -18,5 +18,30 @@ export default defineConfig({
     outDir: '../webui/dist',
     emptyOutDir: true,
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        // Vendor split for cache stability, not size: react/query/radix
+        // change only on dependency upgrades, so app deploys stop
+        // busting their hashes. First-paint cost is unchanged and still
+        // guarded -- scripts/check-bundle.mjs budgets the preload total
+        // (entry + these vendor files), not just the entry chunk.
+        manualChunks(id) {
+          if (id.includes('node_modules/@tanstack/react-query')) return 'vendor-query'
+          if (id.includes('node_modules/@radix-ui/')) return 'vendor-radix'
+          // motion is deliberately NOT manual: nothing in the entry graph
+          // imports it any more, so Rollup keeps it in the lazy chunks
+          // (checkin / bag panels) instead of initial preloads. Forcing a
+          // vendor-motion chunk created a facade preload edge from entry.
+          if (
+            id.includes('node_modules/react-dom/') ||
+            id.includes('node_modules/react/') ||
+            id.includes('node_modules/scheduler/')
+          ) {
+            return 'vendor-react'
+          }
+          return undefined
+        },
+      },
+    },
   },
 })

@@ -62,9 +62,11 @@ func testPool(t *testing.T) *pgxpool.Pool {
 // raceFixture creates one class with a limit-of-one attendance campaign and one
 // enrolled student, all under unique codes so repeated runs do not collide.
 type raceFixture struct {
-	sessionID int64
-	studentID uuid.UUID
-	actor     domain.User
+	sessionID  int64
+	courseID   int64
+	campaignID int64
+	studentID  uuid.UUID
+	actor      domain.User
 }
 
 func newRaceFixture(t *testing.T, pool *pgxpool.Pool, campaignLimit *int32) raceFixture {
@@ -128,9 +130,11 @@ func newRaceFixture(t *testing.T, pool *pgxpool.Pool, campaignLimit *int32) race
 	// Ledger rows are immutable by trigger, so the fixture leaves its rows in
 	// place. Every run uses fresh ids, so leftovers never affect another run.
 	return raceFixture{
-		sessionID: sessionID,
-		studentID: studentID,
-		actor:     domain.User{ID: actorID, FullName: "Race Teacher", IsActive: true},
+		sessionID:  sessionID,
+		courseID:   courseID,
+		campaignID: campaignID,
+		studentID:  studentID,
+		actor:      domain.User{ID: actorID, FullName: "Race Teacher", IsActive: true},
 	}
 }
 
@@ -138,7 +142,16 @@ func newRaceFixture(t *testing.T, pool *pgxpool.Pool, campaignLimit *int32) race
 func newRaceAttendance(pool *pgxpool.Pool) *Attendance {
 	db := store.New(pool)
 	gen := qr.New([]byte("test-secret-test-secret-test-secret"), 45*time.Second)
-	return NewAttendance(db, realtime.NewHub(), gen, 5, 480)
+	hub := realtime.NewHub()
+	capability := NewCapability(db, gen, store.NewAttendance(db.Pool()),
+		30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, time.Now)
+	return NewAttendance(db, hub, gen, 5, 480, NewLedger(db, HubPublisher(hub)), capability)
+}
+
+// raceLedger is the Ledger module the race fixtures award through, now that
+// the Award wrapper module is gone.
+func raceLedger(pool *pgxpool.Pool) *Ledger {
+	return NewLedger(store.New(pool), nil)
 }
 
 // TestAwardLimitIsRaceSafe races awards for one student against a campaign that
@@ -148,7 +161,6 @@ func newRaceAttendance(pool *pgxpool.Pool) *Attendance {
 func TestAwardLimitIsRaceSafe(t *testing.T) {
 	pool := testPool(t)
 	one := int32(1)
-	svc := newRaceAttendance(pool)
 
 	const rounds = 20
 	const racers = 16
@@ -164,7 +176,7 @@ func TestAwardLimitIsRaceSafe(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				_, err := svc.Award.Class(context.Background(), fx.sessionID, fx.studentID, 10, fx.actor)
+				_, err := raceLedger(pool).AwardClass(context.Background(), fx.sessionID, fx.studentID, 10, fx.actor)
 				results <- err
 			}()
 		}
@@ -205,7 +217,6 @@ func TestAwardLimitIsRaceSafe(t *testing.T) {
 // 10 when each award is 10. Only one may land in each round.
 func TestClassCapIsRaceSafe(t *testing.T) {
 	pool := testPool(t)
-	svc := newRaceAttendance(pool)
 	ctx := context.Background()
 
 	const rounds = 20
@@ -228,7 +239,7 @@ func TestClassCapIsRaceSafe(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				_, err := svc.Award.Class(ctx, fx.sessionID, fx.studentID, 10, fx.actor)
+				_, err := raceLedger(pool).AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor)
 				results <- err
 			}()
 		}
@@ -254,7 +265,6 @@ func TestClassCapIsRaceSafe(t *testing.T) {
 // award may land per round.
 func TestCampaignAwardLimitIsRaceSafe(t *testing.T) {
 	pool := testPool(t)
-	svc := newRaceAttendance(pool)
 	ctx := context.Background()
 
 	const rounds = 20
@@ -279,7 +289,7 @@ func TestCampaignAwardLimitIsRaceSafe(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				_, err := svc.Award.Campaign(ctx, campaignID, fx.studentID, fx.actor)
+				_, err := raceLedger(pool).AwardCampaign(ctx, campaignID, fx.studentID, fx.actor)
 				results <- err
 			}()
 		}
@@ -350,7 +360,6 @@ func TestPartialUniqueIndexRefusesSecondCampaignRow(t *testing.T) {
 // the service's row lock is the only guard, and racing it is the only proof.
 func TestCampaignLimitAboveOneIsRaceSafe(t *testing.T) {
 	pool := testPool(t)
-	svc := newRaceAttendance(pool)
 	ctx := context.Background()
 
 	const limit = 3
@@ -376,7 +385,7 @@ func TestCampaignLimitAboveOneIsRaceSafe(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				_, err := svc.Award.Campaign(ctx, campaignID, fx.studentID, fx.actor)
+				_, err := raceLedger(pool).AwardCampaign(ctx, campaignID, fx.studentID, fx.actor)
 				results <- err
 			}()
 		}

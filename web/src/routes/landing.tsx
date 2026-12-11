@@ -1,86 +1,79 @@
-import { Navigate, Link } from 'react-router-dom'
+import { useState } from 'react'
+import { Navigate, Link, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { api } from '../shared/api/client'
-import { qk } from '../shared/api/keys'
-import type { Me } from '../shared/api/types'
-import { BrandMark, LandingSpot, QrIcon, StudentShell } from '../shared/ui/student'
+import { meQuery } from '../shared/api/ops/session'
+import { QrScanner } from '../shared/ui/qr-scanner'
+import { LandingSpot, QrIcon, StudentShell, WarwickLogo } from '../shared/ui/student'
 
 // The front door. A student standing in a corridor with a phone is the person
 // this product is for, so the front door is theirs and it says one thing: scan
-// the code the teacher has open. Staff sign-in is one quiet line at the bottom,
-// because a teacher knows they are a teacher and a student should not read the
-// word "staff" before they know where to go.
+// the code the teacher has open. The scanner opens in-app (the camera stays
+// here; the token page decides what the code means), so nobody has to leave
+// for a camera app and come back. Staff sign-in is one quiet line at the
+// bottom, because a teacher knows they are a teacher and a student should not
+// read the word "staff" before they know where to go.
 export function LandingRoute() {
-  const me = useQuery({
-    queryKey: qk.me(),
-    queryFn: () => api<Me>('/auth/me'),
-    retry: false,
-    staleTime: 5 * 60_000,
-  })
+  const me = useQuery({ ...meQuery, retry: false })
+  const navigate = useNavigate()
+  const [scanning, setScanning] = useState(false)
 
-  // A signed-in coordinator lands on their work, not on a poster.
   if (me.data) {
     return <Navigate to="/courses" replace />
   }
 
   return (
     <StudentShell>
-      <div className="flex-1 pt-6">
-        <BrandMark />
-
-        <h1 lang="th" className="mt-10 text-2xl font-semibold leading-snug tracking-tight text-ink">
-          เข้าเรียนในคลาสวันนี้
-        </h1>
-        <p lang="th" className="mt-3 text-md leading-relaxed text-body">
-          สแกนโค้ดที่ครูเปิดอยู่ในห้องเรียน แล้วเช็คอินได้เลย
-        </p>
+      <div className="flex-1">
+        <div className="rounded-3xl bg-rail px-6 py-8">
+          <WarwickLogo className="h-12 w-auto [filter:brightness(0)_invert(1)]" />
+          <h1 className="mt-8 text-2xl font-semibold leading-snug tracking-tight text-surface">
+            Check in to today's class
+          </h1>
+          <p className="mt-3 text-md leading-relaxed text-surface/80">
+            Scan the code your teacher has open in class to check in
+          </p>
+        </div>
 
         <div className="mt-8 flex justify-center">
           <LandingSpot className="h-36 w-auto" />
         </div>
 
-        <ol className="mt-6 space-y-3">
-          <Step n="1" text="เปิดกล้องหรือแอปที่สแกนโค้ดได้" />
-          <Step n="2" text="สแกนโค้ดบนจอที่ครูเปิดอยู่" />
-          <Step n="3" text="กดเช็คอิน แล้วรับคะแนนของคลาสนั้น" />
-        </ol>
-
-        <Link
-          to="/student/login"
-          className="mt-8 flex h-[52px] items-center justify-center gap-2 rounded-xl bg-tealdeep text-base font-medium text-surface transition-colors duration-140 hover:bg-tealdark"
+        <button
+          type="button"
+          onClick={() => setScanning(true)}
+          className="mt-8 flex h-pocket-control w-full items-center justify-center gap-2 rounded-xl bg-tealdeep text-base font-medium text-surface shadow-control transition-[background-color,transform,opacity] duration-140 hover:bg-tealdark active:scale-[0.98]"
         >
           <QrIcon />
-          <span lang="th">มีเลขนักเรียนแล้ว? เข้าสู่ระบบ</span>
+          <span>Scan a QR code</span>
+        </button>
+        <Link
+          to="/student/login"
+          className="mt-3 flex h-pocket-control items-center justify-center rounded-xl border border-line bg-surface text-base font-medium text-ink transition-colors duration-140 hover:border-muted"
+        >
+          Have a student number? Sign in
         </Link>
-        <p lang="th" className="mt-4 text-center text-sub leading-relaxed text-muted">
-          ไม่มีโค้ด? ขอจากครูผู้สอนได้เลย ทุกคลาสมีโค้ดของตัวเอง
+        <p className="mt-5 text-center text-base leading-relaxed text-secondary">
+          No code? Ask your teacher — every class has its own code
         </p>
       </div>
 
       <div className="mt-10 border-t border-line pt-5">
-        <p className="text-center text-sub text-muted">
-          <span lang="th">ครูและเจ้าหน้าที่</span> ·{' '}
-          <Link to="/login" className="font-medium text-muted underline-offset-4 transition-colors hover:text-ink hover:underline">
-            <span lang="th">เข้าสู่ระบบ</span>
+        <p className="text-center text-sub text-secondary">
+          <span>Teachers and staff</span> ·{' '}
+          <Link to="/login" className="font-medium text-secondary underline-offset-4 transition-colors hover:text-ink hover:underline">
+            <span>Sign in</span>
           </Link>
         </p>
       </div>
-    </StudentShell>
-  )
-}
 
-function Step({ n, text }: { n: string; text: string }) {
-  return (
-    <li className="flex items-center gap-3.5 rounded-xl border border-line bg-surface px-4 py-3.5 shadow-[0_1px_2px_rgb(0_0_0/0.03)]">
-      <span
-        aria-hidden="true"
-        className="num flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-subtle text-sub font-semibold text-ink"
-      >
-        {n}
-      </span>
-      <span lang="th" className="text-base leading-relaxed text-ink">
-        {text}
-      </span>
-    </li>
+      <QrScanner
+        open={scanning}
+        onClose={() => setScanning(false)}
+        onScanned={(token) => {
+          setScanning(false)
+          navigate('/checkin/' + encodeURIComponent(token))
+        }}
+      />
+    </StudentShell>
   )
 }

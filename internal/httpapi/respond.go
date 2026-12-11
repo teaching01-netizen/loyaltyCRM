@@ -95,6 +95,13 @@ func decodeStrict(r *http.Request, dst any) error {
 			return errs.Validation("That request could not be read.")
 		}
 	}
+	// One JSON value per body: a second value or trailing garbage is a
+	// client built against a different contract (or a smuggled payload),
+	// not something to silently ignore after applying the first.
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errs.Validation("That request contained more than one JSON value.")
+	}
 	return nil
 }
 

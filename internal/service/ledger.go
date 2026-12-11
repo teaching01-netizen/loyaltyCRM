@@ -1,0 +1,695 @@
+// The ledger write module: the one place a points_ledger row is appended.
+//
+// Every writer of points takes the balance lock here, then appends one signed
+// entry, moves the cached balance, and writes its audit row in the same
+// transaction. Callers pass intent only — a session id, a student, an amount
+// where the amount is theirs to name — and never a transaction, a resolved
+// session, or a balance. The campaign a session pays from is resolved inside
+// the transaction, under the lock, so a class closing mid-award cannot slip
+// past a stale struct read before the transaction began.
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/warwick/checkin/internal/domain"
+	"github.com/warwick/checkin/internal/errs"
+	"github.com/warwick/checkin/internal/realtime"
+	"github.com/warwick/checkin/internal/store"
+)
+
+// CheckinEvent is the one typed shape of a room check-in event. The four
+// producers (class award, scan, manual, undo) fill disjoint fields; omitempty
+// keeps each wire payload exactly what it was when they were maps.
+type CheckinEvent struct {
+	SessionID     int64      `json:"-"`
+	StudentID     uuid.UUID  `json:"student_id"`
+	WCode         string     `json:"wcode,omitempty"`
+	FullName      string     `json:"full_name,omitempty"`
+	CheckedInAt   *time.Time `json:"checked_in_at,omitempty"`
+	Source        string     `json:"source,omitempty"`
+	PointsAwarded *int32     `json:"points_awarded,omitempty"`
+	AwardedBy     string     `json:"awarded_by,omitempty"`
+	AddedBy       string     `json:"added_by,omitempty"`
+	Note          string     `json:"note,omitempty"`
+	RemovedBy     string     `json:"removed_by,omitempty"`
+}
+
+// EventPublisher is the seam the module publishes through after commit.
+// Production fans out over the realtime Hub; tests record.
+type EventPublisher interface {
+	PublishCheckin(ev CheckinEvent)
+}
+
+type hubPublisher struct{ hub *realtime.Hub }
+
+func (p hubPublisher) PublishCheckin(ev CheckinEvent) {
+	p.hub.Publish(ev.SessionID, "checkin", ev)
+}
+
+// HubPublisher adapts the realtime Hub to the publisher seam. A nil Hub
+// yields a nil publisher, and the module then publishes nothing.
+func HubPublisher(hub *realtime.Hub) EventPublisher {
+	if hub == nil {
+		return nil
+	}
+	return hubPublisher{hub: hub}
+}
+
+// Result is what a successful write did. Points is the signed delta applied:
+// negative for a spend or the reversal of a positive award.
+type Result struct {
+	EntryID         int64
+	StudentID       uuid.UUID
+	Points          int32
+	Balance         int32
+	Origin          domain.LedgerOrigin
+	CampaignID      *int64
+	CampaignName    string
+	SessionID       *int64
+	CourseID        *int64
+	CorrectsEntryID *int64
+	RewardID        *int64
+	RedemptionID    *int64
+}
+
+// ScanOutcome names what a scan award did. Refusal and skip are outcomes, not
+// errors: the check-in a scan records stands either way, and the teacher can
+// award by hand.
+type ScanOutcome string
+
+const (
+	ScanAwarded ScanOutcome = "awarded"
+	ScanSkipped ScanOutcome = "skipped"
+	ScanRefused ScanOutcome = "refused"
+	ScanFailed  ScanOutcome = "failed"
+)
+
+// ScanResult is a scan award's outcome plus, when awarded, the write itself.
+type ScanResult struct {
+	Result
+	Outcome ScanOutcome
+	Code    string // the domain refusal code when Outcome is ScanRefused
+}
+
+// Ledger is the single writer of ledger entries and balances. It is safe for
+// concurrent use: every method runs its own transaction and keeps per-call
+// state inside it.
+type Ledger struct {
+	db          *store.Store
+	points      *store.Points
+	attend      *store.Attendance
+	courses     *store.Courses
+	rewards     *store.Rewards
+	admin       *store.Admin
+	students    *store.Students
+	eligibility *Eligibility
+	pub         EventPublisher
+	now         func() time.Time
+}
+
+// NewLedger wires the module. pub may be nil where the caller publishes
+// itself (the scan check-in event belongs to the check-in, not the award).
+func NewLedger(db *store.Store, pub EventPublisher) *Ledger {
+	return &Ledger{
+		db:          db,
+		points:      store.NewPoints(db.Pool()),
+		attend:      store.NewAttendance(db.Pool()),
+		courses:     store.NewCourses(db.Pool()),
+		rewards:     store.NewRewards(db.Pool()),
+		admin:       store.NewAdmin(db.Pool()),
+		students:    store.NewStudents(db.Pool()),
+		eligibility: NewEligibility(db),
+		pub:         pub,
+		now:         time.Now,
+	}
+}
+
+// decisionErr maps a refused domain decision to the typed wire error. The
+// sentences stay the ones the UI already shows.
+func decisionErr(d domain.AwardDecision) error {
+	switch d.Code {
+	case "LIMIT_REACHED":
+		return errs.LimitReached()
+	case "ALREADY_AWARDED":
+		return errs.AlreadyAwarded()
+	case "SESSION_CLOSED":
+		return errs.SessionClosed()
+	default:
+		return errs.Validation(d.Detail)
+	}
+}
+
+// appendAndBalance is the shared tail of every write: append the entry, move
+// the cached balance by the same signed delta. The caller audits after it,
+// still inside the transaction.
+func (l *Ledger) appendAndBalance(ctx context.Context, tx pgx.Tx, e domain.LedgerEntry) (int64, int32, error) {
+	entryID, err := l.points.AppendEntry(ctx, tx, e)
+	if err != nil {
+		return 0, 0, err
+	}
+	balance, err := l.points.AddToBalance(ctx, tx, e.StudentID, e.Points)
+	if err != nil {
+		return 0, 0, err
+	}
+	return entryID, balance, nil
+}
+
+func (l *Ledger) lockBalance(ctx context.Context, tx pgx.Tx, studentID uuid.UUID) (int32, error) {
+	balance, err := l.attend.LockBalance(ctx, tx, studentID)
+	if err != nil {
+		if store.IsNotFound(err) {
+			return 0, errs.NotFound("student")
+		}
+		return 0, err
+	}
+	return balance, nil
+}
+
+// AwardClass gives a student class points from the room. The session is
+// re-read inside the transaction, so the open check and the caps judge the
+// class as it is now, not as a caller loaded it before the transaction.
+func (l *Ledger) AwardClass(ctx context.Context, sessionID int64, studentID uuid.UUID, pts int32, actor domain.User) (Result, error) {
+	var result Result
+	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+		session, err := l.courses.CourseSessionsForAward(ctx, tx, sessionID)
+		if err != nil {
+			if store.IsNotFound(err) {
+				return errs.NotFound("class")
+			}
+			return err
+		}
+		if _, err := l.lockBalance(ctx, tx, studentID); err != nil {
+			return err
+		}
+		thisSession, fromCampaign, err := l.eligibility.CountsForClassAward(ctx, tx, session, studentID)
+		if err != nil {
+			return err
+		}
+		decision := l.eligibility.DecideClassAward(session, thisSession, fromCampaign, pts)
+		if !decision.Allowed {
+			return decisionErr(decision)
+		}
+
+		campaignID, courseID, sessID := session.CampaignID, session.CourseID, session.ID
+		entryID, balance, err := l.appendAndBalance(ctx, tx, domain.LedgerEntry{
+			StudentID:   studentID,
+			Points:      pts,
+			Origin:      domain.OriginClass,
+			CampaignID:  &campaignID,
+			CourseID:    &courseID,
+			SessionID:   &sessID,
+			Description: fmt.Sprintf("Class attendance: %s", session.Name),
+			ActorID:     &actor.ID,
+		})
+		if err != nil {
+			return err
+		}
+		if err := note(ctx, tx, &actor.ID, ActAward, "student", studentID.String(), nil,
+			map[string]any{"points": pts, "session_id": session.ID, "campaign_id": session.CampaignID, "balance": balance}); err != nil {
+			return err
+		}
+		result = Result{
+			EntryID: entryID, StudentID: studentID, Points: pts, Balance: balance,
+			Origin: domain.OriginClass, CampaignID: &campaignID, CampaignName: session.Campaign.Name,
+			SessionID: &sessID,
+		}
+		return nil
+	})
+	if err != nil {
+		return Result{}, errs.As(err)
+	}
+	if l.pub != nil {
+		l.pub.PublishCheckin(CheckinEvent{
+			SessionID: sessionID, StudentID: studentID,
+			PointsAwarded: &pts, AwardedBy: actor.FullName,
+		})
+	}
+	return result, nil
+}
+
+// AwardScan gives the class points a scan earns when the campaign is an
+// attendance campaign with a limit of one. Anything else is the teacher's to
+// award, and says so by name instead of by silent nil.
+func (l *Ledger) AwardScan(ctx context.Context, sessionID int64, studentID uuid.UUID) (ScanResult, error) {
+	var result ScanResult
+	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+		r, err := l.awardScanTx(ctx, tx, sessionID, studentID)
+		result = r
+		return err
+	})
+	if err != nil {
+		return ScanResult{Outcome: ScanFailed}, errs.As(err)
+	}
+	return result, nil
+}
+
+// awardScanTx is AwardScan's body inside a caller's transaction. The scan
+// check-in runs it in the same transaction as the check-in insert, so a
+// failed award rolls the check-in back with it: a scan either lands whole
+// (check-in plus any award) or not at all, and the student can simply scan
+// again. Refusals and skips are outcomes, not errors, and commit the
+// check-in alone, exactly as AwardScan always has.
+func (l *Ledger) awardScanTx(ctx context.Context, tx pgx.Tx, sessionID int64, studentID uuid.UUID) (ScanResult, error) {
+	session, err := l.courses.CourseSessionsForAward(ctx, tx, sessionID)
+	if err != nil {
+		if store.IsNotFound(err) {
+			return ScanResult{}, errs.NotFound("class")
+		}
+		return ScanResult{}, err
+	}
+	campaign := session.Campaign
+	if campaign.Kind != domain.KindAttendance || campaign.LimitPerStudent == nil || *campaign.LimitPerStudent != 1 {
+		return ScanResult{Outcome: ScanSkipped}, nil
+	}
+	if _, err := l.lockBalance(ctx, tx, studentID); err != nil {
+		return ScanResult{}, err
+	}
+	thisSession, fromCampaign, err := l.eligibility.CountsForClassAward(ctx, tx, session, studentID)
+	if err != nil {
+		return ScanResult{}, err
+	}
+	decision := l.eligibility.DecideClassAward(session, thisSession, fromCampaign, campaign.Points)
+	if !decision.Allowed {
+		return ScanResult{Outcome: ScanRefused, Code: decision.Code}, nil
+	}
+
+	campaignID, courseID, sessID := session.CampaignID, session.CourseID, session.ID
+	entryID, balance, err := l.appendAndBalance(ctx, tx, domain.LedgerEntry{
+		StudentID:   studentID,
+		Points:      campaign.Points,
+		Origin:      domain.OriginClass,
+		CampaignID:  &campaignID,
+		CourseID:    &courseID,
+		SessionID:   &sessID,
+		Description: "Checked in",
+	})
+	if err != nil {
+		return ScanResult{}, err
+	}
+	if err := note(ctx, tx, nil, ActAward, "student", studentID.String(), nil,
+		map[string]any{"points": campaign.Points, "session_id": session.ID, "campaign_id": session.CampaignID, "balance": balance}); err != nil {
+		return ScanResult{}, err
+	}
+	return ScanResult{
+		Result: Result{
+			EntryID: entryID, StudentID: studentID, Points: campaign.Points, Balance: balance,
+			Origin: domain.OriginClass, CampaignID: &campaignID, CampaignName: campaign.Name,
+			SessionID: &sessID,
+		},
+		Outcome: ScanAwarded,
+	}, nil
+}
+
+// AwardCampaign gives a student the campaign's points. The amount is the
+// campaign's, never a caller's, under the same balance lock as a class award.
+func (l *Ledger) AwardCampaign(ctx context.Context, campaignID int64, studentID uuid.UUID, actor domain.User) (Result, error) {
+	res, _, err := l.awardCampaign(ctx, campaignID, studentID, actor, nil)
+	return res, err
+}
+
+// AwardEnrollment is AwardCampaign for the enrolment auto-award: the same
+// write, but the entry names the course the student joined, so the movement
+// ledger can show the course the way the source system's does.
+//
+// alreadyPaid reports that this enrollment episode already paid, so the
+// enrolment write can be retried safely: enrolment commits before the award
+// runs, so a crash in between is completed by enrolling again -- earlier
+// students in the batch report alreadyPaid instead of being paid twice
+// (including under unlimited campaigns). Callers must still surface real
+// refusals (limit reached by a manual award, inactive campaign) as errors.
+func (l *Ledger) AwardEnrollment(ctx context.Context, campaignID int64, studentID uuid.UUID, actor domain.User, courseID int64) (Result, bool, error) {
+	return l.awardCampaign(ctx, campaignID, studentID, actor, &courseID)
+}
+
+func (l *Ledger) awardCampaign(ctx context.Context, campaignID int64, studentID uuid.UUID, actor domain.User, courseID *int64) (Result, bool, error) {
+	var result Result
+	var alreadyPaid bool
+	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+		campaign, err := l.attend.CampaignByID(ctx, tx, campaignID)
+		if err != nil {
+			if store.IsNotFound(err) {
+				return errs.NotFound("campaign")
+			}
+			return err
+		}
+		if !campaign.IsActive {
+			return errs.Conflict("That campaign is not active.")
+		}
+		if campaign.Kind == domain.KindAttendance {
+			return errs.Conflict("An attendance campaign awards through a class, not directly.")
+		}
+		if campaign.Kind == domain.KindSpecifyCourse {
+			// A specify-course campaign pays only students of the courses it
+			// is attached to (the course form's Other links). Awarding it to
+			// anyone else would turn a course rule into a global one.
+			courseIDs, err := l.admin.CampaignCourseIDs(ctx, tx, campaignID)
+			if err != nil {
+				return err
+			}
+			if len(courseIDs) == 0 {
+				return errs.Conflict("Attach this campaign to a course before awarding it.")
+			}
+			enrolled := false
+			for _, courseID := range courseIDs {
+				ok, err := l.students.IsEnrolledQ(ctx, tx, courseID, studentID)
+				if err != nil {
+					return err
+				}
+				if ok {
+					enrolled = true
+					break
+				}
+			}
+			if !enrolled {
+				return errs.NotEnrolled()
+			}
+		}
+		if _, err := l.lockBalance(ctx, tx, studentID); err != nil {
+			return err
+		}
+		if courseID != nil {
+			// Enrolment award (courseID set): a retry of an enrolment whose
+			// award already landed reports alreadyPaid instead of paying
+			// twice. Probed under the balance lock, so concurrent attempts
+			// for the same student serialise here.
+			paid, err := l.points.EnrollmentAwardPaid(ctx, tx, studentID, campaignID, *courseID)
+			if err != nil {
+				return err
+			}
+			if paid {
+				alreadyPaid = true
+				return nil
+			}
+		}
+		already, err := l.eligibility.CountForCampaignAward(ctx, tx, campaignID, studentID)
+		if err != nil {
+			return err
+		}
+		decision := l.eligibility.DecideCampaignAward(campaign, already)
+		if !decision.Allowed {
+			return decisionErr(decision)
+		}
+		entryID, balance, err := l.appendAndBalance(ctx, tx, domain.LedgerEntry{
+			StudentID:     studentID,
+			Points:        campaign.Points,
+			Origin:        domain.OriginCampaign,
+			CampaignID:    &campaignID,
+			CampaignLimit: campaign.LimitPerStudent,
+			CourseID:      courseID,
+			Description:   "Campaign: " + campaign.Name,
+			ActorID:       &actor.ID,
+		})
+		if err != nil {
+			return err
+		}
+		if err := note(ctx, tx, &actor.ID, ActCampaignAward, "student", studentID.String(), nil,
+			map[string]any{"campaign_id": campaignID, "points": campaign.Points, "balance": balance}); err != nil {
+			return err
+		}
+		result = Result{
+			EntryID: entryID, StudentID: studentID, Points: campaign.Points, Balance: balance,
+			Origin: domain.OriginCampaign, CampaignID: &campaignID, CampaignName: campaign.Name, CourseID: courseID,
+		}
+		return nil
+	})
+	if err != nil {
+		return Result{}, false, errs.As(err)
+	}
+	return result, alreadyPaid, nil
+}
+
+// Correct reverses a ledger entry by appending its negation. The
+// already-corrected probe runs after the balance lock, so two concurrent
+// correctors serialise on the student's row and only the first reverses.
+func (l *Ledger) Correct(ctx context.Context, entryID int64, reason string, actor domain.User) (Result, error) {
+	var result Result
+	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+		original, err := l.points.EntryByID(ctx, tx, entryID)
+		if err != nil {
+			if store.IsNotFound(err) {
+				return errs.NotFound("award")
+			}
+			return err
+		}
+		if original.CorrectsEntryID != nil {
+			return errs.Conflict("A correction cannot itself be corrected. Award again instead.")
+		}
+		current, err := l.lockBalance(ctx, tx, original.StudentID)
+		if err != nil {
+			return err
+		}
+		already, err := l.points.ExistsCorrectionForEntry(ctx, tx, entryID)
+		if err != nil {
+			return err
+		}
+		if already {
+			return errs.Conflict("This award was already corrected.")
+		}
+
+		delta := -original.Points
+		// Reversing an award the student has already spent would drive the
+		// balance negative. Judge that here, on the locked balance, and say
+		// so as a field error -- the alternative is the balance>=0 check
+		// constraint surfacing as a raw 500 (the Adjust path already
+		// pre-checks the same floor).
+		if current+delta < 0 {
+			return errs.FieldValidation("points",
+				fmt.Sprintf("That would take the balance below zero. The student has %d.", current))
+		}
+		correctsID := original.ID
+		desc := "Correction: " + original.Description
+		if reason != "" {
+			desc = "Correction: " + reason
+		}
+		newEntryID, balance, err := l.appendAndBalance(ctx, tx, domain.LedgerEntry{
+			StudentID:       original.StudentID,
+			Points:          delta,
+			Origin:          original.Origin,
+			CampaignID:      original.CampaignID,
+			CampaignLimit:   original.CampaignLimit,
+			CourseID:        original.CourseID,
+			SessionID:       original.SessionID,
+			RewardID:        original.RewardID,
+			RedemptionID:    original.RedemptionID,
+			Description:     desc,
+			CorrectsEntryID: &correctsID,
+			ActorID:         &actor.ID,
+		})
+		if err != nil {
+			return err
+		}
+		if err := note(ctx, tx, &actor.ID, ActCorrect, "student", original.StudentID.String(),
+			map[string]any{"entry_id": original.ID, "points": original.Points},
+			map[string]any{"reversal": delta, "reason": desc, "balance": balance}); err != nil {
+			return err
+		}
+		result = Result{
+			EntryID: newEntryID, StudentID: original.StudentID, Points: delta, Balance: balance,
+			Origin: original.Origin, CampaignID: original.CampaignID, SessionID: original.SessionID,
+			CorrectsEntryID: &correctsID, RewardID: original.RewardID, RedemptionID: original.RedemptionID,
+		}
+		return nil
+	})
+	if err != nil {
+		return Result{}, errs.As(err)
+	}
+	return result, nil
+}
+
+// Adjust writes a manual correction with a required reason. The below-zero
+// floor is judged on the locked balance, so concurrent adjustments cannot
+// both pass against a stale read.
+func (l *Ledger) Adjust(ctx context.Context, studentID uuid.UUID, pts int32, reason string, actor domain.User) (Result, error) {
+	if pts == 0 {
+		return Result{}, errs.FieldValidation("points", "Points cannot be zero.")
+	}
+	if pts > domain.MaxAwardPoints || pts < -domain.MaxAwardPoints {
+		return Result{}, errs.FieldValidation("points", "That is more than a single adjustment allows.")
+	}
+	if len(reason) < 3 {
+		return Result{}, errs.FieldValidation("reason", "Add a reason. It is part of the audit trail.")
+	}
+
+	var result Result
+	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+		current, err := l.lockBalance(ctx, tx, studentID)
+		if err != nil {
+			return err
+		}
+		if current+pts < 0 {
+			return errs.FieldValidation("points",
+				fmt.Sprintf("That would take the balance below zero. The student has %d.", current))
+		}
+		entryID, balance, err := l.appendAndBalance(ctx, tx, domain.LedgerEntry{
+			StudentID:   studentID,
+			Points:      pts,
+			Origin:      domain.OriginAdjustment,
+			Description: reason,
+			ActorID:     &actor.ID,
+		})
+		if err != nil {
+			return err
+		}
+		if err := note(ctx, tx, &actor.ID, ActAdjust, "student", studentID.String(), nil,
+			map[string]any{"points": pts, "balance": balance}); err != nil {
+			return err
+		}
+		result = Result{
+			EntryID: entryID, StudentID: studentID, Points: pts, Balance: balance,
+			Origin: domain.OriginAdjustment,
+		}
+		return nil
+	})
+	if err != nil {
+		return Result{}, errs.As(err)
+	}
+	return result, nil
+}
+
+// Redeem spends a student's points on a reward and returns the outcome
+// both the student pocket and the staff door show. The unpacking of the
+// spend Result lives here, once, instead of in each caller.
+func (l *Ledger) Redeem(ctx context.Context, studentID uuid.UUID, rewardID int64) (Redeemed, error) {
+	res, err := l.Spend(ctx, studentID, rewardID)
+	if err != nil {
+		return Redeemed{}, err
+	}
+	return Redeemed{RedemptionID: *res.RedemptionID, Points: -res.Points, Balance: res.Balance}, nil
+}
+
+// Spend takes a reward's cost from a student's balance and creates the
+// redemption it pays for, in one transaction. The actor is the ledger's null:
+// both the staff and the student route record the student as the actor.
+func (l *Ledger) Spend(ctx context.Context, studentID uuid.UUID, rewardID int64) (Result, error) {
+	var result Result
+	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+		reward, err := l.rewards.RewardByIDTx(ctx, tx, rewardID)
+		if err != nil {
+			if store.IsNotFound(err) {
+				return errs.NotFound("reward")
+			}
+			return err
+		}
+		if domain.RewardStateAt(reward.IsActive, reward.StartsOn, reward.EndsOn, l.now()) != domain.RewardLive {
+			return errs.Conflict("That reward is not available right now.")
+		}
+		balance, err := l.lockBalance(ctx, tx, studentID)
+		if err != nil {
+			return err
+		}
+		if balance < reward.Points {
+			return errs.InsufficientPoints()
+		}
+		redemptionID, err := l.rewards.CreateRedemption(ctx, tx, studentID, rewardID, reward.Points)
+		if err != nil {
+			return err
+		}
+		entryID, newBalance, err := l.appendAndBalance(ctx, tx, domain.LedgerEntry{
+			StudentID:    studentID,
+			Points:       -reward.Points,
+			Origin:       domain.OriginRedemption,
+			RewardID:     &rewardID,
+			RedemptionID: &redemptionID,
+			Description:  "Redeemed: " + reward.Name,
+		})
+		if err != nil {
+			return err
+		}
+		if err := note(ctx, tx, nil, ActRedeem, "student", studentID.String(), nil,
+			map[string]any{"reward_id": rewardID, "points": reward.Points, "redemption_id": redemptionID, "balance": newBalance}); err != nil {
+			return err
+		}
+		result = Result{
+			EntryID: entryID, StudentID: studentID, Points: -reward.Points, Balance: newBalance,
+			Origin: domain.OriginRedemption, RewardID: &rewardID, RedemptionID: &redemptionID,
+		}
+		return nil
+	})
+	if err != nil {
+		return Result{}, errs.As(err)
+	}
+	return result, nil
+}
+
+// Refund reverses a not-yet-delivered redemption a student cancels: the
+// status flips and the spend is corrected by a new signed row, atomically.
+// The balance lock is taken first and ownership and status are read under
+// it, so a double-cancel serialises and the loser sees the flipped status.
+func (l *Ledger) Refund(ctx context.Context, studentID uuid.UUID, redemptionID int64) (Result, error) {
+	var result Result
+	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+		if _, err := l.lockBalance(ctx, tx, studentID); err != nil {
+			return err
+		}
+		row, err := l.rewards.RedemptionForStudent(ctx, tx, redemptionID, studentID)
+		if err != nil {
+			if err == store.ErrNotYours || store.IsNotFound(err) {
+				// One message for "not yours" and "does not exist", so a
+				// student cannot enumerate other students' redemptions.
+				return errs.NotFound("redemption")
+			}
+			return err
+		}
+		if row.Status != domain.RedemptionAwaiting {
+			return errs.Conflict("This reward was already handled. Ask the office.")
+		}
+		spendID, err := l.rewards.SpendEntryID(ctx, tx, redemptionID)
+		if err != nil {
+			return err
+		}
+		already, err := l.points.ExistsCorrectionForEntry(ctx, tx, spendID)
+		if err != nil {
+			return err
+		}
+		if already {
+			return errs.Conflict("This reward was already handled. Ask the office.")
+		}
+		if err := l.rewards.SetRedemptionStatus(ctx, tx, redemptionID,
+			domain.RedemptionCancelled, "Cancelled by the student", nil); err != nil {
+			// A concurrent staff decision (delivered/rejected) may have
+			// landed after our status read; the guarded update reports it
+			// as ErrNotAwaiting rather than overwriting it. Same sentence
+			// as the status check above, so no refund entry is written.
+			if errors.Is(err, store.ErrNotAwaiting) {
+				return errs.Conflict("This reward was already handled. Ask the office.")
+			}
+			return err
+		}
+		rewardID := row.RewardID
+		entryID, balance, err := l.appendAndBalance(ctx, tx, domain.LedgerEntry{
+			StudentID:       studentID,
+			Points:          row.Points,
+			Origin:          domain.OriginRedemption,
+			RewardID:        &rewardID,
+			RedemptionID:    &redemptionID,
+			Description:     "Cancelled: " + row.RewardName,
+			CorrectsEntryID: &spendID,
+		})
+		if err != nil {
+			return err
+		}
+		if err := note(ctx, tx, nil, ActCancel, "redemption", strconv.FormatInt(redemptionID, 10),
+			map[string]any{"status": "awaiting", "points": row.Points},
+			map[string]any{"status": "cancelled", "refunded": row.Points, "balance": balance}); err != nil {
+			return err
+		}
+		result = Result{
+			EntryID: entryID, StudentID: studentID, Points: row.Points, Balance: balance,
+			Origin: domain.OriginRedemption, CorrectsEntryID: &spendID,
+			RewardID: &rewardID, RedemptionID: &redemptionID,
+		}
+		return nil
+	})
+	if err != nil {
+		return Result{}, errs.As(err)
+	}
+	return result, nil
+}

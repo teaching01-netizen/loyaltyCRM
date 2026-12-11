@@ -1,10 +1,14 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, post, put, ProblemError } from '../shared/api/client'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { problemDetail } from '../shared/api/client'
+import { createStudent, reactivateStudent, searchStudents, terminateStudent, updateStudent } from '../shared/api/ops/students'
 import { qk } from '../shared/api/keys'
 import type { Student, StudentDraft } from '../shared/api/types'
-import { ConfirmDialog, Field, FormActions, FormError, TextInput } from '../shared/ui/form'
+import { ConfirmDialog, Field, FormActions, FormError, SearchField, TextInput, useEntityForm } from '../shared/ui/form'
+import { Button } from '../shared/ui/button'
+import { ChevronRight } from '../shared/ui/icons'
+import { ImportButton, TemplateLink } from '../shared/ui/file-controls'
 
 // Students is search-first. 2,695 rows is a report, not a screen, so the page
 // starts empty and asks for a name or a W-code.
@@ -18,29 +22,31 @@ export function AdminStudentsRoute() {
 
   const students = useQuery({
     queryKey: qk.students(query),
-    queryFn: () => api<{ students: Student[] }>(`/students?q=${encodeURIComponent(query)}&limit=20`),
+    queryFn: () => searchStudents(query, 20),
+    placeholderData: keepPreviousData,
   })
 
   const terminate = useMutation({
-    mutationFn: (id: string) => post(`/students/${id}/terminate`),
+    mutationFn: (id: string) => terminateStudent(id),
     onSuccess: () => {
       setNotice(null)
       setTerminating(null)
-      void queryClient.invalidateQueries({ queryKey: ['students'] })
+      void queryClient.invalidateQueries({ queryKey: qk.studentsPrefix() })
     },
     onError: (err) => {
-      setNotice(err instanceof ProblemError ? err.problem.detail : 'The student could not be terminated. Try again.')
+      // While the terminate dialog is open it carries the error itself.
+      if (!terminating) setNotice(problemDetail(err, 'The student could not be terminated. Try again.'))
     },
   })
 
   const reactivate = useMutation({
-    mutationFn: (id: string) => post(`/students/${id}/reactivate`),
+    mutationFn: (id: string) => reactivateStudent(id),
     onSuccess: () => {
       setNotice(null)
-      void queryClient.invalidateQueries({ queryKey: ['students'] })
+      void queryClient.invalidateQueries({ queryKey: qk.studentsPrefix() })
     },
     onError: (err) => {
-      setNotice(err instanceof ProblemError ? err.problem.detail : 'The student could not be reactivated. Try again.')
+      setNotice(problemDetail(err, 'The student could not be reactivated. Try again.'))
     },
   })
 
@@ -49,30 +55,26 @@ export function AdminStudentsRoute() {
       <div className="flex items-baseline justify-between gap-4">
         <div>
           <h1 className="text-xl">Students</h1>
-          <p className="mt-1 text-sub text-muted">Search by W-code, name or nickname.</p>
+          <p className="mt-1 text-sub text-secondary">Search by W-code, name or nickname.</p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setCreating(true)
-            setEditing(null)
-          }}
-          className="h-9 rounded-md bg-tealdeep px-4 text-sub font-medium text-surface"
-        >
-          New student
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <TemplateLink kind="students" />
+          <ImportButton path="/imports/students" onDone={() => void queryClient.invalidateQueries({ queryKey: qk.studentsPrefix() })} />
+          <Button
+            size="sm"
+            onClick={() => {
+              setCreating(true)
+              setEditing(null)
+            }}
+          >
+            New student
+          </Button>
+        </div>
       </div>
 
-      <label className="mt-6 block">
-        <span className="sr-only">Search students</span>
-        <input
-          type="search"
-          placeholder="W240567 or Payton"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          className="h-10 w-full max-w-[24rem] rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
-        />
-      </label>
+      <div className="mt-6 max-w-search">
+        <SearchField label="Search students" value={query} onQueryChange={setQuery} placeholder="W240567 or Payton" />
+      </div>
 
       {creating || editing ? (
         <StudentForm
@@ -91,45 +93,51 @@ export function AdminStudentsRoute() {
       ) : null}
       <ul className="mt-6 border-t border-line">
         {students.data?.students.map((student) => (
-          <li key={student.student_id} className="flex items-center gap-3 border-b border-line py-2.5">
-            <span className="min-w-0 flex-1 truncate text-base text-ink">
+          <li
+            key={student.student_id}
+            className="group relative flex items-center gap-3 border-b border-line py-2.5 transition-[color,background-color,border-color,opacity,transform] duration-140 hover:bg-subtle"
+          >
+            {/* Whole row navigates to the ledger (chevron disclosure);
+                the name link stretches across the row and the actions
+                sit above it as separate controls. */}
+            <Link
+              to={`/students/${student.student_id}`}
+              className="min-w-0 flex-1 truncate text-base text-ink after:absolute after:inset-0 after:content-[''] group-hover:underline focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-tealdeep"
+            >
               {student.full_name}
-              {!student.is_active ? <span className="ml-2 text-sub text-muted">Terminated</span> : null}
-            </span>
-            <span className="num shrink-0 text-sub text-muted">{student.wcode}</span>
-            <span className="w-16 shrink-0 text-right text-sub text-muted">
+              {!student.is_active ? <span className="ml-2 text-sub text-secondary">Terminated</span> : null}
+            </Link>
+            <span className="num hidden shrink-0 text-sub text-secondary md:block">{student.wcode}</span>
+            <span className="hidden w-16 shrink-0 text-right text-sub text-secondary md:block">
               <span className="num text-ink">{student.balance}</span> pts
             </span>
-            <Link to={`/students/${student.student_id}`} className="shrink-0 text-sub text-tealdeep">
-              Ledger
-            </Link>
-            <button
-              type="button"
+            <ChevronRight className="h-4 w-4 shrink-0 text-muted" />
+            <Button
+              variant="secondary"
+              size="xs"
+              className="relative z-10 shrink-0"
               onClick={() => {
                 setEditing(student)
                 setCreating(false)
               }}
-              className="shrink-0 text-sub text-muted hover:text-ink"
             >
               Edit
-            </button>
+            </Button>
             {student.is_active ? (
-              <button
-                type="button"
-                onClick={() => setTerminating(student)}
-                className="shrink-0 text-sub text-red"
-              >
+              <Button variant="dangerQuiet" size="xs" className="relative z-10 shrink-0" onClick={() => setTerminating(student)}>
                 Terminate
-              </button>
+              </Button>
             ) : (
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="xs"
+                className="relative z-10 shrink-0"
+                pending={reactivate.isPending && reactivate.variables === student.student_id}
+                pendingLabel="Working…"
                 onClick={() => reactivate.mutate(student.student_id)}
-                disabled={reactivate.isPending && reactivate.variables === student.student_id}
-                className="shrink-0 text-sub text-tealdeep disabled:opacity-60"
               >
                 Reactivate
-              </button>
+              </Button>
             )}
           </li>
         ))}
@@ -147,6 +155,7 @@ export function AdminStudentsRoute() {
           description="The student account is deactivated and signed out everywhere. Points and history are kept, and the account can be reactivated."
           confirmLabel="Terminate student"
           busy={terminate.isPending}
+          error={terminate.isError ? problemDetail(terminate.error, 'The student could not be terminated. Try again.') : null}
           onConfirm={() => terminate.mutate(terminating.student_id)}
           onClose={() => setTerminating(null)}
         />
@@ -164,11 +173,9 @@ function StudentForm({ student, onDone }: { student: Student | null; onDone: () 
   const [school, setSchool] = useState(student?.school ?? '')
   const [phone, setPhone] = useState(student?.phone ?? '')
   const [parentPhone, setParentPhone] = useState(student?.parent_phone ?? '')
-  const [error, setError] = useState<string | null>(null)
-  const [fields, setFields] = useState<Record<string, string>>({})
 
-  const save = useMutation({
-    mutationFn: () => {
+  const { error, fields, submit, pending } = useEntityForm({
+    submit: async () => {
       const body: StudentDraft = {
         wcode,
         first_name_en: first,
@@ -179,31 +186,19 @@ function StudentForm({ student, onDone }: { student: Student | null; onDone: () 
         parent_phone: parentPhone,
         avatar_url: student?.avatar_url ?? '',
       }
-      return student ? put(`/students/${student.student_id}`, body) : post('/students', body)
+      return student ? updateStudent(student.student_id, body) : createStudent(body)
     },
+    fallback: 'The student could not be saved. Try again.',
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['students'] })
+      void queryClient.invalidateQueries({ queryKey: qk.studentsPrefix() })
       onDone()
-    },
-    onError: (err) => {
-      if (err instanceof ProblemError) {
-        setFields(err.fields)
-        setError(err.problem.detail)
-        return
-      }
-      setError('The student could not be saved. Try again.')
     },
   })
 
   return (
     <form
       className="mt-6 rounded-lg border border-line bg-surface p-6"
-      onSubmit={(event) => {
-        event.preventDefault()
-        setError(null)
-        setFields({})
-        save.mutate()
-      }}
+      onSubmit={submit}
     >
       <h2 className="text-md font-semibold text-ink">{student ? 'Edit student' : 'New student'}</h2>
 
@@ -255,7 +250,7 @@ function StudentForm({ student, onDone }: { student: Student | null; onDone: () 
 
       <div className="mt-6 space-y-4">
         <FormError message={error} />
-        <FormActions submitLabel={student ? 'Save student' : 'Create student'} busy={save.isPending} onCancel={onDone} />
+        <FormActions submitLabel={student ? 'Save student' : 'Create student'} busy={pending} onCancel={onDone} />
       </div>
     </form>
   )

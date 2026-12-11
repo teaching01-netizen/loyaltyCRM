@@ -51,6 +51,15 @@ func (s *Server) healthRoutes() []route {
 	}
 }
 
+// mediaRoutes serve uploaded images. They are public: a course or reward
+// image is display material shown to students too, and its id is an
+// unguessable UUID. Uploads live in the staff group below.
+func (s *Server) mediaRoutes() []route {
+	return []route{
+		{http.MethodGet, "/media/{mediaID}", s.handleGetMedia, ""},
+	}
+}
+
 // authRoutes are the staff door. Login is throttled inside the service.
 func (s *Server) authRoutes() []route {
 	return []route{
@@ -144,7 +153,42 @@ func (s *Server) staffRoutes() []route {
 		{http.MethodPatch, "/staff/{userID}", s.handlePatchStaff, domain.PermAdministrator},
 
 		{http.MethodGet, "/roles", s.handleRoles, domain.PermRolePermission},
+		{http.MethodPost, "/roles", s.handleCreateRole, domain.PermRolePermission},
 		{http.MethodPut, "/roles/{roleID}", s.handleUpdateRole, domain.PermRolePermission},
+		{http.MethodDelete, "/roles/{roleID}", s.handleDeleteRole, domain.PermRolePermission},
+
+		// Uploaded course/reward images. The handler itself checks the
+		// course-or-reward permission, because either catalogue may upload.
+		{http.MethodPost, "/media", s.handleUploadMedia, ""},
+
+		// Global points surfaces.
+		{http.MethodGet, "/points/movement", s.handleMovement, domain.PermPoint},
+		{http.MethodGet, "/points/movement.csv", s.handleMovementCSV, domain.PermPoint},
+		{http.MethodGet, "/points/balances", s.handleBalances, domain.PermPoint},
+		{http.MethodGet, "/points/presets", s.handlePresets, domain.PermPoint},
+		{http.MethodPost, "/points/presets", s.handleCreatePreset, domain.PermPoint},
+		{http.MethodDelete, "/points/presets/{presetID}", s.handleDeletePreset, domain.PermPoint},
+
+		// Spreadsheet imports and their templates. The template handler
+		// checks the same permission per kind that its import route carries.
+		{http.MethodGet, "/templates/{kind}", s.handleTemplate, ""},
+		{http.MethodPost, "/imports/students", s.handleImportStudents, domain.PermStudent},
+		{http.MethodPost, "/imports/enrollments", s.handleImportEnrollments, domain.PermCourse},
+		{http.MethodPost, "/imports/campaigns", s.handleImportCampaigns, domain.PermCampaign},
+		{http.MethodPost, "/imports/courses", s.handleImportCourses, domain.PermCourse},
+		{http.MethodPost, "/imports/campaign-awards", s.handleImportCampaignAwards, domain.PermCampaign},
+
+		// Migration & Sync page (doc 09): bundle export/upload and legacy
+		// sync jobs. Administrator-only, like the staff and audit surfaces:
+		// a bundle carries student phones and password hashes.
+		{http.MethodPost, "/migration/export", s.handleMigrationExport, domain.PermAdministrator},
+		{http.MethodPost, "/migration/upload", s.handleMigrationUpload, domain.PermAdministrator},
+		{http.MethodPost, "/migration/upload/{uploadID}/apply", s.handleMigrationApply, domain.PermAdministrator},
+		{http.MethodPost, "/migration/sync", s.handleMigrationSyncStart, domain.PermAdministrator},
+		{http.MethodPost, "/migration/full-sync", s.handleMigrationFullSyncStart, domain.PermAdministrator},
+		{http.MethodGet, "/migration/sync/{jobID}", s.handleMigrationSyncJob, domain.PermAdministrator},
+		{http.MethodPost, "/migration/sync/{jobID}/apply", s.handleMigrationSyncApply, domain.PermAdministrator},
+		{http.MethodGet, "/migration/jobs", s.handleMigrationJobs, domain.PermAdministrator},
 
 		// The audit log names who did what, which is not a teacher's business.
 		{http.MethodGet, "/audit", s.handleAudit, domain.PermAdministrator},
@@ -180,6 +224,7 @@ func (s *Server) staffRoutes() []route {
 		{http.MethodPut, "/rewards/{rewardID}", s.handleUpdateReward, domain.PermReward},
 
 		{http.MethodGet, "/redemptions", s.handleRedemptions, domain.PermRedemption},
+		{http.MethodGet, "/redemptions.csv", s.handleRedemptionsCSV, domain.PermRedemption},
 		{http.MethodPost, "/redemptions/deliver", s.handleDeliver, domain.PermRedemption},
 		{http.MethodPost, "/redemptions/{redemptionID}/reject", s.handleReject, domain.PermRedemption},
 	}

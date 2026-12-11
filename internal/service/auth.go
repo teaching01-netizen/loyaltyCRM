@@ -16,7 +16,6 @@ import (
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/argon2"
-	"golang.org/x/time/rate"
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
@@ -33,28 +32,33 @@ const (
 	argonSaltLen = 16
 )
 
+// sessionTouchInterval bounds how often Authenticate slides the idle
+// window: an active session costs one UPDATE per minute, not per request.
+const sessionTouchInterval = time.Minute
+
 // Auth handles sign-in, sessions and the throttle.
 type Auth struct {
 	users    *store.Users
 	sessions *store.Users
 	idleTTL  time.Duration
 	maxTTL   time.Duration
-	limiter  *rate.Limiter
+	limiter  *loginLimiter
 	now      func() time.Time
 }
 
-// NewAuth wires the service.
+// NewAuth wires the service. The throttle is dimensioned (per IP and per
+// account, see loginLimiter): the old single global bucket let one script
+// lock out every staff member at once.
 func NewAuth(users *store.Users, idleTTL, maxTTL time.Duration) *Auth {
-	return &Auth{
+	a := &Auth{
 		users:    users,
 		sessions: users,
 		idleTTL:  idleTTL,
 		maxTTL:   maxTTL,
-		// 10 attempts burst, then one every 6 seconds. Enough for a person who
-		// mistyped, hostile to a script.
-		limiter: rate.NewLimiter(rate.Every(6*time.Second), 10),
-		now:     time.Now,
+		now:      time.Now,
 	}
+	a.limiter = newLoginLimiter(func() time.Time { return a.now() })
+	return a
 }
 
 // Session is what a successful sign-in returns. The handler turns it into
@@ -68,11 +72,15 @@ type Session struct {
 
 // SignIn verifies credentials and creates a session.
 func (s *Auth) SignIn(ctx context.Context, email, password, ip, userAgent string) (Session, error) {
-	if !s.limiter.Allow() {
+	email = strings.ToLower(strings.TrimSpace(email))
+	// Dimensioned throttle: this attempt spends from the caller's IP bucket
+	// and the account's bucket. Exhausting either (a script guessing from
+	// one address, or hammering one account) must not lock out unrelated
+	// staff -- the previous single global bucket did exactly that.
+	if !s.limiter.Allow("ip:"+ip, "acct:"+email) {
 		return Session{}, errs.RateLimited()
 	}
 
-	email = strings.ToLower(strings.TrimSpace(email))
 	if email == "" || password == "" {
 		return Session{}, errs.BadCredentials()
 	}
@@ -124,35 +132,50 @@ func (s *Auth) SignIn(ctx context.Context, email, password, ip, userAgent string
 	return Session{ID: sessionID, CSRFToken: csrf, User: user, ExpiresAt: expires}, nil
 }
 
-// Authenticate resolves a session cookie to a user, refreshing the idle timer.
-func (s *Auth) Authenticate(ctx context.Context, sessionID string) (domain.User, string, error) {
+// Authenticate resolves a session cookie (the raw token) to a user. Expiry
+// is judged here against the session's own timestamps: idle means
+// last_seen_at + idleTTL, absolute means created_at + maxTTL, whichever
+// comes first. Touching slides last_seen_at (throttled to once a minute)
+// and maintains the expires_at cache column for listing/purging; the
+// judgement above stays authoritative for rows written before sliding
+// existed, whose expires_at was fixed at creation.
+// Authenticate returns the user, the session's CSRF token and the STORED
+// session id (the token hash as held in auth_sessions.id), so callers never
+// need to hash a cookie value themselves.
+func (s *Auth) Authenticate(ctx context.Context, sessionID string) (domain.User, string, string, error) {
 	if sessionID == "" {
-		return domain.User{}, "", errs.Unauthenticated()
+		return domain.User{}, "", "", errs.Unauthenticated()
 	}
 
 	sess, user, err := s.users.SessionByID(ctx, sessionID)
 	if err != nil {
 		if store.IsNotFound(err) {
-			return domain.User{}, "", errs.Unauthenticated()
+			return domain.User{}, "", "", errs.Unauthenticated()
 		}
-		return domain.User{}, "", errs.Internal(err)
+		return domain.User{}, "", "", errs.Internal(err)
 	}
 	if !user.IsActive {
-		return domain.User{}, "", errs.Unauthenticated()
+		return domain.User{}, "", "", errs.Unauthenticated()
 	}
 
-	// Idle timeout, then the absolute cap.
 	now := s.now()
-	if now.Sub(sess.ExpiresAt.Add(-s.idleTTL)) > s.maxTTL {
-		_ = s.users.DeleteSession(ctx, sessionID)
-		return domain.User{}, "", errs.Unauthenticated()
+	absoluteDeadline := sess.CreatedAt.Add(s.maxTTL)
+	if now.After(sess.LastSeenAt.Add(s.idleTTL)) || now.After(absoluteDeadline) {
+		_ = s.users.DeleteSession(ctx, sess.ID)
+		return domain.User{}, "", "", errs.Unauthenticated()
 	}
-	_ = s.users.TouchSession(ctx, sessionID)
 
-	return user, sess.CSRFToken, nil
+	expiresAt := now.Add(s.idleTTL)
+	if absoluteDeadline.Before(expiresAt) {
+		expiresAt = absoluteDeadline
+	}
+	_ = s.users.TouchSession(ctx, sess.ID, now, expiresAt, now.Add(-sessionTouchInterval))
+
+	return user, sess.CSRFToken, sess.ID, nil
 }
 
-// SignOut deletes the session row.
+// SignOut deletes the session row. sessionID is the stored id (hash), as
+// carried in the request context by the session middleware.
 func (s *Auth) SignOut(ctx context.Context, sessionID string) error {
 	return s.users.DeleteSession(ctx, sessionID)
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/database/postgres"
@@ -78,6 +79,21 @@ func run() error {
 	defer m.Close()
 
 	switch command {
+	case "force":
+		// Recovery from a dirty version (e.g. a guarded down-migration
+		// refused): set the version without running migrations.
+		if len(os.Args) < 3 {
+			return fmt.Errorf("force requires a version: migrate force <n>")
+		}
+		n, err := strconv.Atoi(os.Args[2])
+		if err != nil {
+			return fmt.Errorf("force version: %w", err)
+		}
+		if err := m.Force(n); err != nil {
+			return fmt.Errorf("force: %w", err)
+		}
+		fmt.Printf("forced version %d\n", n)
+		return nil
 	case "up":
 		err = m.Up()
 	case "down":
@@ -90,7 +106,7 @@ func run() error {
 		fmt.Printf("version %d dirty %v\n", v, dirty)
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q: up, down or version", command)
+		return fmt.Errorf("unknown command %q: up, down, force <n> or version", command)
 	}
 
 	if err != nil && !errors.Is(err, migrate.ErrNoChange) {

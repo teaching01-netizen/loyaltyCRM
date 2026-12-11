@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, post, put, ProblemError } from '../shared/api/client'
+import { problemDetail } from '../shared/api/client'
+import { createCourse, getCourseCampaigns, enrollStudents, listCourses, listEnrollments, listTeachers, removeEnrollment, setCourseActive, updateCourse } from '../shared/api/ops/courses'
+import { listCampaigns } from '../shared/api/ops/campaigns'
+import { searchStudents } from '../shared/api/ops/students'
 import { qk } from '../shared/api/keys'
-import type { Campaign, CourseCampaignLinks, CourseRow, Student, TeacherOption } from '../shared/api/types'
+import type { CourseRow, Student } from '../shared/api/types'
 import { formatDate } from '../shared/format'
-import { Checkbox, ConfirmDialog, Field, FormActions, FormError, Select, TextArea, TextInput } from '../shared/ui/form'
+import { Checkbox, ConfirmDialog, Field, FormActions, FormError, Select, TextArea, TextInput, useEntityForm } from '../shared/ui/form'
+import { Button, buttonClass } from '../shared/ui/button'
+import { ChevronRight } from '../shared/ui/icons'
+import { BackLink, TextLink } from '../shared/ui/link'
+import { ImageUploadField, ImportButton, TemplateLink } from '../shared/ui/file-controls'
 
 // The course form. It is the one screen that generates work: picking an
 // attendance campaign and a class count creates the class rows, which is why
@@ -19,19 +26,20 @@ export function AdminCoursesRoute() {
 
   const courses = useQuery({
     queryKey: qk.courses('admin'),
-    queryFn: () => api<{ courses: CourseRow[] }>('/courses?include_archived=true'),
+    queryFn: () => listCourses({ includeArchived: true }),
   })
 
   const toggle = useMutation({
     mutationFn: ({ id, active }: { id: number; active: boolean }) =>
-      api(`/courses/${id}`, { method: 'PATCH', body: JSON.stringify({ is_active: active }) }),
+      setCourseActive(id, active),
     onSuccess: () => {
       setNotice(null)
       setArchiving(null)
-      void queryClient.invalidateQueries({ queryKey: ['courses'] })
+      void queryClient.invalidateQueries({ queryKey: qk.coursesPrefix() })
     },
     onError: (err) => {
-      setNotice(err instanceof ProblemError ? err.problem.detail : 'The course could not be updated. Try again.')
+      // While the archive dialog is open it carries the error itself.
+      if (!archiving) setNotice(problemDetail(err, 'The course could not be updated. Try again.'))
     },
   })
 
@@ -40,22 +48,28 @@ export function AdminCoursesRoute() {
       <div className="flex items-baseline justify-between gap-4">
         <div>
           <h1 className="text-xl">Courses</h1>
-          <p className="mt-1 text-sub text-muted">
+          <p className="mt-1 text-sub text-secondary">
             {courses.data
               ? `${courses.data.courses.length} ${courses.data.courses.length === 1 ? 'course' : 'courses'}`
               : 'Loading courses'}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setCreating(true)
-            setEditing(null)
-          }}
-          className="h-9 rounded-md bg-tealdeep px-4 text-sub font-medium text-surface"
-        >
-          New course
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <TemplateLink kind="courses" />
+          <ImportButton
+            path="/imports/courses"
+            onDone={() => void queryClient.invalidateQueries({ queryKey: qk.coursesPrefix() })}
+          />
+          <Button
+            size="sm"
+            onClick={() => {
+              setCreating(true)
+              setEditing(null)
+            }}
+          >
+            New course
+          </Button>
+        </div>
       </div>
 
       {creating || editing ? (
@@ -75,13 +89,23 @@ export function AdminCoursesRoute() {
       ) : null}
       <div className="mt-6 border-t border-line">
         {courses.data?.courses.map((course) => (
-          <div key={course.course_id} className="flex items-center gap-4 border-b border-line py-3">
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-base font-medium text-ink">
+          <div
+            key={course.course_id}
+            className="group relative flex flex-wrap items-center gap-4 border-b border-line py-3 transition-[color,background-color,border-color,opacity,transform] hover:bg-subtle active:bg-subtle"
+          >
+            <div className="min-w-0 basis-56 flex-1">
+              {/* Stretched link: the name covers the whole row (after:inset-0
+                  against the relative row) so any tap lands on Enrol, while
+                  the row actions below stay clickable above it. */}
+              <Link
+                to={`/admin/courses/${course.course_id}/enrol`}
+                className="block truncate text-base font-medium text-ink after:absolute after:inset-0 after:content-[''] group-hover:underline focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-tealdeep"
+              >
                 {course.name}
-                {!course.is_active ? <span className="ml-2 text-sub text-muted">Archived</span> : null}
-              </p>
-              <p className="mt-0.5 text-sub text-muted">
+                {!course.is_active ? <span className="ml-2 text-sub text-secondary">Archived</span> : null}
+                <ChevronRight className="ml-1 inline h-4 w-4 align-[-2px] text-muted" />
+              </Link>
+              <p className="mt-0.5 text-sub text-secondary">
                 {formatDate(course.cycle_start)} to {formatDate(course.cycle_end)} ·{' '}
                 <span className="num">{course.enrolled}</span> enrolled
               </p>
@@ -90,38 +114,43 @@ export function AdminCoursesRoute() {
             {course.is_active && (course.live_session_id || course.next_session_id) ? (
               <Link
                 to={`/rooms/${course.live_session_id ?? course.next_session_id}`}
-                className="shrink-0 text-sub text-tealdeep"
+                className="relative z-10 inline-flex min-h-11 md:min-h-8 shrink-0 items-center rounded-pill border border-tealdeep/40 bg-tealsoft px-3 text-sub font-medium text-tealdeep"
               >
                 Open room
               </Link>
             ) : null}
 
-            <Link to={`/admin/courses/${course.course_id}/enrol`} className="shrink-0 text-sub text-muted">
+            <Link
+              to={`/admin/courses/${course.course_id}/enrol`}
+              className={buttonClass({ variant: 'secondary', size: 'xs', className: 'relative z-10 shrink-0' })}
+            >
               Enrol
             </Link>
 
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="xs"
+              className="relative z-10 shrink-0"
               onClick={() => {
                 setEditing(course)
                 setCreating(false)
               }}
-              className="shrink-0 text-sub text-muted hover:text-ink"
             >
               Edit
-            </button>
+            </Button>
 
-            <button
-              type="button"
+            <Button
+              variant={course.is_active ? 'dangerQuiet' : 'secondary'}
+              size="xs"
+              className="relative z-10 shrink-0"
               onClick={() =>
                 course.is_active
                   ? setArchiving(course)
                   : toggle.mutate({ id: course.course_id, active: true })
               }
-              className={['shrink-0 text-sub', course.is_active ? 'text-red' : 'text-tealdeep'].join(' ')}
             >
               {course.is_active ? 'Archive' : 'Restore'}
-            </button>
+            </Button>
           </div>
         ))}
 
@@ -137,6 +166,7 @@ export function AdminCoursesRoute() {
           description="Students can no longer see this course. Enrolments and history are kept, and it can be restored."
           confirmLabel="Archive course"
           busy={toggle.isPending}
+          error={toggle.isError ? problemDetail(toggle.error, 'The course could not be updated. Try again.') : null}
           onConfirm={() => toggle.mutate({ id: archiving.course_id, active: false })}
           onClose={() => setArchiving(null)}
         />
@@ -151,12 +181,12 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
 
   const campaigns = useQuery({
     queryKey: qk.campaigns(''),
-    queryFn: () => api<{ campaigns: Campaign[] }>('/campaigns'),
+    queryFn: () => listCampaigns(),
   })
 
   const teachers = useQuery({
     queryKey: qk.teachers(),
-    queryFn: () => api<{ teachers: TeacherOption[] }>('/teachers'),
+    queryFn: () => listTeachers(),
   })
 
   // The campaigns this course already links to, so Edit opens showing the
@@ -164,7 +194,7 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
   // choice the coordinator has already made in the form.
   const links = useQuery({
     queryKey: qk.courseCampaigns(course?.course_id ?? 0),
-    queryFn: () => api<CourseCampaignLinks>(`/courses/${course!.course_id}/campaigns`),
+    queryFn: () => getCourseCampaigns(course!.course_id),
     enabled: course !== null,
   })
 
@@ -178,11 +208,10 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
   )
   const [attendance, setAttendance] = useState('')
   const [enrollment, setEnrollment] = useState('')
+  const [otherIDs, setOtherIDs] = useState<number[]>([])
   const [teacher, setTeacher] = useState(course?.teacher_id ?? '')
   const [classCount, setClassCount] = useState(course ? '0' : '10')
   const [active, setActive] = useState(course?.is_active ?? true)
-  const [error, setError] = useState<string | null>(null)
-  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
 
   const preselected = useRef(false)
   useEffect(() => {
@@ -192,13 +221,14 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
     preselected.current = true
     setAttendance(links.data.attendance_campaign_id ? String(links.data.attendance_campaign_id) : '')
     setEnrollment(links.data.enrollment_campaign_id ? String(links.data.enrollment_campaign_id) : '')
+    setOtherIDs(links.data.other_campaign_ids ?? [])
   }, [course, links.data])
 
   const attendanceCampaigns = campaigns.data?.campaigns.filter((c) => c.kind === 'attendance') ?? []
   const enrollmentCampaigns = campaigns.data?.campaigns.filter((c) => c.kind === 'enrollment') ?? []
 
-  const save = useMutation<{ course_id: number } | void>({
-    mutationFn: () => {
+  const { error, fields: fieldErrors, submit, pending } = useEntityForm({
+    submit: async () => {
       const body = {
         name,
         detail,
@@ -214,38 +244,27 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
         // there is no link to remove and the flags stay off.
         clear_enrollment_campaign: !!course && enrollment === '',
         clear_attendance_campaign: !!course && attendance === '',
+        other_campaign_ids: otherIDs,
         class_count: Number(classCount),
       }
       return course
-        ? put<void>(`/courses/${course.course_id}`, body)
-        : post<{ course_id: number }>('/courses', body)
+        ? updateCourse(course.course_id, body)
+        : createCourse(body)
     },
+    fallback: 'The course could not be saved. Try again.',
     onSuccess: (result) => {
-      void queryClient.invalidateQueries({ queryKey: ['courses'] })
+      void queryClient.invalidateQueries({ queryKey: qk.coursesPrefix() })
       onDone()
       if (result) {
         navigate(`/admin/courses/${result.course_id}/enrol`)
       }
-    },
-    onError: (err) => {
-      if (err instanceof ProblemError) {
-        setFieldErrors(err.fields)
-        setError(err.problem.detail)
-        return
-      }
-      setError('The course could not be saved. Try again.')
     },
   })
 
   return (
     <form
       className="mt-6 rounded-lg border border-line bg-surface p-6"
-      onSubmit={(event) => {
-        event.preventDefault()
-        setError(null)
-        setFieldErrors({})
-        save.mutate()
-      }}
+      onSubmit={submit}
     >
       <h2 className="text-md font-semibold text-ink">{course ? 'Edit course' : 'New course'}</h2>
 
@@ -265,11 +284,12 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
         </div>
 
         <div className="md:col-span-2">
-          <Field label="Image URL" helper="Optional. Link to the course image." error={fieldErrors.image_url}>
-            {(id, invalid) => (
-              <TextInput id={id} invalid={invalid} value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} />
-            )}
-          </Field>
+          <ImageUploadField
+            label="Course image"
+            value={imageUrl}
+            onChange={setImageUrl}
+            helper="Upload a PNG or JPEG, or paste a link."
+          />
         </div>
 
         <Field label="Starts" error={fieldErrors.cycle_start}>
@@ -353,6 +373,39 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
           )}
         </Field>
 
+        <div className="md:col-span-2">
+          <Field
+            label="Other campaigns"
+            helper="Specify-course campaigns attached to this course award only its enrolled students."
+          >
+            {() => (
+              <ul className="max-h-44 list-none space-y-1 overflow-y-auto rounded-md border border-line bg-surface p-3">
+                {(campaigns.data?.campaigns ?? [])
+                  .filter((c) => c.kind === 'normal' || c.kind === 'specify_course')
+                  .map((c) => (
+                    <li key={c.campaign_id}>
+                      <label className="flex h-9 items-center gap-2.5 text-base text-ink">
+                        <input
+                          type="checkbox"
+                          checked={otherIDs.includes(c.campaign_id)}
+                          onChange={(e) =>
+                            setOtherIDs((current) =>
+                              e.target.checked
+                                ? [...current, c.campaign_id]
+                                : current.filter((id) => id !== c.campaign_id),
+                            )
+                          }
+                          className="h-4 w-4 rounded-sm border border-line accent-tealdeep"
+                        />
+                        {c.name} · {c.points} points
+                        {c.kind === 'specify_course' ? ' · specific course' : ''}
+                      </label>
+                    </li>
+                  ))}
+              </ul>
+            )}
+          </Field>
+        </div>
         {!course ? (
           <Field
             label="Classes"
@@ -382,7 +435,7 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
         <FormError message={error} />
         <FormActions
           submitLabel={course ? 'Save course' : 'Create course'}
-          busy={save.isPending}
+          busy={pending}
           disabled={!!course && links.isPending}
           onCancel={onDone}
         />
@@ -401,52 +454,70 @@ export function EnrolRoute() {
 
   const enrolled = useQuery({
     queryKey: qk.enrolled(courseId),
-    queryFn: () => api<{ students: Student[] }>(`/courses/${courseId}/enrollments`),
+    queryFn: () => listEnrollments(courseId),
     enabled: Number.isFinite(courseId),
   })
 
   const search = useQuery({
     queryKey: qk.students(query),
-    queryFn: () => api<{ students: Student[] }>(`/students?q=${encodeURIComponent(query)}`),
+    queryFn: () => searchStudents(query),
     enabled: query.trim().length > 1,
   })
 
   const onLineError = (err: unknown, fallback: string) => {
-    setNotice(err instanceof ProblemError ? err.problem.detail : fallback)
+    setNotice(problemDetail(err, fallback))
   }
 
   const add = useMutation({
-    mutationFn: (studentId: string) => post(`/courses/${courseId}/enrollments`, { student_ids: [studentId] }),
-    onSuccess: () => {
-      setNotice(null)
+    mutationFn: (studentId: string) => enrollStudents(courseId, [studentId]),
+    onSuccess: (data) => {
+      if (data?.award_failures && data.award_failures.length > 0) {
+        setNotice('Enrolled, but the enrolment award was refused: ' + (data.award_failures[0]?.detail ?? 'unknown reason'))
+      } else if (data?.awarded) {
+        setNotice('Enrolled. The enrolment campaign paid this student.')
+      } else {
+        setNotice(null)
+      }
       void queryClient.invalidateQueries({ queryKey: qk.enrolled(courseId) })
-      void queryClient.invalidateQueries({ queryKey: ['courses'] })
+      void queryClient.invalidateQueries({ queryKey: qk.coursesPrefix() })
     },
     onError: (err) => onLineError(err, 'The student could not be added. Try again.'),
   })
 
   const remove = useMutation({
     mutationFn: (studentId: string) =>
-      api(`/courses/${courseId}/enrollments/${studentId}`, { method: 'DELETE' }),
+      removeEnrollment(courseId, studentId),
     onSuccess: () => {
       setNotice(null)
       setRemoving(null)
       void queryClient.invalidateQueries({ queryKey: qk.enrolled(courseId) })
     },
-    onError: (err) => onLineError(err, 'The student could not be removed. Try again.'),
+    onError: (err) => {
+      if (!removing) onLineError(err, 'The student could not be removed. Try again.')
+    },
   })
 
+  const importPath = '/imports/enrollments?course_id=' + courseId
   const onRoster = new Set(enrolled.data?.students.map((s) => s.student_id) ?? [])
 
   return (
     <section>
-      <Link to="/admin/courses" className="text-sub text-tealdeep">
-        Courses
-      </Link>
+      <BackLink to="/admin/courses">Back to Courses</BackLink>
       <h1 className="mt-3 text-xl">Enrolment</h1>
-      <p className="mt-1 text-sub text-muted">
+      <p className="mt-1 text-sub text-secondary">
         {enrolled.data ? `${enrolled.data.students.length} enrolled` : 'Loading roster'}
       </p>
+      <div className="mt-4 flex flex-wrap gap-2">
+        <TemplateLink kind="enrollments" />
+        <ImportButton
+          path={importPath}
+          onDone={() => {
+            void queryClient.invalidateQueries({ queryKey: qk.enrolled(courseId) })
+            void queryClient.invalidateQueries({ queryKey: qk.coursesPrefix() })
+          }}
+        />
+      </div>
+
 
       <label className="mt-6 block">
         <span className="sr-only">Search students</span>
@@ -455,7 +526,7 @@ export function EnrolRoute() {
           placeholder="Add by W-code or name"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          className="h-10 w-full max-w-[24rem] rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
+          className="h-11 md:h-10 w-full max-w-search rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
         />
       </label>
 
@@ -469,23 +540,25 @@ export function EnrolRoute() {
           {search.data?.students.map((student) => (
             <li key={student.student_id} className="flex items-center gap-3 border-b border-line py-2">
               <span className="min-w-0 flex-1 truncate text-base text-ink">{student.full_name}</span>
-              <span className="num text-sub text-muted">{student.wcode}</span>
+              <span className="num text-sub text-secondary">{student.wcode}</span>
               {onRoster.has(student.student_id) ? (
-                <span className="text-sub text-muted">Enrolled</span>
+                <span className="text-sub text-secondary">Enrolled</span>
               ) : (
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  className="shrink-0"
+                  pending={add.isPending && add.variables === student.student_id}
+                  pendingLabel="Adding"
                   onClick={() => add.mutate(student.student_id)}
-                  disabled={add.isPending && add.variables === student.student_id}
-                  className="text-sub text-tealdeep disabled:opacity-60"
                 >
                   Add
-                </button>
+                </Button>
               )}
             </li>
           ))}
           {search.data && search.data.students.length === 0 ? (
-            <li className="py-3 text-sub text-muted">No student matches “{query}”.</li>
+            <li className="py-3 text-sub text-secondary">No student matches “{query}”.</li>
           ) : null}
         </ul>
       ) : null}
@@ -494,20 +567,16 @@ export function EnrolRoute() {
         {enrolled.data?.students.map((student) => (
           <li key={student.student_id} className="flex items-center gap-3 border-b border-line py-2.5">
             <span className="min-w-0 flex-1 truncate text-base text-ink">{student.full_name}</span>
-            <span className="num text-sub text-muted">{student.wcode}</span>
-            <span className="w-20 shrink-0 text-right text-sub text-muted">
+            <span className="num text-sub text-secondary">{student.wcode}</span>
+            <span className="w-20 shrink-0 text-right text-sub text-secondary">
               <span className="num text-ink">{student.balance}</span> pts
             </span>
-            <Link to={`/students/${student.student_id}`} className="shrink-0 text-sub text-tealdeep">
+            <TextLink to={`/students/${student.student_id}`} className="shrink-0">
               Ledger
-            </Link>
-            <button
-              type="button"
-              onClick={() => setRemoving(student)}
-              className="shrink-0 text-sub text-red"
-            >
+            </TextLink>
+            <Button variant="dangerQuiet" size="xs" className="shrink-0" onClick={() => setRemoving(student)}>
               Remove
-            </button>
+            </Button>
           </li>
         ))}
         {enrolled.data && enrolled.data.students.length === 0 ? (
@@ -522,6 +591,7 @@ export function EnrolRoute() {
           description="Their points and history stay on the ledger; they just leave this roster."
           confirmLabel="Remove student"
           busy={remove.isPending}
+          error={remove.isError ? problemDetail(remove.error, 'The student could not be removed. Try again.') : null}
           onConfirm={() => remove.mutate(removing.student_id)}
           onClose={() => setRemoving(null)}
         />

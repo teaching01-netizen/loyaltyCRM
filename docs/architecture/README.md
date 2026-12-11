@@ -2,7 +2,7 @@
 
 How the design in `docs/design/` becomes a running system. Frontend React + TypeScript, backend Go, database PostgreSQL.
 
-Read [01-frontend.md](01-frontend.md), [02-backend.md](02-backend.md), [03-database.md](03-database.md), [04-api.md](04-api.md).
+Read [01-frontend.md](01-frontend.md), [02-backend.md](02-backend.md), [03-database.md](03-database.md), [04-api.md](04-api.md), and [08-legacy-data-migration-plan.md](08-legacy-data-migration-plan.md) for how the legacy Warwick data was migrated (executed 2026-12-11), and [09-staff-migration-sync-page.md](09-staff-migration-sync-page.md) for the staff Migration & Sync page (implemented), and [10-fast-harvest-optimization-plan.md](10-fast-harvest-optimization-plan.md) for making legacy harvest fast.
 
 ## The one decision everything hangs on
 
@@ -19,7 +19,7 @@ What that changed in the design docs, all now updated:
 | "Read-only plus a sign-in prompt on auth conflict" | Single-session enforcement was Warwick's constraint. We allow multiple sessions per account and offer a session list to revoke. |
 | "Do not invent a timestamp" | `checked_in_at` is real. It is shown in the absence view and the export, not in the room. |
 
-A one-way import from a Warwick export is still worth building for migration. It lives behind one adapter (`cmd/seed`) so nothing else knows where the seed came from.
+The one-way legacy migration is built and executed: `cmd/harvest` + `scripts/harvest_details.py` + `scripts/harvest_media.py` harvest the old site into a raw lake, `scripts/transform.py` translates it (quarantine for anything ambiguous), and `cmd/load` loads it transactionally — see [08](08-legacy-data-migration-plan.md). `cmd/seed` remains the demo-data adapter; nothing in the runtime knows where seed data came from.
 
 ## Stack, and why each piece
 

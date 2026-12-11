@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/domain"
 )
@@ -43,29 +42,58 @@ func (r *Points) AddToBalance(ctx context.Context, q Querier, studentID uuid.UUI
 }
 
 // Balance reads a student's balance.
-func (r *Points) Balance(ctx context.Context, studentID uuid.UUID) (int32, error) {
-	var balance int32
-	err := r.db.QueryRow(ctx,
-		`select balance from point_balances where student_id = $1`, studentID).Scan(&balance)
-	return balance, err
-}
-
 // EntryByID loads one ledger row, used by the correction flow.
 func (r *Points) EntryByID(ctx context.Context, q Querier, id int64) (domain.LedgerEntry, error) {
 	var e domain.LedgerEntry
 	var origin string
 	err := q.QueryRow(ctx, `
 		select id, student_id, points, origin, campaign_id, campaign_limit, course_id, session_id,
-		       reward_id, description, corrects_entry_id, actor_id, created_at
+		       reward_id, description, corrects_entry_id, actor_id, created_at, redemption_id
 		from points_ledger where id = $1`, id).
 		Scan(&e.ID, &e.StudentID, &e.Points, &origin, &e.CampaignID, &e.CampaignLimit,
 			&e.CourseID, &e.SessionID, &e.RewardID, &e.Description, &e.CorrectsEntryID,
-			&e.ActorID, &e.CreatedAt)
+			&e.ActorID, &e.CreatedAt, &e.RedemptionID)
 	if err != nil {
 		return domain.LedgerEntry{}, err
 	}
 	e.Origin = domain.LedgerOrigin(origin)
 	return e, nil
+}
+
+// ExistsCorrectionForEntry reports whether a ledger row already has a
+// correction. The correction flow probes under the balance lock, so two
+// concurrent correctors cannot both pass.
+func (r *Points) ExistsCorrectionForEntry(ctx context.Context, q Querier, entryID int64) (bool, error) {
+	var exists bool
+	err := q.QueryRow(ctx,
+		`select exists (select 1 from points_ledger where corrects_entry_id = $1)`,
+		entryID).Scan(&exists)
+	return exists, err
+}
+
+// EnrollmentAwardPaid reports whether the current enrollment episode already
+// paid this campaign's enrollment award to this student. It is the idempotency
+// probe that makes enrolment awards retry-safe: enrol commits first and the
+// award follows in its own transaction, so a crash in between must be
+// completable by simply calling enrol again. The probe is scoped to the
+// episode (award created at or after this enrollment row) so an
+// unenroll/re-enroll cycle pays again, while a retry of the same episode
+// never double-pays -- including for unlimited campaigns, where the
+// eligibility count alone cannot dedupe. The caller runs it under the
+// balance lock, so concurrent attempts serialise.
+func (r *Points) EnrollmentAwardPaid(ctx context.Context, q Querier, studentID uuid.UUID, campaignID, courseID int64) (bool, error) {
+	var paid bool
+	err := q.QueryRow(ctx, `
+		select exists (
+			select 1
+			from points_ledger l
+			join enrollments e
+			  on e.student_id = l.student_id and e.course_id = l.course_id
+			where l.student_id = $1 and l.campaign_id = $2 and l.course_id = $3
+			  and l.origin = 'campaign' and l.corrects_entry_id is null
+			  and l.created_at >= e.enrolled_at
+		)`, studentID, campaignID, courseID).Scan(&paid)
+	return paid, err
 }
 
 // LedgerMonth returns one student's movements for a half-open instant range.
@@ -142,17 +170,6 @@ func (r *Points) AwardsInSessionFor(ctx context.Context, q Querier, sessionID in
 }
 
 // SessionsClosedSince is used by the maintenance command to clean rotation rows.
-func (r *Points) PurgeOldRotations(ctx context.Context, olderThan time.Duration) (int64, error) {
-	tag, err := r.db.Exec(ctx,
-		`delete from qr_rotations where expires_at < now() - $1::interval`, olderThan.String())
-	if err != nil {
-		return 0, err
-	}
-	return tag.RowsAffected(), nil
-}
-
-// Ensure pgx is referenced for the tx-aware signature.
-var _ = pgx.ErrNoRows
 
 // RebalanceAll recomputes every cached balance from the ledger, which is the
 // truth. It exists because the balance is a cache: when the two disagree, the
@@ -201,4 +218,122 @@ type Drift struct {
 	WCode  string
 	Cached int32
 	Ledger int32
+}
+
+// MovementFilter is the global ledger screen's filter. Every field is
+// optional; the zero value is the most recent movement overall.
+type MovementFilter struct {
+	StudentQuery string
+	CampaignID   *int64
+	CourseID     *int64
+	From         *time.Time
+	To           *time.Time
+	Adjusted     *bool
+	AfterID      *int64
+	Limit        int
+}
+
+// MovementRow is one ledger entry with the student it belongs to and whether
+// it is an adjustment or a correction rather than a fresh award or spend.
+type MovementRow struct {
+	domain.LedgerEntry
+	WCode    string
+	FullName string
+	Adjusted bool
+}
+
+// Movement returns ledger entries newest first across all students.
+// "Adjusted" means the row is a manual adjustment or a correction of an
+// earlier row — the global screen's Yes/No filter, made a column here so the
+// CSV and the screen can never disagree about it.
+func (r *Points) Movement(ctx context.Context, f MovementFilter) ([]MovementRow, error) {
+	if f.Limit <= 0 || f.Limit > 500 {
+		f.Limit = 100
+	}
+	rows, err := r.db.Query(ctx, `
+		select l.id, l.student_id, s.wcode, s.full_name, l.points, l.origin,
+		       l.campaign_id, coalesce(cam.name, ''),
+		       l.course_id, coalesce(co.name, ''),
+		       l.session_id,
+		       l.reward_id, coalesce(rw.name, ''),
+		       l.redemption_id,
+		       l.description, l.corrects_entry_id,
+		       l.actor_id, coalesce(u.full_name, ''),
+		       l.created_at,
+		       (l.corrects_entry_id is not null or l.origin = 'adjustment') as adjusted
+		from points_ledger l
+		join students s on s.id = l.student_id
+		left join campaigns cam on cam.id = l.campaign_id
+		left join courses co on co.id = l.course_id
+		left join rewards rw on rw.id = l.reward_id
+		left join users u on u.id = l.actor_id
+		where ($1 = '' or s.wcode = upper($1) or s.full_name ilike '%' || $1 || '%')
+		  and ($2::bigint is null or l.campaign_id = $2)
+		  and ($3::bigint is null or l.course_id = $3)
+		  and ($4::timestamptz is null or l.created_at >= $4)
+		  and ($5::timestamptz is null or l.created_at < $5)
+		  and ($6::boolean is null or ((l.corrects_entry_id is not null or l.origin = 'adjustment') = $6))
+		  and ($7::bigint is null or l.id < $7)
+		order by l.created_at desc, l.id desc
+		limit $8`,
+		f.StudentQuery, f.CampaignID, f.CourseID, f.From, f.To, f.Adjusted, f.AfterID, f.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]MovementRow, 0, 32)
+	for rows.Next() {
+		var row MovementRow
+		var origin string
+		err := rows.Scan(&row.ID, &row.StudentID, &row.WCode, &row.FullName,
+			&row.Points, &origin,
+			&row.CampaignID, &row.CampaignName,
+			&row.CourseID, &row.CourseName,
+			&row.SessionID,
+			&row.RewardID, &row.RewardName,
+			&row.RedemptionID,
+			&row.Description, &row.CorrectsEntryID,
+			&row.ActorID, &row.ActorName,
+			&row.CreatedAt, &row.Adjusted)
+		if err != nil {
+			return nil, err
+		}
+		row.Origin = domain.LedgerOrigin(origin)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// Balances returns students with their cached balance, for the balances list.
+// The balance is the cache column, which the reconcile command keeps honest.
+func (r *Points) Balances(ctx context.Context, q string, limit int) ([]domain.Student, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := r.db.Query(ctx, `
+		select `+studentColumns+`,
+		       coalesce(b.balance, 0)
+		from students s
+		left join point_balances b on b.student_id = s.id
+		where $1 = ''
+		   or s.wcode = upper($1)
+		   or s.full_name ilike '%' || $1 || '%'
+		   or coalesce(s.nickname, '') ilike '%' || $1 || '%'
+		order by coalesce(b.balance, 0) desc, s.full_name
+		limit $2`, q, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]domain.Student, 0, 32)
+	for rows.Next() {
+		s, err := scanStudent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
 }

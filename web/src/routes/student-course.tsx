@@ -1,10 +1,9 @@
-import { useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
-import { formatPoints } from '../shared/format'
+import { Link, useParams } from 'react-router-dom'
+import { formatDate, formatDateTime, formatPoints } from '../shared/format'
 import type { StudentCourseSession } from '../shared/api/types'
 import { useStudentCourseDetail } from '../shared/student-data'
-import { QrScanner } from '../shared/ui/qr-scanner'
-import { CameraIcon, CheckBadge, LivePill, PrimaryButton, Skeleton } from '../shared/ui/student'
+import { SessionCard } from '../shared/session-card'
+import { BackIcon, ProgressBar, Skeleton } from '../shared/ui/student'
 
 // One enrolled course, whole term: who teaches it, how much of it the
 // student has actually attended (counted by the server, rendered here),
@@ -22,8 +21,8 @@ export function StudentCourseRoute() {
         <Skeleton className="h-8 w-48" />
         <Skeleton className="mt-4 h-24 w-full rounded-2xl" />
         <Skeleton className="mt-4 h-32 w-full rounded-2xl" />
-        <p lang="th" className="mt-6 text-base text-muted">
-          กำลังโหลด
+        <p className="mt-6 text-base text-secondary">
+          Loading
         </p>
       </div>
     )
@@ -32,11 +31,11 @@ export function StudentCourseRoute() {
   if (detail.isError || !detail.data) {
     return (
       <div className="pb-6">
-        <h1 lang="th" className="text-xl font-semibold tracking-tight text-ink">
-          ไม่พบคอร์สนี้
+        <h1 className="text-xl font-semibold tracking-tight text-ink">
+          Course not found
         </h1>
-        <p lang="th" className="mt-2 text-base text-muted">
-          คอร์สนี้อาจไม่ได้อยู่ในรายการของคุณแล้ว
+        <p className="mt-2 text-base text-secondary">
+          This course may no longer be in your list
         </p>
       </div>
     )
@@ -54,72 +53,87 @@ export function StudentCourseRoute() {
 
   return (
     <div className="pb-6">
-      <h1 className="text-xl font-semibold tracking-tight text-ink">{course.course_name}</h1>
+      <Link to="/student" className="-ml-1 flex min-h-touch w-fit items-center gap-1 rounded-md text-base text-secondary transition-colors hover:text-ink">
+        <BackIcon />
+        <span>Back</span>
+      </Link>
+      <h1 className="mt-1 text-xl font-semibold tracking-tight text-ink">{course.course_name}</h1>
       {course.teacher_name ? (
-        <p lang="th" className="mt-1 text-sub text-muted">
-          ครู {course.teacher_name}
+        <p className="mt-1 text-base text-secondary">
+          Teacher {course.teacher_name}
         </p>
       ) : null}
-      <p className="num mt-0.5 text-sub text-muted">
-        {formatThaiDate(course.starts_on)} – {formatThaiDate(course.ends_on)}
+      <p className="num mt-0.5 text-sub text-secondary">
+        {formatDate(course.starts_on)} – {formatDate(course.ends_on)}
       </p>
       {course.detail ? (
         <p className="mt-2 text-base text-body">{course.detail}</p>
       ) : null}
 
       <section
-        aria-label="ความคืบหน้า"
-        className="mt-6 rounded-2xl border border-line bg-surface px-5 py-5 shadow-[0_1px_3px_rgb(0_0_0/0.05)]"
+        aria-label="Progress"
+        className="mt-6 rounded-2xl border border-line bg-surface px-5 py-5 shadow-card"
       >
-        <div className="grid grid-cols-3 gap-3 text-center">
+        <div className="flex items-baseline justify-between gap-3">
+          <p className="text-sub font-medium text-secondary">Attended</p>
+          <p className="num text-sub text-secondary">
+            {progress.attended}/{progress.held}
+          </p>
+        </div>
+        <div className="mt-2.5">
+          <ProgressBar value={progress.attended} max={progress.held} label="Attended" />
+        </div>
+        <p className="mt-3 text-base text-body">
+          <span className="num font-semibold text-ink">{progress.attended} of {progress.held}</span> classes attended
+        </p>
+        <div className="mt-4 grid grid-cols-2 gap-3 border-t border-line pt-4">
           <div>
-            <p className="num text-2xl font-semibold tracking-tight text-ink">
-              {progress.attended}/{progress.held}
-            </p>
-            <p lang="th" className="mt-1 text-sub text-muted">
-              เข้าเรียนแล้ว
-            </p>
-          </div>
-          <div>
-            <p className="num text-2xl font-semibold tracking-tight text-ink">
+            <p className="num text-xl font-semibold tracking-tight text-ink">
               {formatPoints(progress.points_earned)}
             </p>
-            <p lang="th" className="mt-1 text-sub text-muted">
-              คะแนนจากคอร์สนี้
-            </p>
+            <p className="mt-1 text-sub text-secondary">Points from this course</p>
           </div>
           <div>
-            <p className="num text-2xl font-semibold tracking-tight text-ink">{progress.upcoming}</p>
-            <p lang="th" className="mt-1 text-sub text-muted">
-              เหลืออีก
-            </p>
+            <p className="num text-xl font-semibold tracking-tight text-ink">{progress.upcoming}</p>
+            <p className="mt-1 text-sub text-secondary">Remaining</p>
           </div>
         </div>
       </section>
 
-      {live.map((row) => (
-        <div key={row.session_id} className="mt-6">
-          <LiveSessionCard row={row} />
-        </div>
-      ))}
+      {live.length > 0 ? (
+        <ul className="mt-6 space-y-3">
+          {live.map((row) => (
+            <SessionCard
+              key={row.session_id}
+              eyebrow="Happening now"
+              sessionName={row.session_name}
+              startsAt={row.starts_at}
+              points={row.points}
+              status={row.status}
+              checkedIn={row.checked_in}
+              pointsEarned={row.points_earned}
+            />
+          ))}
+        </ul>
+      ) : null}
 
       {past.length > 0 ? (
-        <section aria-label="ที่ผ่านมา" className="mt-8">
-          <h2 lang="th" className="text-sub font-semibold uppercase tracking-wide text-muted">
-            ที่ผ่านมา
+        <section aria-label="Past" className="mt-8">
+          <h2 className="text-base font-semibold text-secondary">
+            Past
           </h2>
           <ul className="mt-3 overflow-hidden rounded-2xl border border-line bg-surface">
             {past.map((row, i) => (
               <li key={row.session_id} className={i > 0 ? 'border-t border-line' : ''}>
                 <SessionRow
                   title={row.session_name}
-                  when={row.starts_at ? formatThaiDateTime(row.starts_at) : ''}
+                  when={row.starts_at ? formatDateTime(row.starts_at) : ''}
                   right={
                     row.checked_in
-                      ? `เช็คอินแล้ว${row.points_earned > 0 ? ' +' + formatPoints(row.points_earned) : ''}`
+                      ? `Checked in${row.points_earned > 0 ? ' +' + formatPoints(row.points_earned) : ''}`
                       : row.status === 'cancelled'
-                        ? 'ยกเลิก'
-                        : 'ไม่ได้เข้าเรียน'
+                        ? 'Cancelled'
+                        : 'Absent'
                   }
                 />
               </li>
@@ -129,17 +143,17 @@ export function StudentCourseRoute() {
       ) : null}
 
       {upcoming.length > 0 ? (
-        <section aria-label="ที่กำลังจะถึง" className="mt-8">
-          <h2 lang="th" className="text-sub font-semibold uppercase tracking-wide text-muted">
-            ที่กำลังจะถึง
+        <section aria-label="Upcoming" className="mt-8">
+          <h2 className="text-base font-semibold text-secondary">
+            Upcoming
           </h2>
           <ul className="mt-3 overflow-hidden rounded-2xl border border-line bg-surface">
             {upcoming.map((row, i) => (
               <li key={row.session_id} className={i > 0 ? 'border-t border-line' : ''}>
                 <SessionRow
                   title={row.session_name}
-                  when={row.starts_at ? formatThaiDateTime(row.starts_at) : ''}
-                  right={`${row.points} คะแนน`}
+                  when={row.starts_at ? formatDateTime(row.starts_at) : ''}
+                  right={`${row.points} points`}
                 />
               </li>
             ))}
@@ -169,92 +183,14 @@ function SessionRow({ title, when, right }: { title: string; when: string; right
       <div className="min-w-0 flex-1">
         <p className="truncate text-base text-body">{title}</p>
         {when ? (
-          <p lang="th" className="mt-0.5 truncate text-sub text-muted">
+          <p className="mt-0.5 truncate text-sub text-secondary">
             {when}
           </p>
         ) : null}
       </div>
-      <span lang="th" className="num shrink-0 text-sub text-muted">
+      <span className="num shrink-0 text-sub text-secondary">
         {right}
       </span>
     </div>
   )
-}
-
-function LiveSessionCard({ row }: { row: StudentCourseSession }) {
-  const navigate = useNavigate()
-  const [scanning, setScanning] = useState(false)
-  return (
-    <div className="rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_3px_rgb(0_0_0/0.05)]">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p lang="th" className="text-sub font-semibold uppercase tracking-wide text-muted">
-            เข้าเรียนตอนนี้
-          </p>
-          <p className="mt-1 truncate text-base text-body">
-            {row.session_name}
-            {row.starts_at ? ' · ' + formatThaiTime(row.starts_at) : ''}
-          </p>
-        </div>
-        <LivePill />
-      </div>
-      <div className="mt-3">
-        <p className="text-sub text-muted">
-          <span lang="th">รับ</span> <span className="num font-medium text-ink">{row.points}</span>{' '}
-          <span lang="th">คะแนน</span>
-        </p>
-      </div>
-      <div className="mt-4">
-        {row.checked_in ? (
-          <div className="flex items-center gap-2.5 rounded-xl bg-subtle px-4 py-3">
-            <CheckBadge size={28} />
-            <span lang="th" className="text-base font-medium text-ink">
-              เช็คอินแล้ว
-            </span>
-          </div>
-        ) : (
-          <PrimaryButton type="button" onClick={() => setScanning(true)}>
-            <CameraIcon />
-            <span lang="th">สแกนเพื่อเช็คอิน</span>
-          </PrimaryButton>
-        )}
-      </div>
-
-      <QrScanner
-        open={scanning}
-        onClose={() => setScanning(false)}
-        onScanned={(token) => {
-          setScanning(false)
-          navigate(`/checkin/${encodeURIComponent(token)}`)
-        }}
-      />
-    </div>
-  )
-}
-
-function formatThaiTime(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })
-}
-
-function formatThaiDateTime(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  const day = new Intl.DateTimeFormat('th-TH', {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-  }).format(date)
-  return day + ' · ' + formatThaiTime(value)
-}
-
-function formatThaiDate(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return new Intl.DateTimeFormat('th-TH', {
-    day: 'numeric',
-    month: 'short',
-    year: '2-digit',
-  }).format(date)
 }

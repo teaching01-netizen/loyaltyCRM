@@ -15,7 +15,12 @@ export function stubFetch(handler: StubHandler) {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     const path = url.replace(/^.*\/api\/v1/, '')
     const method = (init?.method ?? 'GET').toUpperCase()
-    const body = init?.body ? JSON.parse(init.body as string) : undefined
+    const body =
+      init?.body instanceof FormData
+        ? { file: '[form-data]' }
+        : init?.body
+          ? JSON.parse(init.body as string)
+          : undefined
     calls.push({ path, method, body })
     const { status, body: responseBody } = await handler(path, method, body)
     return new Response(JSON.stringify(responseBody), {

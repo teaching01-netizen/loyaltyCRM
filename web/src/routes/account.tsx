@@ -1,10 +1,13 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as Dialog from '@radix-ui/react-dialog'
-import { api, del, ProblemError } from '../shared/api/client'
+import { problemDetail } from '../shared/api/client'
+import { listMySessions, revokeMySession } from '../shared/api/ops/account'
 import { qk } from '../shared/api/keys'
 import type { MySession } from '../shared/api/types'
 import { queryGate } from '../shared/ui/async'
+import { Button } from '../shared/ui/button'
+import { BottomDialog } from '../shared/ui/dialog'
 
 // Your own sessions. A person signed in on a classroom desktop and a laptop needs
 // to end the one they no longer have, without signing out of the one they hold.
@@ -14,23 +17,23 @@ export function AccountRoute() {
 
   const sessions = useQuery({
     queryKey: qk.mySessions(),
-    queryFn: () => api<{ sessions: MySession[] }>('/account/sessions'),
+    queryFn: () => listMySessions(),
   })
 
   const revoke = useMutation({
-    mutationFn: (id: string) => del(`/account/sessions/${encodeURIComponent(id)}`),
+    mutationFn: (id: string) => revokeMySession(id),
     onSuccess: () => {
       setEnding(null)
       void queryClient.invalidateQueries({ queryKey: qk.mySessions() })
     },
   })
 
-  const error = revoke.error instanceof ProblemError ? revoke.error.problem.detail : null
+  const error = revoke.isError ? problemDetail(revoke.error, 'That session could not be ended. Try again.') : null
 
   return (
-    <section className="max-w-[42rem]">
+    <section className="max-w-account">
       <h1 className="text-xl">Where you are signed in</h1>
-      <p className="mt-1 text-sub text-muted">
+      <p className="mt-1 text-sub text-secondary">
         End a session you no longer use. This one cannot be ended here.
       </p>
 
@@ -57,25 +60,26 @@ export function AccountRoute() {
                 <div className="min-w-0 flex-1">
                   <p className="text-base text-ink">
                     {browser(session.user_agent)}
-                    {session.this_session ? <span className="text-muted"> · </span> : null}
+                    {session.this_session ? <span className="text-secondary"> · </span> : null}
                     {session.this_session ? (
-                      <span className="text-sub text-muted">this session</span>
+                      <span className="text-sub text-secondary">this session</span>
                     ) : null}
                   </p>
-                  <p className="num mt-0.5 text-sub text-muted">
+                  <p className="num mt-0.5 text-sub text-secondary">
                     {session.ip || 'unknown address'} · active {relative(session.last_seen_at)}
                   </p>
                 </div>
 
                 {session.this_session ? null : (
-                  <button
-                    type="button"
-                    onClick={() => setEnding(session)}
+                  <Button
+                    variant="dangerQuiet"
+                    size="xs"
+                    className="shrink-0"
                     disabled={revoke.isPending}
-                    className="h-9 shrink-0 rounded-md px-3 text-sub text-red disabled:opacity-40"
+                    onClick={() => setEnding(session)}
                   >
                     End
-                  </button>
+                  </Button>
                 )}
               </div>
             </li>
@@ -150,33 +154,30 @@ function ConfirmEnd({
   }
 
   return (
-    <Dialog.Root open onOpenChange={(open) => (open ? null : onClose())}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-30 bg-ink/40" />
-        <Dialog.Content className="fixed inset-x-0 bottom-0 z-40 mx-auto max-w-[28rem] rounded-t-xl bg-surface p-6">
-          <Dialog.Title className="text-md font-semibold text-ink">
-            End {browser(session.user_agent)}?
-          </Dialog.Title>
-          <Dialog.Description className="mt-1 text-sub text-muted">
-            That browser is signed out and has to sign in again. This browser stays
-            signed in.
-          </Dialog.Description>
+    <BottomDialog
+      open
+      onOpenChange={(next) => {
+        if (!next) onClose()
+      }}
+      title={`End ${browser(session.user_agent)}?`}
+      description="That browser is signed out and has to sign in again. This browser stays signed in."
+      width="confirm"
+    >
 
           <div className="mt-6 flex items-center gap-3">
-            <button
-              type="button"
+            <Button
+              variant="danger"
+              className="flex-1"
+              pending={busy}
+              pendingLabel="Ending"
               onClick={() => onConfirm(session.session_id)}
-              disabled={busy}
-              className="h-10 flex-1 rounded-md bg-red-700 px-4 text-base font-medium text-surface disabled:opacity-60"
             >
-              {busy ? 'Ending' : 'End that session'}
-            </button>
-            <Dialog.Close className="h-10 rounded-md px-4 text-base text-muted">
-              Cancel
+              End that session
+            </Button>
+            <Dialog.Close asChild>
+              <Button variant="quiet">Cancel</Button>
             </Dialog.Close>
           </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    </BottomDialog>
   )
 }

@@ -47,11 +47,7 @@ func (r *Courses) List(ctx context.Context, q string, limit int, includeArchived
 
 	rows, err := r.db.Query(ctx, `
 		select
-			c.id, c.name, coalesce(c.detail, ''), coalesce(c.image_url, ''),
-			c.teacher_id, coalesce(u.full_name, ''),
-			c.starts_on::timestamptz, c.ends_on::timestamptz,
-			c.is_active, c.limit_participation_points,
-			(select count(*) from enrollments e where e.course_id = c.id)::int,
+			`+courseColumns+`,
 			(select s.id from attendance_sessions s
 			  where s.course_id = c.id and s.status = 'live'
 			  order by s.seq limit 1),
@@ -98,11 +94,7 @@ func (r *Courses) Course(ctx context.Context, id int64) (domain.Course, error) {
 	var c domain.Course
 	var starts, ends time.Time
 	err := r.db.QueryRow(ctx, `
-		select c.id, c.name, coalesce(c.detail, ''), coalesce(c.image_url, ''),
-		       c.teacher_id, coalesce(u.full_name, ''),
-		       c.starts_on::timestamptz, c.ends_on::timestamptz,
-		       c.is_active, c.limit_participation_points,
-		       (select count(*) from enrollments e where e.course_id = c.id)::int
+		select `+courseColumns+`
 		from courses c
 		left join users u on u.id = c.teacher_id
 		where c.id = $1`, id).
@@ -201,10 +193,17 @@ func scanSession(row interface{ Scan(dest ...any) error }) (domain.Session, erro
 }
 
 // SetSessionStatus moves a class through its state machine.
+//
+// starts_at is the ACTUAL first-open time, stamped here (it is not a
+// preset timetable: course creation leaves it null, and migrated legacy
+// sessions carry their first/last check-in times). coalesce keeps the
+// first open across a close/reopen cycle; ends_at is the latest close.
 func (r *Courses) SetSessionStatus(ctx context.Context, id int64, status domain.SessionStatus, actorID any) error {
 	_, err := r.db.Exec(ctx, `
 		update attendance_sessions
 		set status = $2,
+		    starts_at = case when $2 = 'live' then coalesce(starts_at, now()) else starts_at end,
+		    ends_at = case when $2 = 'closed' then now() else ends_at end,
 		    closed_at = case when $2 = 'closed' then now() else closed_at end,
 		    closed_by = case when $2 = 'closed' then $3::uuid else closed_by end
 		where id = $1`, id, status, actorID)

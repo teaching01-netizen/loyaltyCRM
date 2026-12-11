@@ -1,0 +1,269 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/warwick/checkin/internal/store"
+)
+
+const (
+	fsStaffGUID = "11111111-1111-4111-8111-111111111111"
+	fsStuGUID   = "22222222-2222-4222-8222-222222222222"
+)
+
+func fsInput(name, value string, checked bool) string {
+	c := ""
+	if checked {
+		c = " checked"
+	}
+	return fmt.Sprintf(`<input type="text" name="%s" value="%s"%s>`, name, value, c)
+}
+
+func fixtureDetailHTML(path string) string {
+	switch {
+	case strings.HasPrefix(path, "/admin/UserGroup/Edit/"):
+		return "<html><body><form>" +
+			fsInput("STUDENT_ID", "W240001", false) +
+			fsInput("FIRST_NAME_EN", "Araya", false) +
+			fsInput("LAST_NAME_EN", "Example", false) +
+			fsInput("SCHOOL_NAME", "X School", false) +
+			fsInput("PHONE", "081-234-5678", false) +
+			fsInput("CREATE_DATE", "01/01/2026", false) +
+			"</form></body></html>"
+	case strings.HasPrefix(path, "/admin/Administrator/Edit/"):
+		return "<html><body><form>" +
+			fsInput("FULL_NAME", "Admin Name", false) +
+			fsInput("IS_ACTIVE", "true", true) +
+			"</form></body></html>"
+	case strings.HasPrefix(path, "/admin/RolePermission/Edit/"):
+		return `<html><body><form>` +
+			`<input type="checkbox" name="ListPermission" value="1" checked><span>permission one</span>` +
+			`<input type="checkbox" name="ListPermission" value="10" checked><span>permission ten</span>` +
+			`</form></body></html>`
+	case strings.HasPrefix(path, "/admin/Reward/Edit/"):
+		return "<html><body><form>" +
+			fsInput("REWARD_NAME", "Sticker", false) +
+			fsInput("POINT_REDEEM", "20", false) +
+			"</form></body></html>"
+	case strings.HasPrefix(path, "/admin/Campaign/Edit/"):
+		return "<html><body><form>" +
+			fsInput("POINT", "50", false) +
+			fsInput("IS_ACTIVE", "true", true) +
+			fsInput("CAMPAIGN_CODE", "C1", false) +
+			fsInput("CAMPAIGN_NAME", "Join Bonus", false) +
+			fsInput("CREATE_DATE", "01/01/2021", false) +
+			fsInput("CREATE_BY", fsStaffGUID, false) +
+			"</form></body></html>"
+	case strings.HasPrefix(path, "/admin/Course/Edit/"):
+		return "<html><body><form>" +
+			fsInput("COURSE_NAME", "Math", false) +
+			fsInput("IS_DELETE", "false", false) +
+			fsInput("STATUS", "1", true) +
+			fsInput("CREATE_DATE", "01/01/2026", false) +
+			`<script>$("#TEACHER_ID").data('select2').trigger('select', { data: { "id": '` + fsStaffGUID + `' } });` +
+			`var enroll = []; var Attend = []; var other = [];</script>` +
+			"</form></body></html>"
+	}
+	return "<html><body><form></form></body></html>"
+}
+
+func seedFixtureLegacy(t *testing.T, f *fakeLegacySite) {
+	t.Helper()
+	f.detailHTML = fixtureDetailHTML
+	f.movementsXLSX = fixtureMovementsXLSX(t)
+	f.listRows["/admin/api/UserGroupSearch"] = []map[string]any{{"StudentGuid": fsStuGUID, "StudentID": "W240001", "IsActive": true, "School": "X School", "MobilePhone": "0812345678", "ExpireDate": ""}}
+	f.listRows["/admin/api/AdminSearch"] = []map[string]any{{"ADMIN_ID": fsStaffGUID, "EMAIL": "Admin@Test.local", "ROLE_NAME": "Administrator", "CREATE_DATE": "01/01/2021", "UPDATE_DATE": "01/01/2021", "CREATE_BY": "", "UPDATE_BY": ""}}
+	f.listRows["/admin/api/PermisisonSearch"] = []map[string]any{{"ID": 1, "ROLE_NAME": "Administrator", "CREATE_DATE": "01/01/2021", "UPDATE_DATE": "01/01/2021", "CREATE_BY": "", "UPDATE_BY": ""}}
+	f.listRows["/admin/api/RewardSearch"] = []map[string]any{{"RewardID": 7, "RewardName": "Sticker", "PointRedeem": 20, "StartDate": "01/01/2026", "EndDate": "31/12/2026", "Status": "Active", "Ordering": 1}}
+	f.listRows["/admin/api/SearchCampaignIndex"] = []map[string]any{{"ID": 5, "Name": "Join Bonus", "Type": 3, "Point": 50, "Limit": nil, "Active": true, "Code": "C1", "CREATE_DATE": "01/01/2021", "UPDATE_DATE": "01/01/2021"}}
+	f.listRows["/admin/api/SearchCourseIndex"] = []map[string]any{{"ID": 9, "Name": "Math", "StatusInt": 1, "Start": "01/01/2026", "End": "31/12/2026"}}
+	f.listRows["/admin/api/SearchSummaryPoint"] = []map[string]any{{"UserID": fsStuGUID, "StudentID": "W240001", "CurrentPoint": 50}}
+	f.listRows["/admin/api/RewardRedemption"] = []map[string]any{{"RedemptionID": 11, "UserID": fsStuGUID, "RewardID": 7, "RedemptionPoint": 20, "Status": 1, "RedemptionDate": "05/01/2026 10:00:00", "Reason": ""}}
+	f.listRows["/admin/api/ClassAttendanceSearch"] = []map[string]any{}
+	f.postRows["/admin/api/SearchEnrollment"] = []map[string]any{{"Name": "W240001 - Araya Example", "AdminName": "Admin Name", "Date": "01/01/2026"}}
+}
+
+func pollJob(t *testing.T, m *Migration, jobID int64, timeout time.Duration) SyncJobView {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		job, err := m.GetSyncJob(context.Background(), jobID)
+		if err != nil {
+			t.Fatalf("get job %d: %v", jobID, err)
+		}
+		if job.Status != "running" {
+			return job
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("job %d still running after %s", jobID, timeout)
+	return SyncJobView{}
+}
+
+// Doc 10 appendix A integration: fake legacy -> full rebuild into a fresh
+// target DB (counts, gates, temp-password login), live DB untouched,
+// second run refused by the fresh-target check, same-DB refused at start.
+func TestFullSyncRebuildIntegration(t *testing.T) {
+	testDSN := os.Getenv("TEST_DATABASE_URL")
+	if testDSN == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	adminCfg, err := pgxpool.ParseConfig(testDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminCfg.ConnConfig.Database = "postgres"
+	adminPool, err := pgxpool.NewWithConfig(ctx, adminCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adminPool.Close()
+	suffix := uuid.NewString()[:8]
+	liveName := "checkin_fs_live_" + suffix
+	targetName := "checkin_fs_tgt_" + suffix
+	for _, name := range []string{liveName, targetName} {
+		if _, err := adminPool.Exec(ctx, "create database "+name); err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+	}
+	defer func() {
+		for _, name := range []string{liveName, targetName} {
+			_, _ = adminPool.Exec(ctx, "select pg_terminate_backend(pid) from pg_stat_activity where datname = $1", name)
+			_, _ = adminPool.Exec(ctx, "drop database if exists "+name)
+		}
+	}()
+	dsnFor := func(name string) string {
+		u, err := url.Parse(testDSN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.Path = "/" + name
+		return u.String()
+	}
+	liveDSN, targetDSN := dsnFor(liveName), dsnFor(targetName)
+	if err := store.RunMigrationsUp(ctx, liveDSN); err != nil {
+		t.Fatalf("migrate live: %v", err)
+	}
+	livePool, err := pgxpool.New(ctx, liveDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer livePool.Close()
+	fx := migSeed(t, livePool)
+
+	f := newFakeLegacySite(t)
+	seedFixtureLegacy(t, f)
+	loc, _ := time.LoadLocation("Asia/Bangkok")
+	cfg := f.cfg()
+	cfg.DataDir = t.TempDir()
+	cfg.Bangkok = loc
+	cfg.FullSyncTargetDatabaseURL = targetDSN
+	mig := NewMigration(store.New(livePool), cfg)
+
+	var liveStudentsBefore int
+	if err := livePool.QueryRow(ctx, "select count(*) from students").Scan(&liveStudentsBefore); err != nil {
+		t.Fatal(err)
+	}
+
+	jobID, err := mig.StartFullSync(ctx, fx.actorID)
+	if err != nil {
+		t.Fatalf("start full sync: %v", err)
+	}
+	job := pollJob(t, mig, jobID, 120*time.Second)
+	if job.Status != "completed" {
+		t.Fatalf("fullsync job status=%s stage=%s err=%s, want completed", job.Status, job.Stage, job.Error)
+	}
+	if job.Report == nil || !strings.Contains(job.Report.Summary, targetName) {
+		t.Fatalf("report summary = %+v, want target db name %s", job.Report, targetName)
+	}
+	// Credentials path is the summary's last token.
+	parts := strings.Fields(job.Report.Summary)
+	credsPath := parts[len(parts)-1]
+	pwBytes, err := os.ReadFile(credsPath)
+	if err != nil {
+		t.Fatalf("credentials file: %v", err)
+	}
+	if info, serr := os.Stat(credsPath); serr != nil || info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("credentials file mode = %v err=%v, want 0600", info, serr)
+	}
+	lines := strings.Split(strings.TrimSpace(string(pwBytes)), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("credentials file lines = %d, want header + staff row:\n%s", len(lines), pwBytes)
+	}
+	credParts := strings.Split(lines[1], "\t")
+	if len(credParts) != 3 {
+		t.Fatalf("cred line = %q, want email<TAB>password<TAB>id", lines[1])
+	}
+
+	targetPool, err := pgxpool.New(ctx, targetDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer targetPool.Close()
+	counts := map[string]int{}
+	for _, tbl := range []string{"students", "users", "courses", "rewards", "points_ledger", "enrollments"} {
+		var n int
+		if err := targetPool.QueryRow(ctx, "select count(*) from "+tbl).Scan(&n); err != nil {
+			t.Fatalf("target count %s: %v", tbl, err)
+		}
+		counts[tbl] = n
+	}
+	if counts["students"] != 1 || counts["users"] != 1 || counts["courses"] != 1 || counts["points_ledger"] != 1 {
+		t.Fatalf("target counts = %v, want 1 student/user/course/ledger row from the fixture", counts)
+	}
+	// Temp-password login works against the rebuilt DB.
+	auth := NewAuth(store.NewUsers(targetPool), time.Hour, 24*time.Hour)
+	sess, err := auth.SignIn(ctx, credParts[0], credParts[1], "127.0.0.1", "fullsync-test")
+	if err != nil {
+		t.Fatalf("temp password login on rebuilt DB: %v", err)
+	}
+	if sess.User.Email != strings.ToLower(credParts[0]) {
+		t.Fatalf("login email = %s, want %s", sess.User.Email, credParts[0])
+	}
+	// Live DB untouched (INV-R1).
+	var liveStudentsAfter int
+	if err := livePool.QueryRow(ctx, "select count(*) from students").Scan(&liveStudentsAfter); err != nil {
+		t.Fatal(err)
+	}
+	if liveStudentsAfter != liveStudentsBefore {
+		t.Fatalf("live students changed %d -> %d during full sync", liveStudentsBefore, liveStudentsAfter)
+	}
+	// Second rebuild into the now-populated target fails preflight and
+	// leaves the target untouched.
+	jobID2, err := mig.StartFullSync(ctx, fx.actorID)
+	if err != nil {
+		t.Fatalf("second start: %v", err)
+	}
+	job2 := pollJob(t, mig, jobID2, 120*time.Second)
+	if job2.Status != "failed" {
+		t.Fatalf("second job status=%s, want failed (populated target refused)", job2.Status)
+	}
+	if !strings.Contains(job2.Error, "not empty") {
+		t.Fatalf("second job error = %q, want fresh-target refusal", job2.Error)
+	}
+	var targetStudents int
+	if err := targetPool.QueryRow(ctx, "select count(*) from students").Scan(&targetStudents); err != nil {
+		t.Fatal(err)
+	}
+	if targetStudents != 1 {
+		t.Fatalf("target students after refused rebuild = %d, want untouched 1", targetStudents)
+	}
+	// Same-database target is refused before a job is created.
+	cfgSame := cfg
+	cfgSame.FullSyncTargetDatabaseURL = liveDSN
+	migSame := NewMigration(store.New(livePool), cfgSame)
+	if _, err := migSame.StartFullSync(ctx, fx.actorID); err == nil || !strings.Contains(err.Error(), "different database") {
+		t.Fatalf("same-db start err = %v, want different-database refusal", err)
+	}
+	t.Logf("fullsync ok summary=%s", job.Report.Summary)
+}

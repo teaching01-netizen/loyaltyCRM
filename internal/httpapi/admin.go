@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,7 +30,10 @@ type courseDraftRequest struct {
 	// when the picker is set to None; absent or false keeps the link.
 	ClearEnrollmentCampaign bool `json:"clear_enrollment_campaign"`
 	ClearAttendanceCampaign bool `json:"clear_attendance_campaign"`
-	ClassCount              int  `json:"class_count"`
+	// OtherCampaignIDs nil means leave the Other links alone (update);
+	// a present list, even empty, replaces them.
+	OtherCampaignIDs []int64 `json:"other_campaign_ids"`
+	ClassCount       int     `json:"class_count"`
 }
 
 func (in courseDraftRequest) draft() (service.CourseDraft, error) {
@@ -56,6 +58,7 @@ func (in courseDraftRequest) draft() (service.CourseDraft, error) {
 		AttendanceCampaign:      in.AttendanceCampaign,
 		ClearEnrollmentCampaign: in.ClearEnrollmentCampaign,
 		ClearAttendanceCampaign: in.ClearAttendanceCampaign,
+		OtherCampaignIDs:        in.OtherCampaignIDs,
 		ClassCount:              in.ClassCount,
 	}
 	if in.TeacherID != nil && *in.TeacherID != "" {
@@ -134,14 +137,13 @@ func (s *Server) handleCourseCampaigns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := courseCampaignsResponse{}
-	if v, ok := links["attendance"]; ok {
-		attendanceID := v
-		resp.AttendanceCampaignID = &attendanceID
+	resp := courseCampaignsResponse{
+		AttendanceCampaignID: links.AttendanceID,
+		EnrollmentCampaignID: links.EnrollmentID,
+		OtherCampaignIDs:     links.OtherIDs,
 	}
-	if v, ok := links["enrollment"]; ok {
-		enrollmentID := v
-		resp.EnrollmentCampaignID = &enrollmentID
+	if resp.OtherCampaignIDs == nil {
+		resp.OtherCampaignIDs = []int64{}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -234,12 +236,15 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	added, err := s.admin.Enroll(r.Context(), courseID, ids, user)
+	result, err := s.admin.Enroll(r.Context(), courseID, ids, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, enrolledResponse{Added: added})
+	writeJSON(w, http.StatusCreated, enrolledResponse{
+		Added: result.Added, Awarded: result.Awarded,
+		AwardFailures: toBulkFailures(result.AwardFailures),
+	})
 }
 
 func (s *Server) handleUnenroll(w http.ResponseWriter, r *http.Request) {
@@ -311,7 +316,8 @@ func (s *Server) handleCreateCampaign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, err := s.admin.CreateCampaign(r.Context(), in.draft())
+	user, _ := UserFrom(r.Context())
+	id, err := s.admin.CreateCampaign(r.Context(), in.draft(), user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -332,7 +338,8 @@ func (s *Server) handleUpdateCampaign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.admin.UpdateCampaign(r.Context(), id, in.draft()); err != nil {
+	user, _ := UserFrom(r.Context())
+	if err := s.admin.UpdateCampaign(r.Context(), id, in.draft(), user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -370,7 +377,8 @@ func (s *Server) handleCreateStudent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, err := s.admin.CreateStudent(r.Context(), in.draft())
+	user, _ := UserFrom(r.Context())
+	id, err := s.admin.CreateStudent(r.Context(), in.draft(), user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -391,7 +399,8 @@ func (s *Server) handleUpdateStudent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.admin.UpdateStudent(r.Context(), id, in.draft()); err != nil {
+	user, _ := UserFrom(r.Context())
+	if err := s.admin.UpdateStudent(r.Context(), id, in.draft(), user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -405,7 +414,8 @@ func (s *Server) handleTerminateStudent(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if err := s.admin.Terminate(r.Context(), id); err != nil {
+	user, _ := UserFrom(r.Context())
+	if err := s.admin.Terminate(r.Context(), id, user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -419,7 +429,8 @@ func (s *Server) handleReactivateStudent(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if err := s.admin.Reactivate(r.Context(), id); err != nil {
+	user, _ := UserFrom(r.Context())
+	if err := s.admin.Reactivate(r.Context(), id, user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -470,7 +481,8 @@ func (s *Server) handleCreateReward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, err := s.admin.CreateReward(r.Context(), d)
+	user, _ := UserFrom(r.Context())
+	id, err := s.admin.CreateReward(r.Context(), d, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -496,7 +508,8 @@ func (s *Server) handleUpdateReward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.admin.UpdateReward(r.Context(), id, d); err != nil {
+	user, _ := UserFrom(r.Context())
+	if err := s.admin.UpdateReward(r.Context(), id, d, user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -506,310 +519,4 @@ func (s *Server) handleUpdateReward(w http.ResponseWriter, r *http.Request) {
 // parseDate accepts the date a browser sends from an input[type=date].
 func parseDate(raw string) (time.Time, error) {
 	return time.Parse("2006-01-02", raw)
-}
-
-// --- Staff ----------------------------------------------------------------
-
-func (s *Server) handleStaff(w http.ResponseWriter, r *http.Request) {
-	staff, err := s.admin.Staff(r.Context())
-	if err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-
-	roles, err := s.admin.Roles(r.Context())
-	if err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, staffListResponse{Staff: toStaffRows(staff), Roles: toRoles(roles)})
-}
-
-type createStaffRequest struct {
-	Email    string `json:"email"`
-	FullName string `json:"full_name"`
-	Password string `json:"password"`
-	RoleID   int64  `json:"role_id"`
-}
-
-func (s *Server) handleCreateStaff(w http.ResponseWriter, r *http.Request) {
-	var in createStaffRequest
-	if err := decodeStrict(r, &in); err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-
-	user, _ := UserFrom(r.Context())
-	id, err := s.admin.CreateStaff(r.Context(), in.Email, in.FullName, in.Password, in.RoleID, user)
-	if err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, createdStaff{UserID: id})
-}
-
-type staffPatchRequest struct {
-	IsActive *bool  `json:"is_active"`
-	RoleID   *int64 `json:"role_id"`
-}
-
-func (s *Server) handlePatchStaff(w http.ResponseWriter, r *http.Request) {
-	id, err := uuid.Parse(paramOrNotFound(r, "userID"))
-	if err != nil {
-		writeProblem(w, r, errs.FieldValidation("userID", "That account id is not valid."))
-		return
-	}
-
-	var in staffPatchRequest
-	if err := decodeStrict(r, &in); err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-	if in.IsActive == nil && in.RoleID == nil {
-		writeProblem(w, r, errs.Validation("Nothing to change."))
-		return
-	}
-
-	user, _ := UserFrom(r.Context())
-	if in.IsActive != nil {
-		if err := s.admin.SetStaffActive(r.Context(), id, *in.IsActive, user); err != nil {
-			writeProblem(w, r, err)
-			return
-		}
-	}
-	if in.RoleID != nil {
-		if err := s.admin.SetStaffRole(r.Context(), id, *in.RoleID, user); err != nil {
-			writeProblem(w, r, err)
-			return
-		}
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// ---------------------------------------------------------------------------
-// Audit log
-// ---------------------------------------------------------------------------
-
-func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
-	actorID, err := queryUUID(r, "actor_id")
-	if err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-	afterID, err := queryInt(r, "after")
-	if err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-	limit := 0
-	if raw := r.URL.Query().Get("limit"); raw != "" {
-		parsed, convErr := strconv.Atoi(raw)
-		if convErr != nil {
-			writeProblem(w, r, errs.FieldValidation("limit", "That limit is not a number."))
-			return
-		}
-		limit = parsed
-	}
-
-	entries, err := s.audit.List(r.Context(), service.ListFilter{
-		Entity:   r.URL.Query().Get("entity"),
-		EntityID: r.URL.Query().Get("entity_id"),
-		ActorID:  actorID,
-		Action:   r.URL.Query().Get("action"),
-		AfterID:  afterID,
-		Limit:    limit,
-	})
-	if err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, toAudit(entries))
-}
-
-func (s *Server) handleAuditActions(w http.ResponseWriter, r *http.Request) {
-	actions, err := s.audit.Actions(r.Context())
-	if err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, auditActionsResponse{Actions: actions})
-}
-
-// ---------------------------------------------------------------------------
-// Campaign awards (Give Points)
-// ---------------------------------------------------------------------------
-
-type campaignAwardRequest struct {
-	StudentIDs []string `json:"student_ids"`
-}
-
-// handleCampaignAwards gives one campaign's points to a list of students. Each
-// student is one row in the ledger, checked and locked on its own, so a partial
-// failure is reported per student rather than rolled back as a whole.
-//
-// The amount is the campaign's, never the request's: a body that names 5000
-// points on a 10 point campaign is a request to break the rule.
-func (s *Server) handleCampaignAwards(w http.ResponseWriter, r *http.Request) {
-	campaignID, err := pathInt(r, "campaignID")
-	if err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-
-	var in campaignAwardRequest
-	if err := decodeStrict(r, &in); err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-	if len(in.StudentIDs) == 0 {
-		writeProblem(w, r, errs.Validation("Choose at least one student."))
-		return
-	}
-	if len(in.StudentIDs) > 500 {
-		writeProblem(w, r, errs.Validation("Award at most 500 students at a time."))
-		return
-	}
-
-	user, _ := UserFrom(r.Context())
-
-	out := service.NewBulkResult(len(in.StudentIDs))
-	for _, raw := range in.StudentIDs {
-		id, parseErr := uuid.Parse(raw)
-		if parseErr != nil {
-			out.Add(raw, errs.FieldValidation("student_ids", "That student id is not valid."))
-			continue
-		}
-		_, err := s.attend.Award.Campaign(r.Context(), campaignID, id, user)
-		out.Add(raw, err)
-	}
-
-	writeJSON(w, http.StatusOK, campaignAwardResponse{Awarded: out.Done, Failed: toBulkFailures(out.Failed)})
-}
-
-// ---------------------------------------------------------------------------
-// Roles
-// ---------------------------------------------------------------------------
-
-func (s *Server) handleRoles(w http.ResponseWriter, r *http.Request) {
-	roles, err := s.admin.Roles(r.Context())
-	if err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, roleListResponse{
-		Roles:          toRoles(roles),
-		AllPermissions: domain.AllPermissions,
-	})
-}
-
-type roleRequest struct {
-	Permissions []domain.Permission `json:"permissions"`
-}
-
-func (s *Server) handleUpdateRole(w http.ResponseWriter, r *http.Request) {
-	id, err := pathInt(r, "roleID")
-	if err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-
-	var in roleRequest
-	if err := decodeStrict(r, &in); err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-
-	user, _ := UserFrom(r.Context())
-	role, err := s.admin.SetRolePermissions(r.Context(), id, in.Permissions, user)
-	if err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, toRole(role))
-}
-
-// ---------------------------------------------------------------------------
-// The caller's own sessions
-// ---------------------------------------------------------------------------
-
-func (s *Server) handleMySessions(w http.ResponseWriter, r *http.Request) {
-	user, _ := UserFrom(r.Context())
-	current := SessionIDFrom(r.Context())
-
-	sessions, err := s.admin.MySessions(r.Context(), user.ID)
-	if err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, toSessions(sessions, current))
-}
-
-func (s *Server) handleRevokeMySession(w http.ResponseWriter, r *http.Request) {
-	user, _ := UserFrom(r.Context())
-	id := paramOrNotFound(r, "sessionID")
-
-	if id == SessionIDFrom(r.Context()) {
-		writeProblem(w, r, errs.Validation("That is this session. Sign out instead."))
-		return
-	}
-
-	revoked, err := s.admin.RevokeSession(r.Context(), user.ID, id)
-	if err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-	if !revoked {
-		writeProblem(w, r, errs.NotFound("session"))
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// ---------------------------------------------------------------------------
-// Ledger CSV
-// ---------------------------------------------------------------------------
-
-func (s *Server) handleLedgerCSV(w http.ResponseWriter, r *http.Request) {
-	studentID, err := uuid.Parse(paramOrNotFound(r, "studentID"))
-	if err != nil {
-		writeProblem(w, r, errs.FieldValidation("studentID", "That student id is not valid."))
-		return
-	}
-
-	ledger, err := s.points.StudentLedger(r.Context(), studentID, r.URL.Query().Get("month"))
-	if err != nil {
-		writeProblem(w, r, err)
-		return
-	}
-
-	rows := make([][]string, 0, len(ledger.Entries))
-	for _, e := range ledger.Entries {
-		rows = append(rows, []string{
-			strconv.FormatInt(e.ID, 10),
-			e.CreatedAt.Format(time.RFC3339),
-			strconv.FormatInt(int64(e.Points), 10),
-			string(e.Origin),
-			e.CampaignName,
-			e.CourseName,
-			dash(e.SessionID),
-			e.RewardName,
-			e.Description,
-			dash(e.CorrectsEntryID),
-		})
-	}
-	writeCSV(w, "ledger-"+ledger.Student.WCode+".csv",
-		[]string{"entry_id", "at", "points", "origin", "campaign", "course", "session", "reward", "description", "corrects_entry_id"},
-		rows)
-}
-
-func dash(v *int64) string {
-	if v == nil {
-		return ""
-	}
-	return strconv.FormatInt(*v, 10)
 }

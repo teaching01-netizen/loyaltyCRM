@@ -1,11 +1,16 @@
 import { useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, post, ProblemError } from '../shared/api/client'
+import { problemDetail } from '../shared/api/client'
+import { getStudentLedger } from '../shared/api/ops/ledger'
+import { adjustStudent, listPresets } from '../shared/api/ops/points'
 import { qk } from '../shared/api/keys'
-import type { Ledger, LedgerEntry } from '../shared/api/types'
+import type { LedgerEntry } from '../shared/api/types'
 import { formatDate, plural } from '../shared/format'
 import { queryGate } from '../shared/ui/async'
+import { Button } from '../shared/ui/button'
+import { Segmented } from '../shared/ui/segmented'
+import { BackLink, ExportLink } from '../shared/ui/link'
 
 // The ledger. One student, one month, one list: every movement carries its
 // origin, because three award paths writing one ledger is the whole design.
@@ -17,7 +22,7 @@ export function LedgerRoute() {
 
   const ledger = useQuery({
     queryKey: qk.ledger(studentId, month),
-    queryFn: () => api<Ledger>(`/students/${studentId}/ledger${month ? `?month=${month}` : ''}`),
+    queryFn: () => getStudentLedger(studentId, month),
     enabled: studentId.length > 0,
   })
 
@@ -34,50 +39,33 @@ export function LedgerRoute() {
 
   return (
     <section>
-      <Link to="/admin/students" className="text-sub text-tealdeep">
-        Students
-      </Link>
+      <BackLink to="/admin/students">Back to Students</BackLink>
 
       <div className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h1 className="text-xl">{data.full_name}</h1>
-        <p className="num text-sub text-muted">{data.wcode}</p>
+        <p className="num text-sub text-secondary">{data.wcode}</p>
         <div className="flex-1" />
-        <p className="text-sub text-muted">
+        <p className="text-sub text-secondary">
           <span className="num text-ink">{data.balance}</span> points
         </p>
-        <a
-          href={`/api/v1/students/${studentId}/ledger.csv?month=${month}`}
-          className="text-sub text-muted hover:text-ink"
-        >
+        <ExportLink href={`/api/v1/students/${studentId}/ledger.csv?month=${month}`}>
           Export CSV
-        </a>
+        </ExportLink>
       </div>
 
-      <div role="group" aria-label="Month" className="mt-6 flex flex-wrap items-center gap-1">
-        {monthNames.map((m) => (
-          <button
-            key={m}
-            type="button"
-            aria-pressed={(month || data.month) === m}
-            onClick={() => setMonth(m)}
-            className={[
-              'inline-flex h-8 items-center rounded-md px-3 text-sub transition-colors duration-140',
-              (month || data.month) === m ? 'bg-tealsoft text-tealdeep' : 'text-muted hover:text-ink',
-            ].join(' ')}
-          >
-            {monthLabel(m)}
-          </button>
-        ))}
+      <div className="mt-6 flex flex-wrap items-center gap-3">
+        <Segmented
+          label="Month"
+          value={month || data.month}
+          options={monthNames.map((m) => ({ value: m, label: monthLabel(m) }))}
+          onChange={setMonth}
+        />
 
         <div className="flex-1" />
 
-        <button
-          type="button"
-          onClick={() => setAdjusting(true)}
-          className="h-9 rounded-md border border-line px-3 text-sub font-medium text-ink"
-        >
+        <Button variant="secondary" size="sm" onClick={() => setAdjusting(true)}>
           Adjust
-        </button>
+        </Button>
       </div>
 
       {adjusting ? (
@@ -85,13 +73,13 @@ export function LedgerRoute() {
           studentId={studentId}
           onDone={() => {
             setAdjusting(false)
-            void queryClient.invalidateQueries({ queryKey: ['ledger', studentId] })
-            void queryClient.invalidateQueries({ queryKey: ['students'] })
+            void queryClient.invalidateQueries({ queryKey: qk.ledgerPrefix(studentId) })
+            void queryClient.invalidateQueries({ queryKey: qk.studentsPrefix() })
           }}
         />
       ) : null}
 
-      <p className="mt-4 text-sub text-muted">
+      <p className="mt-4 text-sub text-secondary">
         <span className="num text-ink">{data.total}</span> in this month,{' '}
         {data.entries.length} {plural(data.entries.length, 'movement')}
       </p>
@@ -118,7 +106,7 @@ function LedgerRow({ entry }: { entry: LedgerEntry }) {
     <li className="flex items-start gap-4 border-b border-line py-2.5">
       <div className="min-w-0 flex-1">
         <p className="text-base text-ink">{entry.description}</p>
-        <p className="mt-0.5 text-sub text-muted">
+        <p className="mt-0.5 text-sub text-secondary">
           {originLabel(entry.origin)}
           {entry.course_name ? ` · ${entry.course_name}` : ''}
           {' · '}
@@ -126,7 +114,7 @@ function LedgerRow({ entry }: { entry: LedgerEntry }) {
           {entry.corrects_entry_id ? ` · corrects entry ${entry.corrects_entry_id}` : ''}
         </p>
       </div>
-      <p className={['num w-14 shrink-0 text-right text-base', positive ? 'text-ink' : 'text-muted'].join(' ')}>
+      <p className={['num w-14 shrink-0 text-right text-base', positive ? 'text-ink' : 'text-secondary'].join(' ')}>
         {positive ? `+${entry.points}` : entry.points}
       </p>
     </li>
@@ -136,13 +124,23 @@ function LedgerRow({ entry }: { entry: LedgerEntry }) {
 function AdjustForm({ studentId, onDone }: { studentId: string; onDone: () => void }) {
   const [points, setPoints] = useState('')
   const [reason, setReason] = useState('')
+  const [presetID, setPresetID] = useState('')
   const [error, setError] = useState<string | null>(null)
 
+  const presets = useQuery({
+    queryKey: qk.presets(),
+    queryFn: () => listPresets(),
+  })
+  const chosenPreset = (presets.data?.presets ?? []).find((p) => String(p.preset_id) === presetID)
+  const usePreset = Boolean(
+    chosenPreset && Number(points) === chosenPreset.points && reason === chosenPreset.reason,
+  )
+
   const adjust = useMutation({
-    mutationFn: () => post(`/students/${studentId}/adjustments`, { points: Number(points), reason }),
+    mutationFn: () => adjustStudent(studentId, usePreset && chosenPreset ? { preset_id: chosenPreset.preset_id } : { points: Number(points), reason }),
     onSuccess: onDone,
     onError: (err) => {
-      setError(err instanceof ProblemError ? err.problem.detail : 'The adjustment failed. Try again.')
+      setError(problemDetail(err, 'The adjustment failed. Try again.'))
     },
   })
 
@@ -155,6 +153,31 @@ function AdjustForm({ studentId, onDone }: { studentId: string; onDone: () => vo
         adjust.mutate()
       }}
     >
+      {(presets.data?.presets.length ?? 0) > 0 ? (
+        <label className="mb-4 block max-w-sm">
+          <span className="text-sub font-medium text-ink">Preset</span>
+          <select
+            value={presetID}
+            onChange={(e) => {
+              const id = e.target.value
+              setPresetID(id)
+              const preset = (presets.data?.presets ?? []).find((p) => String(p.preset_id) === id)
+              if (preset) {
+                setPoints(String(preset.points))
+                setReason(preset.reason)
+              }
+            }}
+            className="mt-1.5 h-11 md:h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
+          >
+            <option value="">Type it yourself</option>
+            {(presets.data?.presets ?? []).map((p) => (
+              <option key={p.preset_id} value={p.preset_id}>
+                {p.reason} ({p.points > 0 ? '+' + p.points : p.points})
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
       <div className="grid gap-4 sm:grid-cols-[8rem_1fr]">
         <label className="block">
           <span className="text-sub font-medium text-ink">Points</span>
@@ -163,7 +186,7 @@ function AdjustForm({ studentId, onDone }: { studentId: string; onDone: () => vo
             value={points}
             onChange={(e) => setPoints(e.target.value)}
             placeholder="-100"
-            className="num mt-1.5 h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
+            className="num mt-1.5 h-11 md:h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
           />
         </label>
 
@@ -173,7 +196,7 @@ function AdjustForm({ studentId, onDone }: { studentId: string; onDone: () => vo
             value={reason}
             onChange={(e) => setReason(e.target.value)}
             placeholder="Bad behavior"
-            className="mt-1.5 h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
+            className="mt-1.5 h-11 md:h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
           />
         </label>
       </div>
@@ -185,16 +208,18 @@ function AdjustForm({ studentId, onDone }: { studentId: string; onDone: () => vo
       ) : null}
 
       <div className="mt-4 flex items-center gap-3">
-        <button
+        <Button
           type="submit"
-          disabled={adjust.isPending || points === '' || reason.trim().length < 3}
-          className="h-9 rounded-md bg-tealdeep px-4 text-sub font-medium text-surface disabled:opacity-60"
+          size="sm"
+          pending={adjust.isPending}
+          pendingLabel="Saving"
+          disabled={points === '' || reason.trim().length < 3}
         >
-          {adjust.isPending ? 'Saving' : 'Save adjustment'}
-        </button>
-        <button type="button" onClick={onDone} className="h-9 rounded-md px-3 text-sub text-muted">
+          Save adjustment
+        </Button>
+        <Button variant="quiet" size="sm" onClick={onDone}>
           Cancel
-        </button>
+        </Button>
       </div>
     </form>
   )

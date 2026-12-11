@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useMutation } from '@tanstack/react-query'
-import { post, ProblemError } from '../shared/api/client'
-import type { StudentIdentity } from '../shared/api/types'
+import { ProblemError } from '../shared/api/client'
+import { signInStudent } from '../shared/api/ops/session'
+
 import {
   BackIcon,
   BrandMark,
@@ -28,10 +29,7 @@ export function StudentLoginRoute() {
 
   const signIn = useMutation({
     mutationFn: () =>
-      post<StudentIdentity>('/student/login', {
-        wcode: wcode.trim().toUpperCase(),
-        phone: phone.replace(/[^0-9]/g, ''),
-      }),
+signInStudent(wcode.trim().toUpperCase(), phone.replace(/[^0-9]/g, '')),
     onSuccess: () => {
       setError(null)
       navigate('/student', { replace: true })
@@ -42,12 +40,12 @@ export function StudentLoginRoute() {
       const code = err instanceof ProblemError ? err.problem.code : ''
       setError(
         code === 'RATE_LIMITED'
-          ? 'ลองหลายครั้งเกินไป รอสักครู่แล้วลองอีกครั้ง'
+          ? 'Too many attempts. Wait a moment and try again'
           : code === 'ACCOUNT_EXPIRED'
-            ? 'บัญชีนักเรียนหมดอายุ สอบถามที่ออฟฟิศ'
+            ? 'This student account has expired. Ask at the office'
             : code === 'STUDENT_TERMINATED'
-              ? 'บัญชีของคุณปิดอยู่ สอบถามที่ออฟฟิศ'
-              : 'เลขนักเรียนหรือเบอร์มือถือไม่ตรงกัน',
+              ? 'Your account is closed. Ask at the office'
+              : "Student number or phone does not match",
       )
     },
   })
@@ -59,17 +57,17 @@ export function StudentLoginRoute() {
       <div className="flex-1 pt-2">
         <div className="flex items-center justify-between">
           <BrandMark />
-          <Link to="/" className="flex min-h-[44px] items-center gap-1 rounded-md text-base text-muted transition-colors hover:text-ink">
+          <Link to="/" className="flex min-h-touch items-center gap-1 rounded-md text-base text-secondary transition-colors hover:text-ink">
             <BackIcon />
-            <span lang="th">ย้อนกลับ</span>
+            <span>Back</span>
           </Link>
         </div>
 
-        <h1 lang="th" className="mt-10 text-2xl font-semibold leading-snug tracking-tight text-ink">
-          เข้าสู่ระบบ
+        <h1 className="mt-10 text-2xl font-semibold leading-snug tracking-tight text-ink">
+          Sign in
         </h1>
-        <p lang="th" className="mt-2.5 text-md leading-relaxed text-body">
-          ใช้เลขนักเรียนและเบอร์มือถือที่ลงทะเบียนไว้กับโรงเรียน
+        <p className="mt-2.5 text-md leading-relaxed text-body">
+          Use the student number and phone registered with the school
         </p>
 
         <form
@@ -81,7 +79,7 @@ export function StudentLoginRoute() {
         >
           <Field
             id="student-wcode"
-            label="เลขนักเรียน"
+            label="Student number"
             name="wcode"
             inputMode="text"
             autoCapitalize="characters"
@@ -95,7 +93,7 @@ export function StudentLoginRoute() {
           />
           <Field
             id="student-phone"
-            label="เบอร์มือถือ"
+            label="Phone number"
             name="phone"
             inputMode="numeric"
             autoComplete="tel"
@@ -103,37 +101,37 @@ export function StudentLoginRoute() {
             placeholder="08X-XXX-XXXX"
             value={phone}
             onChange={(event) => setPhone(event.target.value)}
-            helper="เบอร์ของนักเรียนหรือผู้ปกครองที่โรงเรียนมีอยู่"
+            helper="The student or parent phone the school has on file"
             left={<PhoneIcon />}
           />
 
           {error ? <ErrorBanner message={error} /> : null}
 
-          <PrimaryButton type="submit" disabled={!ready} pending={signIn.isPending} pendingLabel="กำลังเข้าสู่ระบบ">
-            <span lang="th">เข้าสู่ระบบ</span>
+          <PrimaryButton type="submit" disabled={!ready} pending={signIn.isPending} pendingLabel="Signing in…">
+            <span>Sign in</span>
           </PrimaryButton>
 
-          <p lang="th" className="flex items-start gap-2 rounded-lg bg-subtle px-3.5 py-3 text-sub leading-relaxed text-muted">
+          <p className="flex items-start gap-2 rounded-lg bg-subtle px-3.5 py-3 text-base leading-relaxed text-secondary">
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" className="mt-0.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
               <circle cx="8" cy="8" r="6.5" />
               <path d="M8 7.2v3.3M8 4.9v.01" />
             </svg>
-            เข้าสู่ระบบครั้งเดียว เครื่องนี้จะจำไว้ให้ ไม่ต้องพิมพ์อีกเมื่อกลับมาใช้
+            Sign in once — this device will remember you, so you won't need to type it again
           </p>
         </form>
 
-        <p lang="th" className="mt-6 text-sub leading-relaxed text-muted">
-          ลืมเบอร์ หรือยังไม่ได้ผูกบัญชี? สอบถามที่ออฟฟิศได้เลย
+        <p className="mt-6 text-base leading-relaxed text-secondary">
+          Forgot your phone, or your account isn't linked yet? Ask at the office
         </p>
       </div>
 
       <div className="mt-10 border-t border-line pt-5">
         <Link
           to="/"
-          className="flex h-[52px] items-center justify-center gap-2 rounded-xl border border-line bg-surface text-base font-medium text-ink transition-colors duration-140 hover:border-muted"
+          className="flex h-pocket-control items-center justify-center gap-2 rounded-xl border border-line bg-surface text-base font-medium text-ink transition-colors duration-140 hover:border-muted"
         >
           <QrIcon />
-          <span lang="th">สแกนโค้ดเพื่อเช็คอิน</span>
+          <span>Scan to check in</span>
         </Link>
       </div>
     </StudentShell>

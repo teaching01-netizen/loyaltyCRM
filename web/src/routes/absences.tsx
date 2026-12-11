@@ -1,10 +1,13 @@
 import { useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, put, ProblemError } from '../shared/api/client'
+import { problemDetail } from '../shared/api/client'
+import { getAbsences, saveAbsenceNote } from '../shared/api/ops/room'
 import { qk } from '../shared/api/keys'
-import type { Absence, AbsenceReport } from '../shared/api/types'
+import type { Absence } from '../shared/api/types'
 import { queryGate } from '../shared/ui/async'
+import { Button } from '../shared/ui/button'
+import { BackLink, ExportLink, TextLink } from '../shared/ui/link'
 
 // The absence report. Warwick had no such screen; this one is the reason a
 // teacher opens the app the morning after a class.
@@ -15,7 +18,7 @@ export function AbsencesRoute() {
 
   const report = useQuery({
     queryKey: qk.absences(sessionId),
-    queryFn: () => api<AbsenceReport>(`/sessions/${sessionId}/absences`),
+    queryFn: () => getAbsences(sessionId),
     enabled: Number.isFinite(sessionId),
   })
 
@@ -31,24 +34,17 @@ export function AbsencesRoute() {
 
   return (
     <section>
-      <Link to={`/rooms/${sessionId}`} className="text-sub text-tealdeep">
-        Back to the class
-      </Link>
+      <BackLink to={`/rooms/${sessionId}`}>Back to the class</BackLink>
 
       <h1 className="mt-3 text-xl">Absences</h1>
-      <p className="mt-1 text-sub text-muted">
+      <p className="mt-1 text-sub text-secondary">
         <span className="num text-ink">{data.checked_in}</span> of{' '}
         <span className="num text-ink">{data.enrolled}</span> checked in ·{' '}
         <span className="num text-ink">{Math.round(data.attendance_rate * 100)}%</span> attendance
       </p>
 
       <div className="mt-6 flex items-center gap-3">
-        <a
-          href={`/api/v1/sessions/${sessionId}/absences.csv`}
-          className="h-9 rounded-md border border-line px-3 pt-1.5 text-sub font-medium text-ink"
-        >
-          Export CSV
-        </a>
+        <ExportLink href={`/api/v1/sessions/${sessionId}/absences.csv`}>Export CSV</ExportLink>
       </div>
 
       <ul className="mt-6 border-t border-line">
@@ -56,25 +52,25 @@ export function AbsencesRoute() {
           <li key={student.student_id} className="flex items-start gap-3 border-b border-line py-3">
             <div className="min-w-0 flex-1">
               <p className="text-base text-ink">{student.full_name}</p>
-              <p className="mt-0.5 text-sub text-muted">
+              <p className="mt-0.5 text-sub text-secondary">
                 <span className="num">{student.wcode}</span>
                 {student.school ? ` · ${student.school}` : ''}
               </p>
               {student.note ? (
                 <p className="mt-1 text-sub text-body">
                   {student.note}
-                  {student.note_by ? <span className="text-muted"> · {student.note_by}</span> : null}
+                  {student.note_by ? <span className="text-secondary"> · {student.note_by}</span> : null}
                 </p>
               ) : null}
             </div>
 
-            <button type="button" onClick={() => setNoting(student)} className="shrink-0 text-sub text-tealdeep">
+            <Button variant="secondary" size="xs" className="shrink-0" onClick={() => setNoting(student)}>
               {student.note ? 'Edit note' : 'Add note'}
-            </button>
+            </Button>
 
-            <Link to={`/students/${student.student_id}`} className="shrink-0 text-sub text-muted">
+            <TextLink to={`/students/${student.student_id}`} className="shrink-0">
               Ledger
-            </Link>
+            </TextLink>
           </li>
         ))}
       </ul>
@@ -110,10 +106,10 @@ function NoteSheet({
   const [error, setError] = useState<string | null>(null)
 
   const save = useMutation({
-    mutationFn: () => put(`/sessions/${sessionId}/absences/${absence.student_id}`, { note }),
+    mutationFn: () => saveAbsenceNote(sessionId, absence.student_id, note),
     onSuccess: onDone,
     onError: (err) => {
-      setError(err instanceof ProblemError ? err.problem.detail : 'The note could not be saved. Try again.')
+      setError(problemDetail(err, 'The note could not be saved. Try again.'))
     },
   })
 
@@ -127,7 +123,7 @@ function NoteSheet({
       }}
     >
       <h2 className="text-md font-semibold text-ink">{absence.full_name}</h2>
-      <p className="mt-1 text-sub text-muted">
+      <p className="mt-1 text-sub text-secondary">
         An absence note is an annotation, not a check-in.
       </p>
 
@@ -140,7 +136,7 @@ function NoteSheet({
         value={note}
         onChange={(event) => setNote(event.target.value)}
         placeholder="Called in sick"
-        className="mt-1.5 w-full rounded-md border border-line bg-surface p-3 text-base text-ink outline-none focus:border-tealdeep"
+        className="mt-1.5 w-full rounded-md border border-line bg-surface p-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
       />
 
       {error ? (
@@ -150,16 +146,18 @@ function NoteSheet({
       ) : null}
 
       <div className="mt-4 flex items-center gap-3">
-        <button
+        <Button
           type="submit"
-          disabled={save.isPending || note.trim().length < 2}
-          className="h-9 rounded-md bg-tealdeep px-4 text-sub font-medium text-surface disabled:opacity-60"
+          size="sm"
+          pending={save.isPending}
+          pendingLabel="Saving"
+          disabled={note.trim().length < 2}
         >
-          {save.isPending ? 'Saving' : 'Save note'}
-        </button>
-        <button type="button" onClick={onDone} className="h-9 rounded-md px-3 text-sub text-muted">
+          Save note
+        </Button>
+        <Button variant="quiet" size="sm" onClick={onDone}>
           Cancel
-        </button>
+        </Button>
       </div>
     </form>
   )

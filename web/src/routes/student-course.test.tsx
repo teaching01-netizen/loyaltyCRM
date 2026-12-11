@@ -76,8 +76,8 @@ describe('StudentCourse detail', () => {
     // Past, most recent first: missed (seq 2) before attended (seq 1),
     // cancelled labelled as its own thing.
     const text = container.textContent ?? ''
-    expect(text.indexOf('ไม่ได้เข้าเรียน')).toBeLessThan(text.indexOf('เช็คอินแล้ว +10'))
-    expect(screen.getByText('ยกเลิก')).toBeInTheDocument()
+    expect(text.indexOf('Absent')).toBeLessThan(text.indexOf('Checked in +10'))
+    expect(screen.getByText('Cancelled')).toBeInTheDocument()
     expect(screen.getByText('สัปดาห์หน้า')).toBeInTheDocument()
   })
 
@@ -89,10 +89,10 @@ describe('StudentCourse detail', () => {
       return problem(404, 'not stubbed')
     })
     renderCourse()
-    fireEvent.click(await screen.findByRole('button', { name: /สแกนเพื่อเช็คอิน/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Scan to check in/ }))
     // Scan-only: opening the scanner posts nothing; without a camera the
     // student gets the phone-camera fallback instead.
-    expect(await screen.findByText(/เปิดกล้องในหน้านี้ไม่ได้/)).toBeInTheDocument()
+    expect(await screen.findByText(/Can't open the camera/)).toBeInTheDocument()
     expect(calls.some((c) => c.method === 'POST')).toBe(false)
   })
 
@@ -104,6 +104,6 @@ describe('StudentCourse detail', () => {
       return problem(404, 'not stubbed')
     })
     renderCourse()
-    expect(await screen.findByText('ไม่พบคอร์สนี้')).toBeInTheDocument()
+    expect(await screen.findByText('Course not found')).toBeInTheDocument()
   })
 })

@@ -4,8 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/store"
@@ -101,16 +99,4 @@ func (c *Catalog) Students(ctx context.Context, query string, limit int) ([]doma
 		return nil, errs.Internal(err)
 	}
 	return rows, nil
-}
-
-// Student loads one student.
-func (c *Catalog) Student(ctx context.Context, id uuid.UUID) (domain.Student, error) {
-	s, err := c.students.ByID(ctx, id)
-	if err != nil {
-		if store.IsNotFound(err) {
-			return domain.Student{}, errs.NotFound("student")
-		}
-		return domain.Student{}, errs.Internal(err)
-	}
-	return s, nil
 }

@@ -1,0 +1,115 @@
+package httpapi
+
+import (
+	"net/http"
+	"strconv"
+
+	"github.com/warwick/checkin/internal/errs"
+	"github.com/warwick/checkin/internal/service"
+)
+
+// ---------------------------------------------------------------------------
+// Rewards
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleRewards(w http.ResponseWriter, r *http.Request) {
+	limit := 0
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil {
+			writeProblem(w, r, errs.FieldValidation("limit", "That limit is not a number."))
+			return
+		}
+		limit = parsed
+	}
+
+	rewards, err := s.rewards.List(r.Context(), r.URL.Query().Get("q"), limit)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, toRewards(rewards))
+}
+
+func (s *Server) handleRedemptions(w http.ResponseWriter, r *http.Request) {
+	rewardID, err := queryInt(r, "reward_id")
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	afterID, err := queryInt(r, "after")
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	limit := 0
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		parsed, convErr := strconv.Atoi(raw)
+		if convErr != nil {
+			writeProblem(w, r, errs.FieldValidation("limit", "That limit is not a number."))
+			return
+		}
+		limit = parsed
+	}
+
+	rows, err := s.rewards.Queue(r.Context(), service.QueueFilter{
+		Status:   r.URL.Query().Get("status"),
+		RewardID: rewardID,
+		Query:    r.URL.Query().Get("q"),
+		AfterID:  afterID,
+		Limit:    limit,
+	})
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, toRedemptions(rows))
+}
+
+type deliverRequest struct {
+	RedemptionIDs []int64 `json:"redemption_ids"`
+}
+
+func (s *Server) handleDeliver(w http.ResponseWriter, r *http.Request) {
+	var in deliverRequest
+	if err := decodeStrict(r, &in); err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+
+	user, _ := UserFrom(r.Context())
+	outcome, err := s.rewards.Deliver(r.Context(), in.RedemptionIDs, user)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, deliverResponse{Delivered: outcome.Done, Failed: toBulkFailures(outcome.Failed)})
+}
+
+type rejectRequest struct {
+	Reason string `json:"reason"`
+}
+
+func (s *Server) handleReject(w http.ResponseWriter, r *http.Request) {
+	id, err := pathInt(r, "redemptionID")
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+
+	var in rejectRequest
+	if err := decodeStrict(r, &in); err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+
+	user, _ := UserFrom(r.Context())
+	if err := s.rewards.Reject(r.Context(), id, in.Reason, user); err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

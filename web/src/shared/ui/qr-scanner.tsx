@@ -117,32 +117,32 @@ export function QrScanner({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="สแกน QR ของครู"
-      className="fixed inset-0 z-50 flex flex-col bg-ink/95 px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-[max(1.25rem,env(safe-area-inset-top))]"
+      aria-label="Scan your teacher's QR code"
+      className="fixed inset-0 z-scanner flex flex-col bg-ink/95 px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-[max(1.25rem,env(safe-area-inset-top))]"
     >
-      <div className="mx-auto flex w-full max-w-[26rem] flex-1 flex-col">
+      <div className="mx-auto flex w-full max-w-pocket flex-1 flex-col">
         <div className="flex items-center justify-between gap-3">
-          <h2 lang="th" className="text-base font-semibold text-surface">
-            สแกน QR ของครู
+          <h2 className="text-base font-semibold text-surface">
+            Scan your teacher's QR code
           </h2>
           <button
             type="button"
             autoFocus
             onClick={onClose}
-            aria-label="ปิด"
-            className="flex min-h-[44px] min-w-[44px] items-center justify-center px-3 text-base font-medium text-surface/80 transition-colors hover:text-surface"
+            aria-label="Close"
+            className="flex min-h-touch min-w-touch items-center justify-center px-3 text-base font-medium text-surface/80 transition-colors hover:text-surface"
           >
-            <span lang="th">ปิด</span>
+            <span>Close</span>
           </button>
         </div>
 
         {phase === 'unavailable' ? (
           <div className="flex flex-1 flex-col items-center justify-center text-center">
-            <p lang="th" className="text-md font-semibold text-surface">
-              เปิดกล้องในหน้านี้ไม่ได้
+            <p className="text-md font-semibold text-surface">
+              Can't open the camera on this page
             </p>
-            <p lang="th" className="mt-2 text-base leading-relaxed text-surface/75">
-              ใช้กล้องมือถือสแกน QR ที่ครูเปิดอยู่ แล้วเปิดลิงก์ที่ได้ จะพาเข้าหน้าเช็คอิน
+            <p className="mt-2 text-base leading-relaxed text-surface/75">
+              Use your phone camera to scan the teacher's QR code and open the link — it takes you to check-in
             </p>
           </div>
         ) : (
@@ -160,8 +160,8 @@ export function QrScanner({
               <span aria-hidden="true" className="pointer-events-none absolute bottom-4 left-4 h-8 w-8 rounded-bl-lg border-b-[3px] border-l-[3px] border-surface/90" />
               <span aria-hidden="true" className="pointer-events-none absolute bottom-4 right-4 h-8 w-8 rounded-br-lg border-b-[3px] border-r-[3px] border-surface/90" />
             </div>
-            <p lang="th" className="mt-4 text-center text-base text-surface/80">
-              {phase === 'starting' ? 'กำลังเปิดกล้อง…' : 'วางโค้ดของครูไว้ในกรอบ ให้เห็นชัด ๆ'}
+            <p className="mt-4 text-center text-base text-surface/80">
+              {phase === 'starting' ? 'Opening camera…' : "Hold the code your teacher has open in the frame, clearly visible"}
             </p>
           </>
         )}

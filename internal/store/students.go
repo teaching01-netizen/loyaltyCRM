@@ -21,10 +21,7 @@ func (r *Students) Search(ctx context.Context, q string, limit int) ([]domain.St
 	}
 
 	rows, err := r.db.Query(ctx, `
-		select s.id, s.wcode, s.first_name_en, s.last_name_en,
-		       coalesce(s.nickname, ''), s.full_name, coalesce(s.school, ''),
-		       coalesce(s.phone, ''), coalesce(s.parent_phone, ''),
-		       coalesce(s.avatar_url, ''), s.is_active, s.expires_at,
+		select `+studentColumns+`,
 		       coalesce(b.balance, 0)
 		from students s
 		left join point_balances b on b.student_id = s.id
@@ -56,10 +53,7 @@ func (r *Students) Search(ctx context.Context, q string, limit int) ([]domain.St
 // ByID loads one student.
 func (r *Students) ByID(ctx context.Context, id uuid.UUID) (domain.Student, error) {
 	row := r.db.QueryRow(ctx, `
-		select s.id, s.wcode, s.first_name_en, s.last_name_en,
-		       coalesce(s.nickname, ''), s.full_name, coalesce(s.school, ''),
-		       coalesce(s.phone, ''), coalesce(s.parent_phone, ''),
-		       coalesce(s.avatar_url, ''), s.is_active, s.expires_at,
+		select `+studentColumns+`,
 		       coalesce(b.balance, 0)
 		from students s
 		left join point_balances b on b.student_id = s.id
@@ -70,10 +64,7 @@ func (r *Students) ByID(ctx context.Context, id uuid.UUID) (domain.Student, erro
 // ByWCode loads a student by their public number.
 func (r *Students) ByWCode(ctx context.Context, wcode string) (domain.Student, error) {
 	row := r.db.QueryRow(ctx, `
-		select s.id, s.wcode, s.first_name_en, s.last_name_en,
-		       coalesce(s.nickname, ''), s.full_name, coalesce(s.school, ''),
-		       coalesce(s.phone, ''), coalesce(s.parent_phone, ''),
-		       coalesce(s.avatar_url, ''), s.is_active, s.expires_at,
+		select `+studentColumns+`,
 		       coalesce(b.balance, 0)
 		from students s
 		left join point_balances b on b.student_id = s.id
@@ -94,10 +85,50 @@ func scanStudent(row interface{ Scan(dest ...any) error }) (domain.Student, erro
 
 // IsEnrolled reports whether a student is on a course roster.
 func (r *Students) IsEnrolled(ctx context.Context, courseID int64, studentID uuid.UUID) (bool, error) {
+	return r.IsEnrolledQ(ctx, r.db, courseID, studentID)
+}
+
+// IsEnrolledQ is IsEnrolled inside the caller's transaction.
+func (r *Students) IsEnrolledQ(ctx context.Context, q Querier, courseID int64, studentID uuid.UUID) (bool, error) {
 	var exists bool
-	err := r.db.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select exists (
 			select 1 from enrollments where course_id = $1 and student_id = $2
 		)`, courseID, studentID).Scan(&exists)
 	return exists, err
+}
+
+// ClassPoints is the points one class attendance is worth to this student:
+// the attendance campaign points of their enrolled courses. It answers 0
+// (unknown) when they have no attendance campaign or their courses disagree,
+// so the catalogue falls back to naming points rather than inventing a
+// class count. A scan of one class always knows its own value (see
+// Attendance.SessionPoints); this fallback serves the signed-in catalogue.
+func (r *Students) ClassPoints(ctx context.Context, studentID uuid.UUID) (int32, error) {
+	rows, err := r.db.Query(ctx, `
+		select distinct c.points
+		from enrollments e
+		join course_campaigns cc on cc.course_id = e.course_id and cc.purpose = 'attendance'
+		join campaigns c on c.id = cc.campaign_id and c.is_active and c.kind = 'attendance'
+		where e.student_id = $1
+		order by c.points`, studentID)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var values []int32
+	for rows.Next() {
+		var v int32
+		if err := rows.Scan(&v); err != nil {
+			return 0, err
+		}
+		values = append(values, v)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(values) != 1 {
+		return 0, nil
+	}
+	return values[0], nil
 }

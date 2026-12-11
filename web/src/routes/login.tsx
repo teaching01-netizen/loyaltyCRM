@@ -1,8 +1,10 @@
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation } from '@tanstack/react-query'
-import { post, ProblemError } from '../shared/api/client'
-import type { Me } from '../shared/api/types'
+import { ProblemError } from '../shared/api/client'
+import { signInStaff } from '../shared/api/ops/session'
+
+import { Button } from '../shared/ui/button'
 
 export function LoginRoute() {
   const [params] = useSearchParams()
@@ -10,7 +12,7 @@ export function LoginRoute() {
   const [password, setPassword] = useState('')
 
   const signIn = useMutation({
-    mutationFn: () => post<Me>('/auth/login', { email, password }),
+    mutationFn: () => signInStaff(email, password),
     onSuccess: () => {
       // Only a same-origin relative path is followed. An absolute URL from the
       // query string would be an open redirect.
@@ -25,23 +27,23 @@ export function LoginRoute() {
   return (
     <main className="flex min-h-[100dvh] items-center justify-center px-6">
       <form
-        className="w-full max-w-[24rem]"
+        className="w-full max-w-search"
         onSubmit={(event) => {
           event.preventDefault()
           signIn.mutate()
         }}
       >
-        <h1 lang="th" className="text-lg">
-          เข้าสู่ระบบ
+        <h1 className="text-lg">
+          Sign in
         </h1>
-        <p lang="th" className="mt-1 text-sub text-muted">
-          สำหรับครูและเจ้าหน้าที่
+        <p className="mt-1 text-sub text-secondary">
+          For teachers and staff
         </p>
 
         <div className="mt-8 space-y-4">
           <label className="block">
-            <span lang="th" className="mb-2 block text-sub font-medium text-ink">
-              อีเมล
+            <span className="mb-2 block text-sub font-medium text-ink">
+              Email
             </span>
             <input
               type="email"
@@ -50,13 +52,13 @@ export function LoginRoute() {
               required
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              className="h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
+              className="h-11 md:h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
             />
           </label>
 
           <label className="block">
-            <span lang="th" className="mb-2 block text-sub font-medium text-ink">
-              รหัสผ่าน
+            <span className="mb-2 block text-sub font-medium text-ink">
+              Password
             </span>
             <input
               type="password"
@@ -65,7 +67,7 @@ export function LoginRoute() {
               required
               value={password}
               onChange={(event) => setPassword(event.target.value)}
-              className="h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
+              className="h-11 md:h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
             />
           </label>
 
@@ -75,13 +77,9 @@ export function LoginRoute() {
             </p>
           ) : null}
 
-          <button
-            type="submit"
-            disabled={signIn.isPending}
-            className="h-10 w-full rounded-md bg-tealdeep text-base font-medium text-surface transition-transform duration-140 ease-spring disabled:opacity-60"
-          >
-            {signIn.isPending ? 'กำลังเข้าสู่ระบบ' : 'เข้าสู่ระบบ'}
-          </button>
+          <Button type="submit" className="w-full" pending={signIn.isPending} pendingLabel="Signing in…">
+            Sign in
+          </Button>
         </div>
       </form>
     </main>

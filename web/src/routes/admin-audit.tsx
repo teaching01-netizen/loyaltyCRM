@@ -1,9 +1,11 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { api } from '../shared/api/client'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useDebouncedValue } from '../shared/use-debounced'
+
+import { listAudit, listAuditActions } from '../shared/api/ops/audit'
 import { qk } from '../shared/api/keys'
 import { formatAge } from '../shared/format'
-import type { AuditEntry } from '../shared/api/types'
+
 import { queryGate } from '../shared/ui/async'
 
 // The audit log is read only. It answers "who did this", which is the one
@@ -13,24 +15,24 @@ export function AdminAuditRoute() {
   const [action, setAction] = useState('')
   const [query, setQuery] = useState('')
 
+  const debouncedQuery = useDebouncedValue(query)
   const log = useQuery({
-    queryKey: qk.audit({ entity, action, entity_id: query }),
+    queryKey: qk.audit({ entity, action, entity_id: debouncedQuery }),
     queryFn: () =>
-      api<{ entries: AuditEntry[] }>(
-        `/audit?entity=${encodeURIComponent(entity)}&action=${encodeURIComponent(action)}&entity_id=${encodeURIComponent(query)}`,
-      ),
+listAudit(entity, action, debouncedQuery),
+    placeholderData: keepPreviousData,
   })
 
   const actions = useQuery({
-    queryKey: ['audit', 'actions'],
-    queryFn: () => api<{ actions: string[] }>('/audit/actions'),
+    queryKey: qk.auditActions(),
+    queryFn: () => listAuditActions(),
     staleTime: 5 * 60_000,
   })
 
   return (
     <section>
       <h1 className="text-xl">Audit log</h1>
-      <p className="mt-1 text-sub text-muted">Every change, and who made it.</p>
+      <p className="mt-1 text-sub text-secondary">Every change, and who made it.</p>
 
       <div className="mt-6 flex flex-wrap gap-2">
         <input
@@ -38,12 +40,12 @@ export function AdminAuditRoute() {
           placeholder="Student or entity id"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          className="h-10 w-full max-w-[20rem] rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
+          className="h-11 md:h-10 w-full max-w-search-sm rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
         />
         <select
           value={action}
           onChange={(event) => setAction(event.target.value)}
-          className="h-10 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
+          className="h-11 md:h-10 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
         >
           <option value="">Every action</option>
           {actions.data?.actions.map((name) => (
@@ -55,7 +57,7 @@ export function AdminAuditRoute() {
         <select
           value={entity}
           onChange={(event) => setEntity(event.target.value)}
-          className="h-10 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
+          className="h-11 md:h-10 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
         >
           <option value="">Every entity</option>
           <option value="student">Student</option>
@@ -75,7 +77,7 @@ export function AdminAuditRoute() {
         {log.data && log.data.entries.length === 0 ? (
           <div className="py-8">
             <p className="text-base text-ink">Nothing recorded yet.</p>
-            <p className="mt-1 text-sub text-muted">
+            <p className="mt-1 text-sub text-secondary">
               An award, a correction, a check-in or a role change appears here.
             </p>
           </div>
@@ -86,11 +88,11 @@ export function AdminAuditRoute() {
             <li key={entry.entry_id} className="border-b border-line py-3">
               <div className="flex flex-wrap items-baseline gap-x-2">
                 <p className="text-base font-medium text-ink">{label(entry.action)}</p>
-                <p className="text-sub text-muted">{entry.actor_name || 'The system'}</p>
+                <p className="text-sub text-secondary">{entry.actor_name || 'The system'}</p>
                 <div className="flex-1" />
-                <p className="num text-sub text-muted">{relative(entry.at)}</p>
+                <p className="num text-sub text-secondary">{relative(entry.at)}</p>
               </div>
-              <p className="mt-0.5 text-sub text-muted">
+              <p className="mt-0.5 text-sub text-secondary">
                 {entityLabel(entry.entity)} · <span className="num">{entry.entity_id}</span>
               </p>
             </li>

@@ -50,7 +50,10 @@ func UserFrom(ctx context.Context) (domain.User, bool) {
 	return u, ok
 }
 
-// SessionIDFrom returns the session id behind the cookie.
+// SessionIDFrom returns the STORED session id (the token's hash) behind
+// the cookie: the form session management (list/revoke/logout) compares
+// against auth_sessions.id. The raw cookie value never travels further
+// than Authenticate.
 func SessionIDFrom(ctx context.Context) string {
 	v, _ := ctx.Value(ctxKeySessionID).(string)
 	return v
@@ -81,7 +84,14 @@ func requestLogger(log *slog.Logger) func(http.Handler) http.Handler {
 
 			defer func() {
 				if p := recover(); p != nil {
-					log.Error("panic", "panic", p, "path", r.URL.Path,
+					// Log the route pattern, never the raw path: paths here
+					// can carry capability tokens (/checkin/{token}/...),
+					// and a panic line must not become a token leak.
+					pattern := r.URL.Path
+					if rc := chi.RouteContext(r.Context()); rc != nil && rc.RoutePattern() != "" {
+						pattern = rc.RoutePattern()
+					}
+					log.Error("panic", "panic", p, "route", pattern,
 						"request_id", RequestIDFrom(r.Context()))
 					writeProblem(ww, r, errs.Internal(nil))
 					return
@@ -132,15 +142,29 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 			return
 		}
 
-		user, csrf, err := s.auth.Authenticate(r.Context(), cookie.Value)
+		user, csrf, storedID, err := s.auth.Authenticate(r.Context(), cookie.Value)
 		if err != nil {
 			writeProblem(w, r, err)
 			return
 		}
 
+		// Refresh the double-submit cookie from the session token on every
+		// authenticated request, mirroring the student door. The student
+		// door shares this cookie name, so a browser that used it carries a
+		// student token here and every staff mutation 403s until the staff
+		// cookie is rewritten — this response rewrites it, so the next
+		// request (including after a plain page reload) sends the right one.
+		http.SetCookie(w, &http.Cookie{
+			Name:     csrfCookie,
+			Value:    csrf,
+			Path:     "/",
+			Secure:   s.cfg.Env != "dev",
+			SameSite: http.SameSiteLaxMode,
+		})
+
 		ctx := context.WithValue(r.Context(), ctxKeyUser, user)
 		ctx = context.WithValue(ctx, ctxKeyCSRF, csrf)
-		ctx = context.WithValue(ctx, ctxKeySessionID, cookie.Value)
+		ctx = context.WithValue(ctx, ctxKeySessionID, storedID)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -205,4 +229,36 @@ func clientIP(r *http.Request, trustProxy bool) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// requestTimeout bounds ordinary API handlers. WriteTimeout stays 0 on the
+// server (the SSE stream must live as long as the room), so without a
+// per-request deadline a stalled query holds its goroutine and pool
+// connection indefinitely -- at classroom scale that is an outage that
+// looks like slowness. The stream route is exempt (it ends on client
+// disconnect), imports get longer (5,000 synchronous row transactions;
+// their batch records now survive interruption regardless), and health
+// keeps its own tighter DB ping inside the store.
+const (
+	requestTimeout = 30 * time.Second
+	importTimeout  = 2 * time.Minute
+)
+
+func requestDeadline(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		timeout := requestTimeout
+		if rc := chi.RouteContext(r.Context()); rc != nil {
+			pattern := rc.RoutePattern()
+			switch {
+			case strings.HasSuffix(pattern, "/stream"):
+				next.ServeHTTP(w, r)
+				return
+			case strings.Contains(pattern, "/imports/"):
+				timeout = importTimeout
+			}
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }

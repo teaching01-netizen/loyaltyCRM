@@ -1,0 +1,520 @@
+package service
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/warwick/checkin/internal/domain"
+	"github.com/warwick/checkin/internal/errs"
+	"github.com/warwick/checkin/internal/store"
+	"github.com/warwick/checkin/internal/xlsx"
+)
+
+// MaxImportRows bounds one upload. Imports are staff bulk operations, not
+// streams: a file bigger than this is almost certainly the wrong file.
+const MaxImportRows = 5000
+
+// ImportResult is one import's outcome: the batch record, how many rows
+// landed, and a sentence per refused row. Partial success is the contract —
+// good rows are created, bad rows change nothing and are named.
+type ImportResult struct {
+	BatchID   int64               `json:"batch_id"`
+	Kind      string              `json:"kind"`
+	Total     int                 `json:"total"`
+	Succeeded int                 `json:"succeeded"`
+	Failures  []ImportFailureView `json:"failures"`
+}
+
+// Importer runs spreadsheet imports through the same service writes the
+// screens use, so an imported student is validated exactly like a typed one.
+type Importer struct {
+	db       *store.Store
+	admin    *Admin
+	ledger   *Ledger
+	students *store.Students
+	imports  *store.Imports
+	audit    *Audit
+}
+
+func NewImporter(db *store.Store, admin *Admin, ledger *Ledger) *Importer {
+	return &Importer{
+		db:       db,
+		admin:    admin,
+		ledger:   ledger,
+		students: store.NewStudents(db.Pool()),
+		imports:  store.NewImports(db.Pool()),
+		audit:    NewAudit(db),
+	}
+}
+
+// Templates is the downloadable header + example rows for one import kind.
+// The examples use the demo term's own shapes, so a filled template imports
+// cleanly back into a fresh system after the W-codes are changed.
+func Templates(kind string) (string, [][]string, bool) {
+	switch kind {
+	case "students":
+		return "students-template.xlsx", [][]string{
+			{"wcode", "first_name", "last_name", "nickname", "school", "phone", "parent_phone"},
+			{"W240567", "Payton", "Rodboon", "Payton", "Example School", "0810000567", "0810000568"},
+			{"W250001", "Araya", "Example", "Araya", "", "0820000001", ""},
+		}, true
+	case "enrollments":
+		return "enrollments-template.xlsx", [][]string{
+			{"wcode"},
+			{"W240567"},
+			{"W250001"},
+		}, true
+	case "campaigns":
+		return "campaigns-template.xlsx", [][]string{
+			{"code", "name", "kind", "points", "limit_per_student", "is_active"},
+			{"C0101", "Example bonus", "normal", "20", "1", "true"},
+			{"C0102", "Example enrolment", "enrollment", "25", "", "true"},
+		}, true
+	case "courses":
+		return "courses-template.xlsx", [][]string{
+			{"name", "detail", "teacher_email", "starts_on", "ends_on", "is_active", "limit_participation_points", "enrollment_campaign_code", "attendance_campaign_code", "class_count"},
+			{"Example Course (Oct - Dec 2026)", "A demo course.", "", "2026-10-01", "2026-12-20", "true", "10", "C0102", "", "0"},
+		}, true
+	case "campaign-awards":
+		return "campaign-awards-template.xlsx", [][]string{
+			{"wcode"},
+			{"W240567"},
+			{"W250001"},
+		}, true
+	}
+	return "", nil, false
+}
+
+type sheet struct {
+	header map[string]int
+	rows   [][]string // data rows only; sheet row number is index+2
+}
+
+func parseSheet(data []byte, required []string) (sheet, error) {
+	all, err := xlsx.Read(data)
+	if err != nil {
+		return sheet{}, errs.FieldValidation("file", "That file is not a readable spreadsheet. Use the template.")
+	}
+	if len(all) == 0 {
+		return sheet{}, errs.FieldValidation("file", "The spreadsheet is empty. Use the template.")
+	}
+	header := make(map[string]int, len(all[0]))
+	for i, h := range all[0] {
+		key := strings.ToLower(strings.TrimSpace(h))
+		key = strings.ReplaceAll(key, " ", "_")
+		if key != "" {
+			header[key] = i
+		}
+	}
+	var missing []string
+	for _, name := range required {
+		if _, ok := header[name]; !ok {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return sheet{}, errs.FieldValidation("file",
+			"Missing column(s): "+strings.Join(missing, ", ")+". Download the template and fill it in.")
+	}
+	body := all[1:]
+	// Drop trailing blank rows the writer left behind.
+	for len(body) > 0 && isBlankRow(body[len(body)-1]) {
+		body = body[:len(body)-1]
+	}
+	if len(body) > MaxImportRows {
+		return sheet{}, errs.FieldValidation("file",
+			"That file has more than "+strconv.Itoa(MaxImportRows)+" rows. Split it into smaller imports.")
+	}
+	return sheet{header: header, rows: body}, nil
+}
+
+func isBlankRow(row []string) bool {
+	for _, c := range row {
+		if strings.TrimSpace(c) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func (s sheet) cell(row []string, name string) string {
+	idx, ok := s.header[name]
+	if !ok || idx >= len(row) {
+		return ""
+	}
+	return strings.TrimSpace(row[idx])
+}
+
+// ImportFailureView is one refused import row as the result shows it. The
+// service owns this shape; the store row it maps from stays in the store.
+type ImportFailureView struct {
+	Row     int    `json:"row"`
+	Message string `json:"message"`
+}
+
+// detachedCtx derives a short-lived context that survives the request's
+// cancellation. Batch bookkeeping must not die with the client connection:
+// an interrupted import still needs its batch closed and audited, which is
+// the evidence that the partially imported rows are expected.
+func detachedCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+}
+
+// startBatch opens the batch record BEFORE the first row is written. The
+// previous shape recorded the batch only at the end, so an interrupted
+// import left committed rows with no evidence they were ever imported.
+func (imp *Importer) startBatch(ctx context.Context, kind, filename string, total int, actor domain.User) (int64, error) {
+	dctx, cancel := detachedCtx(ctx)
+	defer cancel()
+	id, err := imp.imports.Start(dctx, imp.db.Pool(), kind, filename, total, &actor.ID)
+	if err != nil {
+		return 0, errs.Internal(err)
+	}
+	return id, nil
+}
+
+// finishBatch closes the batch and writes its audit row together, on a
+// detached context for the reason above. interrupted marks an import the
+// request context cut short: counts then describe the partial landing.
+func (imp *Importer) finishBatch(ctx context.Context, batchID int64, kind string, total, succeeded int, failures []store.ImportFailure, interrupted bool, actor domain.User) (ImportResult, error) {
+	status := "completed"
+	if interrupted {
+		status = "failed"
+	}
+	dctx, cancel := detachedCtx(ctx)
+	defer cancel()
+	err := imp.db.InTx(dctx, func(tx pgx.Tx) error {
+		if err := imp.imports.Finish(dctx, tx, batchID, total, succeeded, failures, status); err != nil {
+			return err
+		}
+		return note(dctx, tx, &actor.ID, ActImport, "import", strconv.FormatInt(batchID, 10), nil,
+			map[string]any{"kind": kind, "succeeded": succeeded, "failed": len(failures), "status": status})
+	})
+	if err != nil {
+		return ImportResult{}, errs.Internal(err)
+	}
+	views := make([]ImportFailureView, 0, len(failures))
+	for _, f := range failures {
+		views = append(views, ImportFailureView{Row: f.Row, Message: f.Message})
+	}
+	return ImportResult{BatchID: batchID, Kind: kind, Total: total, Succeeded: succeeded, Failures: views}, nil
+}
+
+// interruptedAt reports whether the request context has ended the import,
+// recording the stopping row as the one failure entry for the unprocessed
+// remainder (per-row entries for thousands of untouched rows would bury
+// the signal).
+func interruptedAt(ctx context.Context, failures []store.ImportFailure, nextRow int) ([]store.ImportFailure, bool) {
+	if ctx.Err() == nil {
+		return failures, false
+	}
+	return append(failures, store.ImportFailure{Row: nextRow, Message: "Import interrupted before this row."}), true
+}
+
+func fail(failures []store.ImportFailure, row int, err error) []store.ImportFailure {
+	return append(failures, store.ImportFailure{Row: row, Message: errs.As(err).Detail})
+}
+
+// ImportStudents creates students from wcode, first_name, last_name and the
+// optional nickname, school, phone, parent_phone, avatar_url columns.
+func (imp *Importer) ImportStudents(ctx context.Context, data []byte, filename string, actor domain.User) (ImportResult, error) {
+	sh, err := parseSheet(data, []string{"wcode", "first_name", "last_name"})
+	if err != nil {
+		return ImportResult{}, err
+	}
+	batchID, err := imp.startBatch(ctx, "students", filename, len(sh.rows), actor)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	var failures []store.ImportFailure
+	succeeded := 0
+	interrupted := false
+	for i, row := range sh.rows {
+		if failures, interrupted = interruptedAt(ctx, failures, i+2); interrupted {
+			break
+		}
+		_, err := imp.admin.CreateStudent(ctx, StudentDraft{
+			WCode:       sh.cell(row, "wcode"),
+			FirstNameEN: sh.cell(row, "first_name"),
+			LastNameEN:  sh.cell(row, "last_name"),
+			Nickname:    sh.cell(row, "nickname"),
+			School:      sh.cell(row, "school"),
+			Phone:       sh.cell(row, "phone"),
+			ParentPhone: sh.cell(row, "parent_phone"),
+			AvatarURL:   sh.cell(row, "avatar_url"),
+		}, actor)
+		if err != nil {
+			failures = fail(failures, i+2, err)
+			continue
+		}
+		succeeded++
+	}
+	return imp.finishBatch(ctx, batchID, "students", len(sh.rows), succeeded, failures, interrupted, actor)
+}
+
+// ImportCampaigns creates point rules from code, name, kind, points and the
+// optional limit_per_student and is_active columns.
+func (imp *Importer) ImportCampaigns(ctx context.Context, data []byte, filename string, actor domain.User) (ImportResult, error) {
+	sh, err := parseSheet(data, []string{"code", "name", "kind", "points"})
+	if err != nil {
+		return ImportResult{}, err
+	}
+	batchID, err := imp.startBatch(ctx, "campaign", filename, len(sh.rows), actor)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	var failures []store.ImportFailure
+	succeeded := 0
+	interrupted := false
+	for i, row := range sh.rows {
+		if failures, interrupted = interruptedAt(ctx, failures, i+2); interrupted {
+			break
+		}
+		points, err := strconv.Atoi(sh.cell(row, "points"))
+		if err != nil {
+			failures = fail(failures, i+2, errs.FieldValidation("points", "Points must be a whole number."))
+			continue
+		}
+		var limit *int32
+		if raw := sh.cell(row, "limit_per_student"); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n <= 0 {
+				failures = fail(failures, i+2, errs.FieldValidation("limit_per_student", "Limit must be a positive whole number, or blank."))
+				continue
+			}
+			v := int32(n)
+			limit = &v
+		}
+		_, err = imp.admin.CreateCampaign(ctx, CampaignDraft{
+			Code:            sh.cell(row, "code"),
+			Name:            sh.cell(row, "name"),
+			Kind:            domain.CampaignKind(strings.ToLower(sh.cell(row, "kind"))),
+			Points:          int32(points),
+			LimitPerStudent: limit,
+			IsActive:        parseBool(sh.cell(row, "is_active"), true),
+		}, actor)
+		if err != nil {
+			failures = fail(failures, i+2, err)
+			continue
+		}
+		succeeded++
+	}
+	return imp.finishBatch(ctx, batchID, "campaign", len(sh.rows), succeeded, failures, interrupted, actor)
+}
+
+// ImportCourses creates courses. Teacher and campaign columns name existing
+// records (teacher_email, *_campaign_code) so a row can never invent a
+// teacher or point rule by typo — it fails with the row instead.
+func (imp *Importer) ImportCourses(ctx context.Context, data []byte, filename string, actor domain.User) (ImportResult, error) {
+	sh, err := parseSheet(data, []string{"name", "starts_on", "ends_on"})
+	if err != nil {
+		return ImportResult{}, err
+	}
+	staff, err := imp.admin.Staff(ctx)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	teacherByEmail := make(map[string]uuid.UUID, len(staff))
+	for _, s := range staff {
+		teacherByEmail[strings.ToLower(s.Email)] = s.ID
+	}
+	campaigns, err := imp.admin.Campaigns(ctx, "")
+	if err != nil {
+		return ImportResult{}, err
+	}
+	campaignByCode := make(map[string]int64, len(campaigns))
+	for _, c := range campaigns {
+		if c.Code != "" {
+			campaignByCode[strings.ToUpper(c.Code)] = c.ID
+		}
+	}
+
+	batchID, err := imp.startBatch(ctx, "courses", filename, len(sh.rows), actor)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	var failures []store.ImportFailure
+	succeeded := 0
+	interrupted := false
+	for i, row := range sh.rows {
+		rowNo := i + 2
+		if failures, interrupted = interruptedAt(ctx, failures, rowNo); interrupted {
+			break
+		}
+		starts, ok1 := xlsx.ParseDateCell(sh.cell(row, "starts_on"))
+		ends, ok2 := xlsx.ParseDateCell(sh.cell(row, "ends_on"))
+		if !ok1 || !ok2 {
+			failures = fail(failures, rowNo, errs.FieldValidation("starts_on", "Dates must look like 2026-10-01."))
+			continue
+		}
+		draft := CourseDraft{
+			Name:       sh.cell(row, "name"),
+			Detail:     sh.cell(row, "detail"),
+			ImageURL:   sh.cell(row, "image_url"),
+			StartsOn:   starts,
+			EndsOn:     ends,
+			IsActive:   parseBool(sh.cell(row, "is_active"), true),
+			ClassCount: parseNonNegativeInt(sh.cell(row, "class_count")),
+		}
+		if email := sh.cell(row, "teacher_email"); email != "" {
+			id, found := teacherByEmail[strings.ToLower(email)]
+			if !found {
+				failures = fail(failures, rowNo, errs.FieldValidation("teacher_email", "No staff account has that email."))
+				continue
+			}
+			draft.TeacherID = &id
+		}
+		if raw := sh.cell(row, "limit_participation_points"); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n <= 0 {
+				failures = fail(failures, rowNo, errs.FieldValidation("limit_participation_points", "Limit must be a positive whole number, or blank."))
+				continue
+			}
+			v := int32(n)
+			draft.LimitPoints = &v
+		}
+		for column, target := range map[string]**int64{
+			"enrollment_campaign_code": &draft.EnrollmentCampaign,
+			"attendance_campaign_code": &draft.AttendanceCampaign,
+		} {
+			raw := sh.cell(row, column)
+			if raw == "" {
+				continue
+			}
+			id, found := campaignByCode[strings.ToUpper(raw)]
+			if !found {
+				failures = fail(failures, rowNo, errs.FieldValidation(column, "No campaign has that code."))
+				continue
+			}
+			*target = &id
+		}
+		if len(failures) > 0 && failures[len(failures)-1].Row == rowNo {
+			continue
+		}
+		if _, err := imp.admin.CreateCourse(ctx, draft, actor); err != nil {
+			failures = fail(failures, rowNo, err)
+			continue
+		}
+		succeeded++
+	}
+	return imp.finishBatch(ctx, batchID, "courses", len(sh.rows), succeeded, failures, interrupted, actor)
+}
+
+// ImportEnrollments enrols the W-codes in the file into one course, in
+// chunks the enrol service accepts. Enrolment-campaign awards ride along
+// through Admin.Enroll.
+func (imp *Importer) ImportEnrollments(ctx context.Context, courseID int64, data []byte, filename string, actor domain.User) (ImportResult, error) {
+	sh, err := parseSheet(data, []string{"wcode"})
+	if err != nil {
+		return ImportResult{}, err
+	}
+	batchID, err := imp.startBatch(ctx, "enrollments", filename, len(sh.rows), actor)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	type pending struct {
+		rowNo int
+		id    uuid.UUID
+	}
+	var queue []pending
+	var failures []store.ImportFailure
+	interrupted := false
+	for i, row := range sh.rows {
+		if failures, interrupted = interruptedAt(ctx, failures, i+2); interrupted {
+			break
+		}
+		student, err := imp.students.ByWCode(ctx, domain.NormalizeWCode(sh.cell(row, "wcode")))
+		if err != nil {
+			if store.IsNotFound(err) {
+				failures = fail(failures, i+2, errs.NotEnrolled())
+			} else {
+				failures = fail(failures, i+2, errs.Internal(err))
+			}
+			continue
+		}
+		queue = append(queue, pending{rowNo: i + 2, id: student.ID})
+	}
+	succeeded := 0
+	for start := 0; !interrupted && start < len(queue); start += 500 {
+		if failures, interrupted = interruptedAt(ctx, failures, queue[start].rowNo); interrupted {
+			break
+		}
+		end := start + 500
+		if end > len(queue) {
+			end = len(queue)
+		}
+		chunk := queue[start:end]
+		ids := make([]uuid.UUID, len(chunk))
+		for i, p := range chunk {
+			ids[i] = p.id
+		}
+		if _, err := imp.admin.Enroll(ctx, courseID, ids, actor); err != nil {
+			for _, p := range chunk {
+				failures = fail(failures, p.rowNo, err)
+			}
+			continue
+		}
+		succeeded += len(chunk)
+	}
+	return imp.finishBatch(ctx, batchID, "enrollments", len(sh.rows), succeeded, failures, interrupted, actor)
+}
+
+// ImportCampaignAwards gives one campaign's points to the W-codes in the
+// file, one ledger write per student, recording refusals per row.
+func (imp *Importer) ImportCampaignAwards(ctx context.Context, campaignID int64, data []byte, filename string, actor domain.User) (ImportResult, error) {
+	sh, err := parseSheet(data, []string{"wcode"})
+	if err != nil {
+		return ImportResult{}, err
+	}
+	batchID, err := imp.startBatch(ctx, "campaign_awards", filename, len(sh.rows), actor)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	var failures []store.ImportFailure
+	succeeded := 0
+	interrupted := false
+	for i, row := range sh.rows {
+		if failures, interrupted = interruptedAt(ctx, failures, i+2); interrupted {
+			break
+		}
+		student, err := imp.students.ByWCode(ctx, domain.NormalizeWCode(sh.cell(row, "wcode")))
+		if err != nil {
+			if store.IsNotFound(err) {
+				failures = fail(failures, i+2, errs.NotEnrolled())
+			} else {
+				failures = fail(failures, i+2, errs.Internal(err))
+			}
+			continue
+		}
+		if _, err := imp.ledger.AwardCampaign(ctx, campaignID, student.ID, actor); err != nil {
+			failures = fail(failures, i+2, err)
+			continue
+		}
+		succeeded++
+	}
+	return imp.finishBatch(ctx, batchID, "campaign_awards", len(sh.rows), succeeded, failures, interrupted, actor)
+}
+
+func parseBool(raw string, fallback bool) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return fallback
+	case "true", "1", "yes", "y":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseNonNegativeInt(raw string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}

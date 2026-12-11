@@ -1,27 +1,58 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, put, ProblemError } from '../shared/api/client'
+import { problemDetail } from '../shared/api/client'
+import { createRole, deleteRole, listRoles, updateRolePermissions } from '../shared/api/ops/staff'
 import { qk } from '../shared/api/keys'
 import type { RoleList, RoleRow } from '../shared/api/types'
 import { queryGate } from '../shared/ui/async'
+import { Button } from '../shared/ui/button'
+import { BottomDialog } from '../shared/ui/dialog'
 
 // Role and permission. The ten flags are the whole model, and this is the only
 // screen that changes them.
 export function AdminRolesRoute() {
   const queryClient = useQueryClient()
   const [selected, setSelected] = useState<RoleRow | null>(null)
+  const [creating, setCreating] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState<number | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+
+  const remove = useMutation({
+    mutationFn: (id: number) => deleteRole(id),
+    onSuccess: (_data, id) => {
+      setConfirmDelete(null)
+      setDeleteError(null)
+      queryClient.setQueryData<RoleList>(qk.roles(), (old) =>
+        old ? { ...old, roles: old.roles.filter((r) => r.role_id !== id) } : old,
+      )
+    },
+    onError: (err) => {
+      setConfirmDelete(null)
+      setDeleteError(problemDetail(err, 'That role could not be deleted.'))
+    },
+  })
 
   const roles = useQuery({
     queryKey: qk.roles(),
-    queryFn: () => api<RoleList>('/roles'),
+    queryFn: () => listRoles(),
   })
 
   return (
     <section>
       <h1 className="text-xl">Roles and permissions</h1>
-      <p className="mt-1 text-sub text-muted">
+      <p className="mt-1 text-sub text-secondary">
         A role decides which parts of the system its people can reach.
       </p>
+      <div className="mt-4">
+        <Button variant="secondary" size="sm" onClick={() => setCreating(true)}>
+          Create role
+        </Button>
+      </div>
+      {deleteError ? (
+        <p role="alert" className="mt-3 text-sub text-red">
+          {deleteError}
+        </p>
+      ) : null}
 
       {queryGate(roles, 'roles')}
 
@@ -32,21 +63,46 @@ export function AdminRolesRoute() {
               <div className="flex items-center gap-3">
                 <div className="min-w-0 flex-1">
                   <p className="text-base font-medium text-ink">{role.name}</p>
-                  <p className="num mt-0.5 text-sub text-muted">
+                  <p className="num mt-0.5 text-sub text-secondary">
                     {role.permissions.length} of {roles.data.all_permissions.length} permissions
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSelected(role)}
-                  className="h-9 rounded-md border border-line px-3 text-sub font-medium text-ink"
-                >
-                  Edit
-                </button>
+                {confirmDelete === role.role_id ? (
+                  <>
+                    <Button variant="danger" size="sm" pending={remove.isPending} onClick={() => remove.mutate(role.role_id)}>
+                      Confirm delete
+                    </Button>
+                    <Button variant="quiet" size="sm" onClick={() => setConfirmDelete(null)}>
+                      Keep
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button variant="secondary" size="xs" onClick={() => setSelected(role)}>
+                      Edit
+                    </Button>
+                    <Button variant="dangerQuiet" size="xs" onClick={() => setConfirmDelete(role.role_id)}>
+                      Delete
+                    </Button>
+                  </>
+                )}
               </div>
             </li>
           ))}
         </ul>
+      ) : null}
+
+      {creating && roles.data ? (
+        <CreateRoleSheet
+          allPermissions={roles.data.all_permissions}
+          onClose={() => setCreating(false)}
+          onSaved={(role) => {
+            queryClient.setQueryData<RoleList>(qk.roles(), (old) =>
+              old ? { ...old, roles: [...old.roles, role] } : old,
+            )
+            setCreating(false)
+          }}
+        />
       ) : null}
 
       {selected && roles.data ? (
@@ -72,6 +128,42 @@ export function AdminRolesRoute() {
   )
 }
 
+// PermissionChecklist is the one permission picker both role sheets use:
+// same flags state shape, same toggle rule, same labels.
+function PermissionChecklist({
+  allPermissions,
+  flags,
+  onToggle,
+}: {
+  allPermissions: string[]
+  flags: string[]
+  onToggle: (permission: string) => void
+}) {
+  return (
+    <ul className="mt-4 grid grid-cols-2 gap-x-4">
+      {allPermissions.map((permission) => (
+        <li key={permission}>
+          <label className="flex h-10 items-center gap-2.5 text-base text-ink">
+            <input
+              type="checkbox"
+              checked={flags.includes(permission)}
+              onChange={() => onToggle(permission)}
+              className="h-4 w-4 rounded-sm border border-line accent-tealdeep"
+            />
+            {permissionLabel(permission)}
+          </label>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function toggleFlag(current: string[], permission: string): string[] {
+  return current.includes(permission)
+    ? current.filter((p) => p !== permission)
+    : [...current, permission]
+}
+
 function PermissionSheet({
   role,
   allPermissions,
@@ -87,49 +179,26 @@ function PermissionSheet({
   const [error, setError] = useState<string | null>(null)
 
   const save = useMutation({
-    mutationFn: () => put<RoleRow>(`/roles/${role.role_id}`, { permissions: flags }),
+    mutationFn: () => updateRolePermissions(role.role_id, flags),
     onSuccess: onSaved,
     onError: (err) => {
-      setError(err instanceof ProblemError ? err.problem.detail : 'The role could not be saved.')
+      setError(problemDetail(err, 'The role could not be saved.'))
     },
   })
 
-  const toggle = (permission: string) => {
-    setFlags((current) =>
-      current.includes(permission)
-        ? current.filter((p) => p !== permission)
-        : [...current, permission],
-    )
-  }
+  const toggle = (permission: string) => setFlags((current) => toggleFlag(current, permission))
 
   return (
-    <div className="fixed inset-0 z-30 flex items-end bg-ink/40" role="presentation" onClick={onClose}>
-      <div
-        role="dialog"
-        aria-label={`Permissions for ${role.name}`}
-        className="mx-auto w-full max-w-[32rem] rounded-t-xl bg-surface p-6"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <p className="text-md font-semibold text-ink">{role.name}</p>
-        <p className="mt-1 text-sub text-muted">
-          {flags.length} of {allPermissions.length} selected
-        </p>
+    <BottomDialog
+      open
+      onOpenChange={(next) => {
+        if (!next) onClose()
+      }}
+      title={role.name}
+      description={`${flags.length} of ${allPermissions.length} selected`}
+    >
 
-        <ul className="mt-4 grid grid-cols-2 gap-x-4">
-          {allPermissions.map((permission) => (
-            <li key={permission}>
-              <label className="flex h-10 items-center gap-2.5 text-base text-ink">
-                <input
-                  type="checkbox"
-                  checked={flags.includes(permission)}
-                  onChange={() => toggle(permission)}
-                  className="h-4 w-4 rounded-sm border border-line accent-[var(--color-tealdeep)]"
-                />
-                {permissionLabel(permission)}
-              </label>
-            </li>
-          ))}
-        </ul>
+        <PermissionChecklist allPermissions={allPermissions} flags={flags} onToggle={toggle} />
 
         {error ? (
           <p role="alert" className="mt-3 text-sub text-red">
@@ -137,24 +206,85 @@ function PermissionSheet({
           </p>
         ) : null}
 
-        <div className="mt-6 flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => save.mutate()}
-            disabled={save.isPending}
-            className="h-10 flex-1 rounded-md bg-tealdeep text-base font-medium text-surface disabled:opacity-60"
-          >
-            {save.isPending ? 'Saving' : 'Save permissions'}
-          </button>
-          <button type="button" onClick={onClose} className="h-10 rounded-md px-4 text-base text-muted">
-            Cancel
-          </button>
-        </div>
+      <div className="mt-6 flex items-center gap-3">
+        <Button className="flex-1" pending={save.isPending} pendingLabel="Saving" onClick={() => save.mutate()}>
+          Save permissions
+        </Button>
+        <Button variant="quiet" onClick={onClose}>
+          Cancel
+        </Button>
       </div>
-    </div>
+    </BottomDialog>
   )
 }
 
+function CreateRoleSheet({
+  allPermissions,
+  onClose,
+  onSaved,
+}: {
+  allPermissions: string[]
+  onClose: () => void
+  onSaved: (role: RoleRow) => void
+}) {
+  const [name, setName] = useState('')
+  const [flags, setFlags] = useState<string[]>([])
+  const [error, setError] = useState<string | null>(null)
+
+  const create = useMutation({
+    mutationFn: () => createRole(name.trim(), flags),
+    onSuccess: onSaved,
+    onError: (err) => {
+      setError(problemDetail(err, 'The role could not be created.'))
+    },
+  })
+
+  const toggle = (permission: string) => setFlags((current) => toggleFlag(current, permission))
+
+  return (
+    <BottomDialog
+      open
+      onOpenChange={(next) => {
+        if (!next) onClose()
+      }}
+      title="New role"
+      description="Name it for the job it does, then tick what its people may reach."
+    >
+      <label className="mt-4 block">
+        <span className="text-sub font-medium text-ink">Role name</span>
+        <input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="Front desk"
+          className="mt-1.5 h-11 md:h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
+        />
+      </label>
+
+      <PermissionChecklist allPermissions={allPermissions} flags={flags} onToggle={toggle} />
+
+      {error ? (
+        <p role="alert" className="mt-3 text-sub text-red">
+          {error}
+        </p>
+      ) : null}
+
+      <div className="mt-6 flex items-center gap-3">
+        <Button
+          className="flex-1"
+          pending={create.isPending}
+          pendingLabel="Creating"
+          disabled={name.trim().length < 2}
+          onClick={() => create.mutate()}
+        >
+          Create role
+        </Button>
+        <Button variant="quiet" onClick={onClose}>
+          Cancel
+        </Button>
+      </div>
+    </BottomDialog>
+  )
+}
 function permissionLabel(permission: string): string {
   switch (permission) {
     case 'home':

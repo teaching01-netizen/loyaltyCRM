@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
-import { ProblemError } from '../api/client'
+import { problemDetail } from '../api/client'
+import { Button } from './button'
 
 // The three states a query has, in one module.
 //
@@ -39,7 +40,7 @@ export function queryGate(
 function GatePending({ what }: { what: string }) {
   return (
     <div className="py-10" role="status">
-      <p className="text-base text-muted">Loading {what}</p>
+      <p className="text-base text-secondary">Loading {what}</p>
     </div>
   )
 }
@@ -55,15 +56,15 @@ function GateFailed({
 }) {
   // The backend's sentence is what a person should read; the fallback only
   // covers a failure that never reached the server.
-  const detail = query.error instanceof ProblemError ? query.error.problem.detail : null
+  const detail = problemDetail(query.error, '') || null
   const fallback = `${sentence(what)} could not load.`
 
   return (
     <div className="py-10" role="alert">
       <p className="text-base text-ink">{detail ?? fallback}</p>
-      <button type="button" onClick={() => void query.refetch()} className="mt-3 text-sub text-tealdeep">
+      <Button size="sm" className="mt-3" onClick={() => void query.refetch()}>
         Try again
-      </button>
+      </Button>
       {action}
     </div>
   )

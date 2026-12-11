@@ -1,0 +1,315 @@
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { problemDetail } from '../shared/api/client'
+import { createPreset, deletePreset, listBalances, listCampaignsForPoints, listCoursesForPoints, listMovement, listPresets } from '../shared/api/ops/points'
+import { qk } from '../shared/api/keys'
+
+import { formatDateTime } from '../shared/format'
+import { queryGate } from '../shared/ui/async'
+import { Button } from '../shared/ui/button'
+import { ChevronRight } from '../shared/ui/icons'
+import { ExportLink } from '../shared/ui/link'
+import { Field, SearchField, Select, TextInput } from '../shared/ui/form'
+
+// Points: the cross-student surfaces. Balances answer "who holds what",
+// Movement answers "where did points move, for anyone", and Presets are the
+// named corrections staff apply in one tap. The per-student ledger stays on
+// the student page; this page never duplicates it.
+export function PointsRoute() {
+  return (
+    <section>
+      <h1 className="text-xl">Points</h1>
+      <Balances />
+      <Movement />
+      <Presets />
+    </section>
+  )
+}
+
+function Balances() {
+  const [q, setQ] = useState('')
+  const balances = useQuery({
+    queryKey: qk.balances(q),
+    queryFn: () => listBalances(q || undefined),
+    placeholderData: keepPreviousData,
+  })
+
+  return (
+    <div className="mt-8">
+      <h2 className="text-md font-semibold text-ink">Balances</h2>
+      <div className="mt-4 max-w-sm">
+        <SearchField label="Search students" visibleLabel value={q} onQueryChange={setQ} placeholder="W-code or name" />
+      </div>
+      {queryGate(balances, 'the balances') ?? (
+        <ul className="mt-4 border-t border-line">
+          {(balances.data?.students ?? []).map((s) => (
+            <li
+              key={s.student_id}
+              className="group relative flex items-baseline gap-3 border-b border-line py-2.5 transition-[color,background-color,border-color,opacity,transform] duration-140 hover:bg-subtle"
+            >
+              <Link
+                to={`/students/${s.student_id}`}
+                className="min-w-0 flex-1 truncate text-base text-ink after:absolute after:inset-0 after:content-[''] group-hover:underline focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-tealdeep"
+              >
+                {s.full_name}
+              </Link>
+              <span className="num text-sub text-secondary">{s.wcode}</span>
+              <span className="num w-20 text-right text-base text-ink">{s.balance}</span>
+              <ChevronRight className="h-4 w-4 shrink-0 self-center text-muted" />
+            </li>
+          ))}
+        </ul>
+      )}
+      {balances.data && balances.data.students.length === 0 ? (
+        <p className="mt-4 text-base text-ink">No students match.</p>
+      ) : null}
+    </div>
+  )
+}
+
+function Movement() {
+  const [q, setQ] = useState('')
+  const [campaignID, setCampaignID] = useState('')
+  const [courseID, setCourseID] = useState('')
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+  const [adjusted, setAdjusted] = useState('')
+  const [after, setAfter] = useState<number | undefined>(undefined)
+
+  const campaigns = useQuery({
+    queryKey: qk.campaigns(''),
+    queryFn: () => listCampaignsForPoints(),
+  })
+  const courses = useQuery({
+    queryKey: qk.courses(''),
+    queryFn: () => listCoursesForPoints(),
+  })
+
+  const params = new URLSearchParams()
+  if (q) params.set('q', q)
+  if (campaignID) params.set('campaign_id', campaignID)
+  if (courseID) params.set('course_id', courseID)
+  if (from) params.set('from', from)
+  if (to) params.set('to', to)
+  if (adjusted) params.set('adjusted', adjusted)
+  if (after !== undefined) params.set('after', String(after))
+  const qs = params.toString()
+
+  const movement = useQuery({
+    queryKey: qk.movement(Object.fromEntries(params)),
+    queryFn: () => listMovement(qs),
+    placeholderData: keepPreviousData,
+  })
+
+  const exportHref = `/api/v1/points/movement.csv${qs ? `?${qs.replace(/after=\d+&?/, '')}` : ''}`
+
+  return (
+    <div className="mt-12">
+      <div className="flex flex-wrap items-baseline gap-3">
+        <h2 className="text-md font-semibold text-ink">Movement</h2>
+        <p className="text-sub text-secondary">Every points change, newest first.</p>
+        <div className="flex-1" />
+        <ExportLink href={exportHref}>Export CSV</ExportLink>
+      </div>
+
+      <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <SearchField
+          label="Student"
+          visibleLabel
+          value={q}
+          placeholder="W-code or name"
+          onQueryChange={(value) => {
+            setQ(value)
+            setAfter(undefined)
+          }}
+        />
+        <Field label="Campaign">
+          {(id, invalid) => (
+            <Select id={id} invalid={invalid} value={campaignID} onChange={(e) => { setCampaignID(e.target.value); setAfter(undefined) }}>
+              <option value="">All campaigns</option>
+              {(campaigns.data?.campaigns ?? []).map((c) => (
+                <option key={c.campaign_id} value={c.campaign_id}>
+                  {c.name}
+                </option>
+              ))}
+            </Select>
+          )}
+        </Field>
+        <Field label="Course">
+          {(id, invalid) => (
+            <Select id={id} invalid={invalid} value={courseID} onChange={(e) => { setCourseID(e.target.value); setAfter(undefined) }}>
+              <option value="">All courses</option>
+              {(courses.data?.courses ?? []).map((c) => (
+                <option key={c.course_id} value={c.course_id}>
+                  {c.name}
+                </option>
+              ))}
+            </Select>
+          )}
+        </Field>
+        <Field label="Adjusted only">
+          {(id, invalid) => (
+            <Select id={id} invalid={invalid} value={adjusted} onChange={(e) => { setAdjusted(e.target.value); setAfter(undefined) }}>
+              <option value="">All</option>
+              <option value="true">Adjustments and corrections</option>
+              <option value="false">Awards and spends only</option>
+            </Select>
+          )}
+        </Field>
+        <Field label="From">
+          {(id, invalid) => (
+            <TextInput id={id} invalid={invalid} type="date" value={from} onChange={(e) => { setFrom(e.target.value); setAfter(undefined) }} />
+          )}
+        </Field>
+        <Field label="To">
+          {(id, invalid) => (
+            <TextInput id={id} invalid={invalid} type="date" value={to} onChange={(e) => { setTo(e.target.value); setAfter(undefined) }} />
+          )}
+        </Field>
+      </div>
+
+      {queryGate(movement, 'the movement') ?? (
+        <>
+          <ul className="mt-4 border-t border-line">
+            {(movement.data?.entries ?? []).map((e) => (
+              <li key={e.entry_id} className="flex items-start gap-4 border-b border-line py-2.5">
+                <div className="min-w-0 flex-1">
+                  <p className="text-base text-ink">{e.description}</p>
+                  <p className="mt-0.5 text-sub text-secondary">
+                    {e.wcode} · {e.full_name}
+                    {e.campaign_name ? ` · ${e.campaign_name}` : ''}
+                    {e.course_name ? ` · ${e.course_name}` : ''}
+                    {e.adjusted ? ' · Adjusted' : ''}
+                    {' · '}
+                    {formatDateTime(e.created_at)}
+                  </p>
+                </div>
+                <p className={['num w-16 shrink-0 text-right text-base', e.points > 0 ? 'text-ink' : 'text-secondary'].join(' ')}>
+                  {e.points > 0 ? `+${e.points}` : e.points}
+                </p>
+              </li>
+            ))}
+          </ul>
+          {movement.data && movement.data.entries.length === 0 ? (
+            <p className="mt-6 text-base text-ink">No movement matches these filters.</p>
+          ) : null}
+          <div className="mt-4 flex gap-3">
+            {after !== undefined ? (
+              <Button variant="secondary" size="sm" onClick={() => setAfter(undefined)}>
+                Newest
+              </Button>
+            ) : null}
+            {movement.data?.next_cursor !== undefined && (movement.data?.entries.length ?? 0) > 0 ? (
+              <Button variant="secondary" size="sm" onClick={() => setAfter(movement.data?.next_cursor)}>
+                Older
+              </Button>
+            ) : null}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+function Presets() {
+  const queryClient = useQueryClient()
+  const [reason, setReason] = useState('')
+  const [points, setPoints] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState<number | null>(null)
+
+  const presets = useQuery({
+    queryKey: qk.presets(),
+    queryFn: () => listPresets(),
+  })
+
+  const invalidate = () => void queryClient.invalidateQueries({ queryKey: qk.presets() })
+
+  const create = useMutation({
+    mutationFn: () => createPreset(reason, Number(points)),
+    onSuccess: () => {
+      setReason('')
+      setPoints('')
+      setError(null)
+      invalidate()
+    },
+    onError: (err) => setError(problemDetail(err, 'That preset could not be saved.')),
+  })
+
+  const remove = useMutation({
+    mutationFn: (id: number) => deletePreset(id),
+    onSuccess: () => {
+      setConfirming(null)
+      invalidate()
+    },
+  })
+
+  return (
+    <div className="mt-12">
+      <h2 className="text-md font-semibold text-ink">Adjustment presets</h2>
+      <p className="mt-1 text-sub text-secondary">
+        Named corrections staff apply in one tap on a student&apos;s ledger. Applying one still
+        writes a normal adjustment entry with this reason.
+      </p>
+
+      <form
+        className="mt-4 grid max-w-xl gap-4 sm:grid-cols-[1fr_8rem_auto] sm:items-end"
+        onSubmit={(e) => {
+          e.preventDefault()
+          setError(null)
+          create.mutate()
+        }}
+      >
+        <Field label="Reason">
+          {(id, invalid) => (
+            <TextInput id={id} invalid={invalid} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Bad behavior" />
+          )}
+        </Field>
+        <Field label="Points">
+          {(id, invalid) => (
+            <TextInput id={id} invalid={invalid} type="number" value={points} onChange={(e) => setPoints(e.target.value)} placeholder="-100" className="num" />
+          )}
+        </Field>
+        <Button type="submit" size="sm" pending={create.isPending} pendingLabel="Saving" disabled={reason.trim().length < 3 || points === '' || Number(points) === 0}>
+          Add preset
+        </Button>
+      </form>
+      {error ? (
+        <p role="alert" className="mt-3 text-sub text-red">
+          {error}
+        </p>
+      ) : null}
+
+      {queryGate(presets, 'the presets') ?? (
+        <ul className="mt-4 border-t border-line">
+          {(presets.data?.presets ?? []).map((p) => (
+            <li key={p.preset_id} className="flex items-baseline gap-3 border-b border-line py-2.5">
+              <span className="min-w-0 flex-1 truncate text-base text-ink">{p.reason}</span>
+              <span className="num w-16 text-right text-base text-ink">
+                {p.points > 0 ? `+${p.points}` : p.points}
+              </span>
+              {confirming === p.preset_id ? (
+                <>
+                  <Button variant="danger" size="xs" pending={remove.isPending} pendingLabel="Deleting…" onClick={() => remove.mutate(p.preset_id)}>
+                    Confirm delete
+                  </Button>
+                  <Button variant="secondary" size="xs" disabled={remove.isPending} onClick={() => setConfirming(null)}>
+                    Keep
+                  </Button>
+                </>
+              ) : (
+                <Button variant="dangerQuiet" size="xs" onClick={() => setConfirming(p.preset_id)}>
+                  Delete
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {presets.data && presets.data.presets.length === 0 ? (
+        <p className="mt-4 text-base text-ink">No presets yet.</p>
+      ) : null}
+    </div>
+  )
+}

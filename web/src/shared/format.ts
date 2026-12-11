@@ -5,10 +5,24 @@ export function plural(count: number, one: string, many = `${one}s`): string {
   return count === 1 ? one : many
 }
 
-// Gregorian on staff surfaces, the same as the source data.
+// Gregorian everywhere, the same as the source data.
 export function formatDate(value: string): string {
   const date = new Date(`${value}T00:00:00`)
+  if (Number.isNaN(date.getTime())) return ''
   return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+}
+
+export function formatTime(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+}
+
+export function formatDateTime(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const day = date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
+  return `${day} · ${formatTime(value)}`
 }
 
 // Age in the row, in the largest unit that reads naturally: "3 hours", "2 days".

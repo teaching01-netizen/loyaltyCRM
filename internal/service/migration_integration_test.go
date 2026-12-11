@@ -1,0 +1,166 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/warwick/checkin/internal/domain"
+	"github.com/warwick/checkin/internal/store"
+)
+
+// Migration bundle roundtrip against a real database (doc 09 test matrix):
+// export today's rows -> stage -> diff -> apply is idempotent, and a row
+// edited here after the watermark is a conflict Apply must not overwrite.
+// Needs TEST_DATABASE_URL like the parity suite.
+
+type migFixture struct {
+	studentID  uuid.UUID
+	campaignID int64
+	actorID    uuid.UUID
+}
+
+func migSeed(t *testing.T, pool *pgxpool.Pool) migFixture {
+	t.Helper()
+	ctx := context.Background()
+	tag := uuid.NewString()[:8]
+	var studentID uuid.UUID
+	for attempt := 0; attempt < 10; attempt++ {
+		wcode := fmt.Sprintf("W%06d", uuid.New().ID()%1000000)
+		err := pool.QueryRow(ctx, `
+			insert into students (wcode, first_name_en, last_name_en, phone)
+			values ($1, 'Mig', 'Test', '0812345678') returning id`, wcode).Scan(&studentID)
+		if err == nil {
+			break
+		}
+		if attempt == 9 {
+			t.Fatalf("student seed: %v", err)
+		}
+	}
+	var campID int64
+	if err := pool.QueryRow(ctx, `
+		insert into campaigns (code, name, kind, points) values ($1, 'Mig bundle camp', 'normal', 25)
+		returning id`, "MIG"+tag).Scan(&campID); err != nil {
+		t.Fatalf("campaign seed: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into points_ledger (student_id, points, origin, campaign_id, description, campaign_limit)
+		values ($1, 25, 'campaign', $2, 'mig seed', null)`, studentID, campID); err != nil {
+		t.Fatalf("ledger seed: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `update point_balances set balance = 25 where student_id = $1`, studentID); err != nil {
+		t.Fatalf("balance seed: %v", err)
+	}
+	var actorID uuid.UUID
+	if err := pool.QueryRow(ctx, `
+		insert into users (email, full_name, password_hash, role_id)
+		select $1, 'Mig Actor', 'x', r.id from roles r where r.name = 'Administrator'
+		returning id`, "mig-"+tag+"@test.local").Scan(&actorID); err != nil {
+		t.Fatalf("actor seed: %v", err)
+	}
+	return migFixture{studentID: studentID, campaignID: campID, actorID: actorID}
+}
+
+func TestMigrationBundleRoundtripAndConflict(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	defer pool.Close()
+	ctx := context.Background()
+	fx := migSeed(t, pool)
+
+	db := store.New(pool)
+	loc, _ := time.LoadLocation("Asia/Bangkok")
+	mig := NewMigration(db, MigrationConfig{Bangkok: loc})
+	actor := domain.User{ID: fx.actorID}
+
+	nowBKK := time.Now().In(loc)
+	from := time.Date(nowBKK.Year(), nowBKK.Month(), nowBKK.Day(), 0, 0, 0, 0, loc).UTC()
+	to := from.AddDate(0, 0, 1)
+
+	zipBytes, _, err := mig.ExportBundle(ctx, from, to, from.Format("2006-01-02"), to.Format("2006-01-02"), actor)
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+
+	// Stage + diff against the same DB: everything already exists.
+	report, err := mig.StageBundle(ctx, zipBytes, actor)
+	if err != nil {
+		t.Fatalf("stage: %v", err)
+	}
+	var students, ledger *EntityDiffView
+	for i := range report.Entities {
+		switch report.Entities[i].Entity {
+		case "students":
+			students = &report.Entities[i]
+		case "ledger":
+			ledger = &report.Entities[i]
+		}
+	}
+	if students == nil || students.Total < 1 {
+		t.Fatalf("students diff = %+v, want the seeded student in today's range", students)
+	}
+	if ledger == nil || ledger.Total < 1 || ledger.New != 0 {
+		t.Fatalf("ledger diff = %+v, want total>=1 new=0 (already applied)", ledger)
+	}
+	uploadID, err := uuid.Parse(report.UploadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := mig.ApplyBundle(ctx, uploadID, actor)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if res.BatchID == 0 || len(res.Failures) > 0 {
+		t.Fatalf("apply result = %+v, want batch with no failures", res)
+	}
+	var balance int
+	if err := pool.QueryRow(ctx, `select balance from point_balances where student_id = $1`, fx.studentID).Scan(&balance); err != nil {
+		t.Fatal(err)
+	}
+	if balance != 25 {
+		t.Fatalf("balance after re-apply = %d, want 25 (idempotent, no double count)", balance)
+	}
+
+	// Conflict: watermark in the past, then edit the student here.
+	if err := db.SetWatermark(ctx, time.Now().Add(-time.Hour), "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update students set phone = '0899999999', updated_at = now() where id = $1`, fx.studentID); err != nil {
+		t.Fatal(err)
+	}
+	report2, err := mig.StageBundle(ctx, zipBytes, actor)
+	if err != nil {
+		t.Fatalf("stage2: %v", err)
+	}
+	var conflictCount int64
+	for _, e := range report2.Entities {
+		if e.Entity == "students" {
+			conflictCount = e.Conflict
+		}
+	}
+	if conflictCount < 1 {
+		t.Fatalf("students conflict = %d, want >=1 (edited after watermark): %+v", conflictCount, report2.Entities)
+	}
+	upload2, _ := uuid.Parse(report2.UploadID)
+	if _, err := mig.ApplyBundle(ctx, upload2, actor); err != nil {
+		t.Fatalf("apply2: %v", err)
+	}
+	var phone string
+	if err := pool.QueryRow(ctx, `select phone from students where id = $1`, fx.studentID).Scan(&phone); err != nil {
+		t.Fatal(err)
+	}
+	if phone != "0899999999" {
+		t.Fatalf("phone after conflict apply = %q, want the local edit preserved (INV-1)", phone)
+	}
+}

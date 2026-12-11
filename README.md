@@ -28,7 +28,9 @@ Design: [docs/design/](docs/design/README.md). Architecture:
 | Role editing, ten permission checkboxes at `/admin/roles` | Working. An unknown flag and an administrator dropping its own role permission are refused |
 | Your own sessions at `/account`, list and revoke | Working. End asks first and names the browser |
 | Ledger CSV export | Working. One CSV writer over `encoding/csv`, so a comma or a quote in a description stays in its column |
-| Excel import and templates | Next. The largest remaining parity gap |
+| Excel import and templates | Working. Students, enrolments, campaigns, courses and campaign-award lists import from `.xlsx` with per-row failures and downloadable templates; every import is recorded as a batch |
+| Global points movement, balances, adjustment presets | Working. `/points` searches all movements (CSV export), lists balances, and maintains named adjustment presets applied from the student ledger |
+| Image upload, role create/delete, staff password reset | Working. Course/reward images upload (PNG/JPEG, served by the binary); roles can be created and deleted with guards; an administrator can reset a staff password (sessions revoked in the same transaction) |
 
 
 ## Prerequisites
@@ -51,7 +53,6 @@ export DATABASE_URL="postgres://$(whoami)@localhost:5432/checkin?sslmode=disable
 
 # 3. The app
 cd web && npm install && npm run build && cd ..
-SESSION_KEY="$(openssl rand -base64 32)" \
 QR_SECRET="$(openssl rand -base64 32)" \
 ./scripts/go.sh run ./cmd/api
 # http://localhost:8080
@@ -105,6 +106,15 @@ size that is not in `web/src/styles/theme.css`, which is
 3. **A campaign is a rule, not a screen.** It appears only as a property of a
    class, because that is the only true model: attendance rules are per class.
 4. **SSE, not WebSocket.** The room is server to client only, and EventSource
-   reconnects itself and honours `Last-Event-ID`.
+   reconnects itself and honours `Last-Event-ID`. The live hub and the login
+   throttles are in-process state: run **one replica** per deployment (a
+   second replica needs an external fan-out/rate-limit store). A reconnect
+   that cannot be replayed receives a `resync` event and refetches instead
+   of missing events silently.
 5. **The QR is rendered server-side.** It is the product, so its rendering must be
    deterministic: pure black on pure white, four module quiet zone, no rounding.
+6. **Rollback preserves data.** Migrations run in the release step, never on
+   boot. Downgrading past 0011 deliberately leaves `media_assets`,
+   `adjustment_presets` and wider-kind import batches in place (the previous
+   binary ignores them) — only role presets revert. No migration, up or down,
+   ever touches ledger rows.

@@ -1,9 +1,14 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, post, put, ProblemError } from '../shared/api/client'
+import { problemDetail } from '../shared/api/client'
+import { awardCampaignPoints, createCampaign, listCampaigns, updateCampaign } from '../shared/api/ops/campaigns'
+import { searchStudents } from '../shared/api/ops/students'
 import { qk } from '../shared/api/keys'
 import type { BulkFailure, Campaign, CampaignDraft, CampaignKind, Student } from '../shared/api/types'
-import { Checkbox, Field, FormActions, FormError, Select, TextInput } from '../shared/ui/form'
+import { Checkbox, Field, FormActions, FormError, Select, TextInput, useEntityForm } from '../shared/ui/form'
+import { Button } from '../shared/ui/button'
+import { Segmented } from '../shared/ui/segmented'
+import { ImportButton, TemplateLink } from '../shared/ui/file-controls'
 
 const KINDS: { value: CampaignKind; label: string; hint: string }[] = [
   { value: 'attendance', label: 'Attendance', hint: 'Earned by scanning into a class' },
@@ -15,6 +20,7 @@ const KINDS: { value: CampaignKind; label: string; hint: string }[] = [
 // Campaigns is the admin table. A campaign is a rule, not a screen, so this is
 // the only page that shows one on its own.
 export function AdminCampaignsRoute() {
+  const queryClient = useQueryClient()
   const [editing, setEditing] = useState<Campaign | null>(null)
   const [awarding, setAwarding] = useState<Campaign | null>(null)
   const [creating, setCreating] = useState(false)
@@ -22,7 +28,7 @@ export function AdminCampaignsRoute() {
 
   const campaigns = useQuery({
     queryKey: qk.campaigns(kind),
-    queryFn: () => api<{ campaigns: Campaign[] }>(`/campaigns${kind ? `?kind=${kind}` : ''}`),
+    queryFn: () => listCampaigns(kind),
   })
 
   return (
@@ -30,30 +36,33 @@ export function AdminCampaignsRoute() {
       <div className="flex items-baseline justify-between gap-4">
         <div>
           <h1 className="text-xl">Campaigns</h1>
-          <p className="mt-1 text-sub text-muted">Point rules. A course meets one through its classes.</p>
+          <p className="mt-1 text-sub text-secondary">Point rules. A course meets one through its classes.</p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setCreating(true)
-            setEditing(null)
-          }}
-          className="h-9 rounded-md bg-tealdeep px-4 text-sub font-medium text-surface"
-        >
-          New campaign
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <TemplateLink kind="campaigns" />
+          <ImportButton path="/imports/campaigns" onDone={() => void queryClient.invalidateQueries({ queryKey: qk.campaignsPrefix() })} />
+          <Button
+            size="sm"
+            onClick={() => {
+              setCreating(true)
+              setEditing(null)
+            }}
+          >
+            New campaign
+          </Button>
+        </div>
       </div>
 
-      <div role="group" aria-label="Filter by kind" className="mt-6 flex items-center gap-1">
-        <Filter active={kind === ''} onClick={() => setKind('')}>
-          All
-        </Filter>
-        {KINDS.map((k) => (
-          <Filter key={k.value} active={kind === k.value} onClick={() => setKind(k.value)}>
-            {k.label}
-          </Filter>
-        ))}
-      </div>
+      <Segmented
+        label="Filter by kind"
+        value={kind}
+        options={[
+          { value: '', label: 'All' },
+          ...KINDS.map((k) => ({ value: k.value, label: k.label })),
+        ]}
+        onChange={setKind}
+        className="mt-6"
+      />
 
       {awarding ? (
         <AwardCampaignSheet campaign={awarding} onClose={() => setAwarding(null)} />
@@ -74,46 +83,43 @@ export function AdminCampaignsRoute() {
           <div key={campaign.campaign_id} className="flex items-center gap-4 border-b border-line py-3">
             <div className="min-w-0 flex-1">
               <p className="truncate text-base font-medium text-ink">{campaign.name}</p>
-              <p className="mt-0.5 text-sub text-muted">
+              <p className="mt-0.5 text-sub text-secondary">
                 {kindLabel(campaign.kind)}
                 {campaign.code ? ` · ${campaign.code}` : ''}
               </p>
             </div>
 
-            <p className="shrink-0 text-sub text-muted">
+            <p className="shrink-0 text-sub text-secondary">
               <span className="num text-ink">{campaign.points}</span> points
             </p>
 
-            <p className="w-28 shrink-0 text-right text-sub text-muted">
+            <p className="w-28 shrink-0 text-right text-sub text-secondary">
               {campaign.limit_per_student ? `Max ${campaign.limit_per_student}` : 'Unlimited'}
             </p>
 
-            <p className="w-16 shrink-0 text-right text-sub text-muted">
+            <p className="w-16 shrink-0 text-right text-sub text-secondary">
               {campaign.is_active ? 'Active' : 'Off'}
             </p>
 
             {campaign.kind === 'attendance' ? (
-              <span className="w-24 shrink-0 text-right text-sub text-muted">From a class</span>
+              <span className="w-24 shrink-0 text-right text-sub text-secondary">From a class</span>
             ) : (
-              <button
-                type="button"
-                onClick={() => setAwarding(campaign)}
-                className="h-9 shrink-0 rounded-md border border-line px-3 text-sub font-medium text-ink"
-              >
+              <Button variant="secondary" size="sm" className="shrink-0" onClick={() => setAwarding(campaign)}>
                 Give points
-              </button>
+              </Button>
             )}
 
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="xs"
+              className="shrink-0"
               onClick={() => {
                 setEditing(campaign)
                 setCreating(false)
               }}
-              className="shrink-0 text-sub text-muted hover:text-ink"
             >
               Edit
-            </button>
+            </Button>
           </div>
         ))}
 
@@ -135,11 +141,9 @@ function CampaignForm({ campaign, onDone }: { campaign: Campaign | null; onDone:
     campaign?.limit_per_student ? String(campaign.limit_per_student) : '',
   )
   const [active, setActive] = useState(campaign?.is_active ?? true)
-  const [error, setError] = useState<string | null>(null)
-  const [fields, setFields] = useState<Record<string, string>>({})
 
-  const save = useMutation({
-    mutationFn: () => {
+  const { error, fields, submit, pending } = useEntityForm({
+    submit: async () => {
       const body: CampaignDraft = {
         code,
         name,
@@ -148,31 +152,19 @@ function CampaignForm({ campaign, onDone }: { campaign: Campaign | null; onDone:
         limit_per_student: limit ? Number(limit) : null,
         is_active: active,
       }
-      return campaign ? put(`/campaigns/${campaign.campaign_id}`, body) : post('/campaigns', body)
+      return campaign ? updateCampaign(campaign.campaign_id, body) : createCampaign(body)
     },
+    fallback: 'The campaign could not be saved. Try again.',
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['campaigns'] })
+      void queryClient.invalidateQueries({ queryKey: qk.campaignsPrefix() })
       onDone()
-    },
-    onError: (err) => {
-      if (err instanceof ProblemError) {
-        setFields(err.fields)
-        setError(err.problem.detail)
-        return
-      }
-      setError('The campaign could not be saved. Try again.')
     },
   })
 
   return (
     <form
       className="mt-6 rounded-lg border border-line bg-surface p-6"
-      onSubmit={(event) => {
-        event.preventDefault()
-        setError(null)
-        setFields({})
-        save.mutate()
-      }}
+      onSubmit={submit}
     >
       <h2 className="text-md font-semibold text-ink">{campaign ? 'Edit campaign' : 'New campaign'}</h2>
 
@@ -236,25 +228,9 @@ function CampaignForm({ campaign, onDone }: { campaign: Campaign | null; onDone:
 
       <div className="mt-6 space-y-4">
         <FormError message={error} />
-        <FormActions submitLabel={campaign ? 'Save campaign' : 'Create campaign'} busy={save.isPending} onCancel={onDone} />
+        <FormActions submitLabel={campaign ? 'Save campaign' : 'Create campaign'} busy={pending} onCancel={onDone} />
       </div>
     </form>
-  )
-}
-
-function Filter({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
-  return (
-    <button
-      type="button"
-      aria-pressed={active}
-      onClick={onClick}
-      className={[
-        'inline-flex h-8 items-center rounded-md px-3 text-sub transition-colors duration-140',
-        active ? 'bg-tealsoft text-tealdeep' : 'text-muted hover:text-ink',
-      ].join(' ')}
-    >
-      {children}
-    </button>
   )
 }
 
@@ -267,6 +243,7 @@ function kindLabel(kind: CampaignKind): string {
 // is the campaign's: the sheet shows it and never asks for it, so a coordinator
 // cannot award 5000 against a 10 point rule.
 function AwardCampaignSheet({ campaign, onClose }: { campaign: Campaign; onClose: () => void }) {
+  const awardImportPath = '/imports/campaign-awards?campaign_id=' + campaign.campaign_id
   const [query, setQuery] = useState('')
   const [chosen, setChosen] = useState<Student[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -274,16 +251,14 @@ function AwardCampaignSheet({ campaign, onClose }: { campaign: Campaign; onClose
 
   const search = useQuery({
     queryKey: qk.students(query),
-    queryFn: () => api<{ students: Student[] }>(`/students?q=${encodeURIComponent(query)}`),
+    queryFn: () => searchStudents(query),
     enabled: query.trim().length >= 2,
     staleTime: 30_000,
   })
 
   const award = useMutation({
     mutationFn: () =>
-      post<{ awarded: string[]; failed: BulkFailure[] }>(`/campaigns/${campaign.campaign_id}/awards`, {
-        student_ids: chosen.map((student) => student.student_id),
-      }),
+awardCampaignPoints(campaign.campaign_id, chosen.map((student) => student.student_id)),
     onSuccess: (data) => {
       setError(null)
       setResult(data)
@@ -291,7 +266,7 @@ function AwardCampaignSheet({ campaign, onClose }: { campaign: Campaign; onClose
     },
     onError: (err) => {
       setResult(null)
-      setError(err instanceof ProblemError ? err.problem.detail : 'The award failed. Try again.')
+      setError(problemDetail(err, 'The award failed. Try again.'))
     },
   })
 
@@ -299,13 +274,17 @@ function AwardCampaignSheet({ campaign, onClose }: { campaign: Campaign; onClose
     <div className="mt-6 rounded-lg border border-line bg-surface p-4">
       <div className="flex items-baseline gap-2">
         <p className="text-md font-semibold text-ink">{campaign.name}</p>
-        <p className="num text-sub text-muted">{campaign.points} points each</p>
+        <p className="num text-sub text-secondary">{campaign.points} points each</p>
         <div className="flex-1" />
-        <button type="button" onClick={onClose} className="text-sub text-muted">
+        <Button variant="secondary" size="xs" onClick={onClose}>
           Close
-        </button>
+        </Button>
       </div>
 
+      <div className="mt-4 flex flex-wrap gap-2">
+        <TemplateLink kind="campaign-awards" />
+        <ImportButton path={awardImportPath} label="Import W-codes" />
+      </div>
       <label className="mt-4 block">
         <span className="mb-2 block text-sub font-medium text-ink">Find a student</span>
         <input
@@ -313,7 +292,7 @@ function AwardCampaignSheet({ campaign, onClose }: { campaign: Campaign; onClose
           placeholder="W-code, name or nickname"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          className="h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
+          className="h-11 md:h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
         />
       </label>
 
@@ -327,10 +306,10 @@ function AwardCampaignSheet({ campaign, onClose }: { campaign: Campaign; onClose
                   type="button"
                   disabled={already}
                   onClick={() => setChosen((current) => [...current, student])}
-                  className="flex w-full items-baseline gap-2 border-b border-line py-2 text-left disabled:opacity-40"
+                  className="flex w-full items-baseline gap-2 border-b border-line py-2 text-left transition-[color,background-color,border-color,opacity,transform] duration-140 hover:bg-subtle disabled:opacity-40"
                 >
                   <span className="min-w-0 flex-1 truncate text-base text-ink">{student.full_name}</span>
-                  <span className="num shrink-0 text-sub text-muted">{student.wcode}</span>
+                  <span className="num shrink-0 text-sub text-secondary">{student.wcode}</span>
                   <span className="shrink-0 text-sub text-tealdeep">{already ? 'Added' : 'Add'}</span>
                 </button>
               </li>
@@ -348,7 +327,7 @@ function AwardCampaignSheet({ campaign, onClose }: { campaign: Campaign; onClose
                 onClick={() =>
                   setChosen((current) => current.filter((row) => row.student_id !== student.student_id))
                 }
-                className="rounded-md bg-subtle px-2.5 py-1 text-sub text-ink"
+                className="inline-flex min-h-11 md:min-h-8 items-center rounded-pill border border-line bg-subtle px-3 text-sub text-ink"
               >
                 {student.wcode} remove
               </button>
@@ -371,7 +350,7 @@ function AwardCampaignSheet({ campaign, onClose }: { campaign: Campaign; onClose
           {result.failed.length > 0 ? (
             <ul className="mt-1">
               {result.failed.map((failure) => (
-                <li key={failure.id} className="num text-sub text-muted">
+                <li key={failure.id} className="num text-sub text-secondary">
                   {failure.id.slice(0, 8)} {failure.code}: {failure.detail}
                 </li>
               ))}
@@ -380,16 +359,15 @@ function AwardCampaignSheet({ campaign, onClose }: { campaign: Campaign; onClose
         </div>
       ) : null}
 
-      <button
-        type="button"
+      <Button
+        className="mt-6 w-full"
+        pending={award.isPending}
+        pendingLabel="Awarding"
+        disabled={chosen.length === 0}
         onClick={() => award.mutate()}
-        disabled={chosen.length === 0 || award.isPending}
-        className="mt-6 h-10 w-full rounded-md bg-tealdeep text-base font-medium text-surface disabled:opacity-40"
       >
-        {award.isPending
-          ? 'Awarding'
-          : `Give ${campaign.points} points to ${chosen.length || 'nobody yet'}`}
-      </button>
+        Give {campaign.points} points to {chosen.length || 'nobody yet'}
+      </Button>
     </div>
   )
 }

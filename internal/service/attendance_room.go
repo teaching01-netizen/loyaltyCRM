@@ -3,11 +3,9 @@ package service
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
@@ -165,7 +163,7 @@ func (a *Room) State(ctx context.Context, sessionID int64) (RoomView, error) {
 	if err != nil {
 		return RoomView{}, errs.Internal(err)
 	}
-	roster = withEligibility(session, roster)
+	roster = a.withEligibility(session, roster)
 
 	session.CheckedIn = int32(len(checkedIn(roster)))
 
@@ -204,17 +202,7 @@ func (a *Room) issueRotation(ctx context.Context, sessionID int64, rotation int1
 }
 
 func (a *deps) currentRotation(ctx context.Context, sessionID int64) (int16, error) {
-	var rotation int16
-	err := a.db.Pool().QueryRow(ctx, `
-		select coalesce(max(rotation), 0) from qr_rotations where session_id = $1`,
-		sessionID).Scan(&rotation)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, nil
-		}
-		return 0, err
-	}
-	return rotation, nil
+	return a.attend.CurrentRotation(ctx, sessionID)
 }
 
 func (a *Room) qrPayload(ctx context.Context, sessionID int64, rotation int16) (QRPayload, error) {
@@ -242,19 +230,15 @@ func (a *Room) qrPayload(ctx context.Context, sessionID int64, rotation int16) (
 	}, nil
 }
 
-// withEligibility fills each row's CanAward from the one rule module. The
-// roster query returns the two counts and the session carries the caps, so the
-// stepper the room draws and the award the service accepts are the same answer
-// to the same question.
-func withEligibility(session domain.Session, roster []domain.RosterEntry) []domain.RosterEntry {
+// withEligibility fills each row's CanAward from the Eligibility module. The
+// roster query returns the two counts (campaign count scoped to this
+// Session) and the session carries the caps, so the stepper the room draws
+// and the award the service accepts are the same answer to the same question.
+// The roster asks the count-only question: one more point, amount 1.
+func (a *Room) withEligibility(session domain.Session, roster []domain.RosterEntry) []domain.RosterEntry {
 	out := make([]domain.RosterEntry, 0, len(roster))
 	for _, e := range roster {
-		e.CanAward = domain.AwardEligibility(domain.EligibilityRequest{
-			Session:                    session,
-			SessionIsOpen:              session.IsOpen(),
-			AlreadyAwardedThisSession:  e.AwardedThisSession,
-			AlreadyAwardedFromCampaign: e.AwardedFromCampaign,
-		}).Allowed
+		e.CanAward = a.eligibility.DecideClassAward(session, e.AwardedThisSession, e.AwardedFromCampaign, 1).Allowed
 		out = append(out, e)
 	}
 	return out

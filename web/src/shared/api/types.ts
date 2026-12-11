@@ -68,12 +68,28 @@ export type CourseRow = {
   limit_participation_points?: number
 }
 
-export type CourseDetail = CourseRow & { sessions: Session[] }
-
 export type CourseList = {
   courses: CourseRow[]
   total: number
   truncated: boolean
+}
+
+// One course with its full class list (GET /courses/{id}): the page a
+// course row opens, so a teacher sees every Class Attendance session
+// before choosing the room.
+export type CourseDetail = {
+  course_id: number
+  name: string
+  detail: string
+  image_url: string
+  cycle_start: string
+  cycle_end: string
+  cycle_state: CycleState
+  teacher: string
+  teacher_id?: string
+  enrolled: number
+  limit_participation_points?: number
+  sessions: Session[]
 }
 
 export type TeacherOption = {
@@ -84,6 +100,7 @@ export type TeacherOption = {
 export type CourseCampaignLinks = {
   attendance_campaign_id?: number
   enrollment_campaign_id?: number
+  other_campaign_ids: number[]
 }
 
 export type QR = {
@@ -130,13 +147,6 @@ export type Student = {
 
 
 
-export type CheckInResult = {
-  checked_in: boolean
-  already: boolean
-  student: { wcode: string; full_name: string }
-  points: { awarded: number; balance: number; campaign_name: string } | null
-}
-
 export type Reward = {
   reward_id: number
   name: string
@@ -155,7 +165,7 @@ export type Redemption = {
   redemption_id: number
   at: string
   student: { student_id: string; wcode: string; full_name: string }
-  reward: { reward_id: number; name: string }
+  reward: { reward_id: number; name: string; image_url?: string }
   points: number
   status: RedemptionStatus
   age_hours: number
@@ -187,20 +197,6 @@ export type BulkOutcome = { delivered: string[]; failed: BulkFailure[] }
 
 // --- Admin -----------------------------------------------------------------
 
-export type CourseDraft = {
-  name: string
-  detail: string
-  image_url: string
-  teacher_id?: string | null
-  cycle_start: string
-  cycle_end: string
-  is_active: boolean
-  limit_participation_points?: number | null
-  enrollment_campaign_id?: number | null
-  attendance_campaign_id?: number | null
-  class_count: number
-}
-
 export type CampaignDraft = {
   code: string
   name: string
@@ -221,30 +217,39 @@ export type StudentDraft = {
   avatar_url: string
 }
 
-export type RewardDraft = {
-  name: string
-  description: string
-  image_url: string
-  points: number
-  starts_on: string
-  ends_on: string
+// --- Staff ------------------------------------------------------------------
+
+export type StaffRow = {
+  user_id: string
+  email: string
+  full_name: string
+  role_id: number
+  role: string
+  permissions: Permission[]
   is_active: boolean
-  ordering: number
+  created_at: string
 }
 
 // --- Ledger ----------------------------------------------------------------
 
 export type LedgerEntry = {
   entry_id: number
-  at: string
+  student_id: string
   points: number
   origin: 'class' | 'campaign' | 'adjustment' | 'redemption'
-  description: string
+  campaign_id?: number
   campaign_name?: string
+  course_id?: number
   course_name?: string
+  session_id?: number
+  reward_id?: number
+  redemption_id?: number
   reward_name?: string
+  description: string
   corrects_entry_id?: number
+  actor_id?: string
   actor_name?: string
+  at: string
 }
 
 export type Ledger = {
@@ -322,6 +327,9 @@ export type StudentReward = {
 export type StudentCatalogue = {
   balance: number
   rewards: StudentReward[]
+  // What one more attended class earns this student (0/absent when unknown
+  // or their courses disagree), so distance can read in classes.
+  per_class_points?: number
 }
 
 // One enrolled course as the signed-in student sees it on the course page:
@@ -355,7 +363,7 @@ export type StudentCourseDetail = {
 
 export type StudentBagRow = {
   redemption_id: number
-  reward: { reward_id: number; name: string }
+  reward: { reward_id: number; name: string; image_url?: string }
   points: number
   status: 'awaiting' | 'delivered' | 'rejected' | 'cancelled'
   at: string
@@ -377,6 +385,10 @@ export type StudentSessionState = {
 
 export type StudentProfile = {
   student: StudentIdentity
+  // The school's pickup words from operator config. Absent until the
+  // school confirms them; the bag then asks instead of inventing hours.
+  collection_place?: string
+  collection_hours?: string
   you?: StudentSessionState
   months: string[]
   month: string
@@ -429,4 +441,155 @@ export type StudentClass = {
   points_earned: number
 }
 
-export type StudentHome = { student: StudentIdentity; classes: StudentClass[] }
+export type StudentHomeAttendanceState = 'attended' | 'missed' | 'upcoming' | 'live'
+
+export type StudentHomeCourse = {
+  course_id: number
+  course_name: string
+  teacher_name: string
+  starts_on: string
+  ends_on: string
+  attended: number
+  held: number
+  upcoming: number
+  points_earned: number
+  attendance: { seq: number; state: StudentHomeAttendanceState }[]
+  next: {
+    session_id: number
+    seq?: number
+    session_name: string
+    starts_at?: string
+    points: number
+    status: StudentClass['status']
+    checked_in: boolean
+  } | null
+}
+
+export type StudentHome = { student: StudentIdentity; classes: StudentClass[]; courses?: StudentHomeCourse[] }
+
+
+// --- Parity surfaces: movement, balances, presets, imports, media ----------
+
+
+export type EnrollResult = {
+  added: number
+  awarded: number
+  award_failures: BulkFailure[]
+}
+
+export type MovementEntry = {
+  entry_id: number
+  student_id: string
+  wcode: string
+  full_name: string
+  points: number
+  origin: string
+  campaign_id?: number
+  campaign_name: string
+  course_id?: number
+  course_name: string
+  description: string
+  adjusted: boolean
+  actor_name: string
+  created_at: string
+}
+
+export type MovementList = { entries: MovementEntry[]; next_cursor?: number }
+
+export type AdjustmentPreset = {
+  preset_id: number
+  reason: string
+  points: number
+  is_active: boolean
+  created_at: string
+}
+
+export type ImportFailure = { row: number; message: string }
+
+export type ImportResult = {
+  batch_id: number
+  kind: string
+  total: number
+  succeeded: number
+  failures: ImportFailure[]
+}
+
+export type MediaUpload = { id: string; url: string; content_type: string; byte_size: number }
+
+export type MigrationEntityCount = {
+  entity: string
+  total: number
+  new_count: number
+  changed_count: number
+  conflict_count: number
+  quarantined_count: number
+}
+
+export type MigrationQuarantine = {
+  entity: string
+  key: string
+  reason: string
+}
+
+export type HarvestStats = {
+  requests: number
+  retries: number
+  cache_hits: number
+  details_fetched: number
+  media_fetched: number
+  media_cache_hits: number
+  deleted_keys: number
+  elapsed_seconds: number
+}
+
+export type MigrationReport = {
+  entities: MigrationEntityCount[]
+  quarantine: MigrationQuarantine[]
+  summary?: string
+  harvest?: HarvestStats
+}
+
+export type MigrationUpload = {
+  upload_id: string
+  entities: MigrationEntityCount[]
+  quarantine: MigrationQuarantine[]
+}
+
+export type MigrationApplyEntity = {
+  entity: string
+  applied: number
+  failed: boolean
+}
+
+export type MigrationApply = {
+  batch_id: number
+  entities: MigrationApplyEntity[]
+  failures: string[]
+}
+
+export type SyncJob = {
+  job_id: number
+  kind: string
+  status: string
+  stage: string
+  started_at: string
+  finished_at?: string
+  error: string
+  report?: MigrationReport
+}
+
+export type MigrationJob = {
+  kind: string
+  id: number
+  status: string
+  actor_name: string
+  at: string
+  summary: string
+}
+
+export type MigrationJobs = {
+  jobs: MigrationJob[]
+  sync_configured: boolean
+  rebuild_configured: boolean
+}
+

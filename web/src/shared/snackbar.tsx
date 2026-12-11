@@ -1,5 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react'
-import { AnimatePresence, motion } from 'motion/react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 
 // One transient notice at a time. The pocket uses it for exactly one thing —
 // undoing a bag cancellation — so the store stays deliberately tiny: show a
@@ -43,6 +42,37 @@ function subscribe(listener: () => void) {
 
 export function SnackbarViewport() {
   const current = useSyncExternalStore(subscribe, () => state)
+  const [display, setDisplay] = useState<{
+    item: NonNullable<SnackbarState>
+    leaving: boolean
+  } | null>(null)
+
+  // Enter and exit in CSS (animate-rise-in + a 180ms fade/rise-out), so
+  // the motion library stays out of the entry chunk. The store clears
+  // first; the snapshot keeps rendering through the exit, then unmounts.
+  // Display is derived during render, not in an effect: the snackbar
+  // must paint in the same commit the store changes. An effect's extra
+  // frame loses a real race -- the cancel path patches the catalogue
+  // (redeemed:false) and immediately refetches, and an Undo tapped a
+  // frame late would read the refetched redeemed:true and be guarded
+  // away in student-data.tsx.
+  const [prevCurrent, setPrevCurrent] = useState(current)
+  if (current !== prevCurrent) {
+    setPrevCurrent(current)
+    setDisplay(
+      current
+        ? { item: current, leaving: false }
+        : display
+          ? { item: display.item, leaving: true }
+          : null,
+    )
+  }
+
+  useEffect(() => {
+    if (!display?.leaving) return
+    const t = setTimeout(() => setDisplay(null), 180)
+    return () => clearTimeout(t)
+  }, [display?.leaving])
 
   useEffect(
     () => () => {
@@ -52,36 +82,33 @@ export function SnackbarViewport() {
   )
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-24 z-50 flex justify-center px-5">
-      <AnimatePresence>
-        {current ? (
-          <motion.div
-            key={current.id}
-            role="status"
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 8 }}
-            transition={{ duration: 0.18, ease: 'easeOut' }}
-            className="pointer-events-auto flex min-h-[44px] items-center gap-3 rounded-xl bg-ink py-1.5 pl-4 pr-1.5 text-base text-surface shadow-lg"
-          >
-            <span lang="th" className="leading-snug">
-              {current.message}
-            </span>
-            {current.action ? (
-              <button
-                type="button"
-                className="min-h-[44px] shrink-0 rounded-lg px-3 py-2 font-semibold text-tealsoft transition-colors hover:bg-surface/10"
-                onClick={() => {
-                  current.action?.onAction()
-                  snackbar.dismiss()
-                }}
-              >
-                <span lang="th">{current.action.label}</span>
-              </button>
-            ) : null}
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
+    <div className="pointer-events-none fixed inset-x-0 bottom-24 z-toast flex justify-center px-5">
+      {display ? (
+        <div
+          key={display.item.id}
+          role="status"
+          className={[
+            'pointer-events-auto flex min-h-touch items-center gap-3 rounded-xl bg-ink py-1.5 pl-4 pr-1.5 text-base text-surface shadow-float',
+            display.leaving
+              ? 'translate-y-2 opacity-0 transition-[opacity,transform] duration-180 ease-out'
+              : 'animate-rise-in',
+          ].join(' ')}
+        >
+          <span className="leading-snug">{display.item.message}</span>
+          {display.item.action ? (
+            <button
+              type="button"
+              className="min-h-touch shrink-0 rounded-lg px-3 py-2 font-semibold text-tealsoft transition-colors hover:bg-surface/10"
+              onClick={() => {
+                display.item.action?.onAction()
+                snackbar.dismiss()
+              }}
+            >
+              <span>{display.item.action.label}</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   )
 }

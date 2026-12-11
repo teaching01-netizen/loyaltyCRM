@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -17,68 +18,95 @@ import (
 	"github.com/warwick/checkin/internal/qr"
 	"github.com/warwick/checkin/internal/realtime"
 	"github.com/warwick/checkin/internal/service"
-	"github.com/warwick/checkin/internal/store"
 	"github.com/warwick/checkin/webui"
 )
 
 const (
 	sessionCookie = "sid"
 	csrfCookie    = "csrf"
+	// studentCSRFCookie MUST stay distinct from csrfCookie: the two doors
+	// share a browser, and a shared name let student flows overwrite the
+	// staff double-submit token (every staff mutation then 403'd until a
+	// staff reload healed it via requireSession's refresh).
+	studentCSRFCookie = "student_csrf"
 )
+
+// dbPinger is the one store capability the HTTP layer needs directly
+// (the health check). Depending on this interface instead of the concrete
+// store keeps the HTTP layer off the persistence types: main wires the
+// store, handlers only ever ping.
+type dbPinger interface {
+	Ping(ctx context.Context) error
+}
 
 // Server holds every dependency the handlers need.
 type Server struct {
-	cfg      *config.Config
-	log      *slog.Logger
-	db       *store.Store
-	auth     *service.Auth
-	attend   *service.Attendance
-	points   *service.Points
-	rewards  *service.Rewards
-	catalog  *service.Catalog
-	admin    *service.Admin
-	hub      *realtime.Hub
-	qrGen    *qr.Generator
-	students *service.Student
-	audit    *service.Audit
-	started  time.Time
+	cfg        *config.Config
+	log        *slog.Logger
+	db         dbPinger
+	auth       *service.Auth
+	attend     *service.Attendance
+	points     *service.Points
+	rewards    *service.Rewards
+	catalog    *service.Catalog
+	admin      *service.Admin
+	hub        *realtime.Hub
+	qrGen      *qr.Generator
+	students   *service.Student
+	capability *service.Capability
+	ledger     *service.Ledger
+	audit      *service.Audit
+	media      *service.MediaService
+	importer   *service.Importer
+	migration  *service.Migration
+	started    time.Time
 }
 
 // Deps is what main assembles.
 type Deps struct {
-	Config   *config.Config
-	Log      *slog.Logger
-	DB       *store.Store
-	Auth     *service.Auth
-	Attend   *service.Attendance
-	Points   *service.Points
-	Rewards  *service.Rewards
-	Catalog  *service.Catalog
-	Admin    *service.Admin
-	Hub      *realtime.Hub
-	QR       *qr.Generator
-	Students *service.Student
-	Audit    *service.Audit
-	Started  time.Time
+	Config     *config.Config
+	Log        *slog.Logger
+	DB         dbPinger
+	Auth       *service.Auth
+	Attend     *service.Attendance
+	Points     *service.Points
+	Rewards    *service.Rewards
+	Catalog    *service.Catalog
+	Admin      *service.Admin
+	Hub        *realtime.Hub
+	QR         *qr.Generator
+	Students   *service.Student
+	Capability *service.Capability
+	Ledger     *service.Ledger
+	Audit      *service.Audit
+	Media      *service.MediaService
+	Importer   *service.Importer
+	Migration  *service.Migration
+	Started    time.Time
 }
 
 // New builds the server.
 func New(d Deps) *Server {
 	return &Server{
-		cfg:      d.Config,
-		log:      d.Log,
-		db:       d.DB,
-		auth:     d.Auth,
-		attend:   d.Attend,
-		points:   d.Points,
-		rewards:  d.Rewards,
-		catalog:  d.Catalog,
-		admin:    d.Admin,
-		hub:      d.Hub,
-		qrGen:    d.QR,
-		students: d.Students,
-		audit:    d.Audit,
-		started:  d.Started,
+		cfg:        d.Config,
+		log:        d.Log,
+		db:         d.DB,
+		auth:       d.Auth,
+		attend:     d.Attend,
+		points:     d.Points,
+		rewards:    d.Rewards,
+		catalog:    d.Catalog,
+		admin:      d.Admin,
+		hub:        d.Hub,
+		qrGen:      d.QR,
+		students:   d.Students,
+		capability: d.Capability,
+		ledger:     d.Ledger,
+		audit:      d.Audit,
+		media:      d.Media,
+		importer:   d.Importer,
+		migration:  d.Migration,
+		started:    d.Started,
 	}
 }
 
@@ -98,6 +126,7 @@ func (s *Server) Router() http.Handler {
 	r.Use(requestID)
 	r.Use(chimw.Recoverer)
 	r.Use(requestLogger(s.log))
+	r.Use(requestDeadline)
 	r.Use(chimw.Compress(5))
 
 	// Health, unauthenticated and outside the timeout.
@@ -106,8 +135,14 @@ func (s *Server) Router() http.Handler {
 	r.Route("/api/v1", func(r chi.Router) {
 		// The staff door. Login is throttled inside the service.
 		mount(r, s.authRoutes())
+		// Uploaded images, public by design (see mediaRoutes).
+		mount(r, s.mediaRoutes())
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireSession)
+			// Logout is a mutation: it takes the CSRF token like every
+			// other staff mutation (the web client's sign-out goes through
+			// the same api() helper). /auth/me is a GET and passes through.
+			r.Use(requireCSRF)
 			mount(r, s.authSessionRoutes())
 		})
 

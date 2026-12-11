@@ -1,7 +1,11 @@
 /* Check-in and rewards: the token layer.
  *
- * Direction: Native Instrument.
- * The system's own type. One teal. No colour-coded states. Springs, not durations.
+ * The shipped implementation is web/src/styles/theme.css (Tailwind v4
+ * @theme). This file is its reference mirror: keep the two in step, and
+ * when they disagree theme.css wins for what the app renders.
+ *
+ * Direction: source-admin look (INSPINIA palette, charcoal rail, Open Sans) inside the Native Instrument token system. Blue-deep is a darker shade of the brand blue #3A83F7 for AA text contrast.
+ * The system's own type. One blue. No colour-coded states. Springs, not durations.
  * Translucent chrome. One design instead of three.
  *
  * Rules: no component invents a value that is not here. No hue outside section 1.
@@ -11,21 +15,22 @@
 
 :root {
   /* 1. Colour ------------------------------------------------------------- */
-  /* Two hues total: one teal, one red. Everything else is a gray.
+  /* Two hues total: one blue, one red. Everything else is a gray.
      Presence, absence, success and limits are never colour. They are a ring,
      a check, ink weight and words. */
 
-  --paper: #fbfbfd;   /* page canvas */
+  --paper: #f3f3f4;   /* page canvas */
   --white: #ffffff;   /* cards, sheets, QR quiet zone */
-  --subtle: #f5f5f7;  /* grouped regions, table header, selected row */
-  --line: #e6e6eb;    /* the only border colour */
-  --muted: #86868b;   /* secondary text, checked-in names, placeholders */
-  --body: #424245;    /* body copy */
-  --ink: #1d1d1f;     /* headings, unmarked roster names, primary button fill */
+  --subtle: #f3f3f4;  /* grouped regions, table header, selected row */
+  --line: #e7eaec;    /* the only border colour */
+  --muted: #767676;   /* secondary text, checked-in names, placeholders */
+  --secondary: #676a6c; /* pocket must-read secondary text, 5.8:1 on canvas */
+  --body: #676a6c;    /* body copy */
+  --ink: #555555;     /* headings, unmarked roster names, primary button fill */
 
-  --teal: #1c8faa;    /* brand teal: fills */
-  --tealdeep: #0e6b84; /* text-grade shade: active route, focus, live dot */
-  --tealdark: #0a5569; /* hover shade for teal primary buttons */
+  --teal: #3a83f7;    /* brand blue: fills */
+  --tealdeep: #0f62c4; /* text-grade shade: active route, focus, live dot */
+  --tealdark: #0b4ea6; /* hover shade for blue primary buttons */
   --red: #c62f4d;     /* destructive and error. Nothing else. */
 
   /* Semantic aliases. Components use these, never the raw values. */
@@ -53,9 +58,9 @@
   /* 2. Materials ---------------------------------------------------------- */
   /* Chrome is a material, not a bar. Never stack a light material on another. */
 
-  --material-chrome: rgba(251, 251, 253, 0.72);
+  --material-chrome: #ffffff;
   --material-sheet: rgba(255, 255, 255, 0.86);
-  --material-blur: saturate(180%) blur(20px);
+  --material-blur: none;
   --material-edge: rgba(255, 255, 255, 0.6); /* the lit top edge of a material */
 
   /* 3. Type --------------------------------------------------------------- */
@@ -63,19 +68,17 @@
      Thai resolves to the OS Thai face: Thonburi on Apple, Leelawadee UI on
      Windows, Noto Sans Thai on Android. */
 
-  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display",
-    "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
-  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text",
-    "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Open Sans", "Helvetica Neue", Helvetica, Arial, -apple-system, "Segoe UI", Roboto, system-ui, sans-serif;
+  --font-ui: "Open Sans", "Helvetica Neue", Helvetica, Arial, -apple-system, "Segoe UI", Roboto, system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
 
   /* Apple's scale, adapted: 11 12 13 15 17 20 24 32 48 */
-  --text-xs: 0.6875rem;   /* 11 caption */
-  --text-sm: 0.75rem;     /* 12 footnote */
-  --text-sub: 0.8125rem;  /* 13 subhead */
-  --text-base: 0.9375rem; /* 15 body */
-  --text-md: 1.0625rem;   /* 17 headline */
-  --text-lg: 1.25rem;     /* 20 title3 */
+  --text-xs: 0.625rem;   /* 11 caption */
+  --text-sm: 0.6875rem;     /* 12 footnote */
+  --text-sub: 0.75rem;  /* 13 subhead */
+  --text-base: 0.8125rem; /* 15 body */
+  --text-md: 0.9375rem;   /* 17 headline */
+  --text-lg: 1.0625rem;     /* 20 title3 */
   --text-xl: 1.5rem;      /* 24 title2 */
   --text-2xl: 2rem;       /* 32 title1 */
   --text-display: 3rem;   /* 48 largeTitle, the roster counter only */
@@ -96,7 +99,7 @@
 
   --weight-regular: 400;
   --weight-medium: 500;
-  --weight-semibold: 590; /* SF Pro's semibold reads at 590, not 600 */
+  --weight-semibold: 600; /* SF Pro's semibold reads at 590, not 600 */
   --weight-bold: 700;
 
   /* 4. Space -------------------------------------------------------------- */
@@ -121,11 +124,43 @@
   /* Apple's continuous corners cannot be reproduced with border-radius.
      Generous radii approximate the feel. This is stated, not hidden. */
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-xl: 20px;
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --radius-lg: 6px;
+  --radius-xl: 10px;
+  --radius-2xl: 1rem;   /* pocket cards, one step softer (06 section 3) */
+  --radius-3xl: 1.5rem; /* sheet top corners */
   --radius-pill: 980px;
+
+  /* Elevation: hairline first, shadow only where a surface floats. */
+  --shadow-card: 0 1px 3px rgb(0 0 0 / 0.05);
+  --shadow-control: 0 1px 2px rgb(0 0 0 / 0.05);
+  --shadow-float: 0 8px 24px rgb(0 0 0 / 0.08);
+  --shadow-sheet: 0 12px 32px rgb(0 0 0 / 0.12);
+  --shadow-tabbar: 0 -1px 0 rgb(0 0 0 / 0.02);
+
+  /* Stacking ladder (Tailwind --z-index-* in theme.css). */
+  --z-index-tabs: 10;
+  --z-index-header: 20;
+  --z-index-overlay: 30;
+  --z-index-dialog: 40;
+  --z-index-sheet: 50;
+  --z-index-toast: 60;
+  --z-index-scanner: 70;
+
+  /* Recurring layout widths (Tailwind --container-* in theme.css). */
+  --container-pocket: 26rem;
+  --container-sheet: 28rem;
+  --container-dialog: 32rem;
+  --container-narrow: 40rem;
+  --container-account: 42rem;
+  --container-content: 64rem;
+  --container-search: 24rem;
+  --container-search-sm: 20rem;
+
+  /* The two loud numbers, as type tokens. */
+  --text-wallet: 2.75rem; /* 44px balance on student home */
+  --text-moment: 4.75rem; /* 76px earned number on arrival */
 
   /* The QR image itself is always radius 0. Rounded modules break scans. */
   --radius-qr: 0;

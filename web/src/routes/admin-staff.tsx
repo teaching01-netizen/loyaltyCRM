@@ -1,20 +1,12 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, post, ProblemError } from '../shared/api/client'
+import { problemDetail } from '../shared/api/client'
+import { createStaff, listStaff, patchStaff } from '../shared/api/ops/staff'
 import { qk } from '../shared/api/keys'
-import type { Me, Permission, RoleRow } from '../shared/api/types'
-import { ConfirmDialog, Field, FormActions, FormError, Select, TextInput } from '../shared/ui/form'
-
-export type StaffRow = {
-  user_id: string
-  email: string
-  full_name: string
-  role_id: number
-  role: string
-  permissions: Permission[]
-  is_active: boolean
-  created_at: string
-}
+import { meQuery } from '../shared/api/ops/session'
+import type { RoleRow, StaffRow } from '../shared/api/types'
+import { ConfirmDialog, Field, FormActions, FormError, Select, TextInput, useEntityForm } from '../shared/ui/form'
+import { Button } from '../shared/ui/button'
 
 // Staff is the account list, role assignment and deactivation. It is the narrow
 // surface: an administrator's job here is who may do what, not how it is done.
@@ -23,25 +15,30 @@ export function AdminStaffRoute() {
   const [creating, setCreating] = useState(false)
   const [deactivating, setDeactivating] = useState<StaffRow | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [resetFor, setResetFor] = useState<string | null>(null)
+  const [resetPassword, setResetPassword] = useState('')
 
-  const me = useQuery({ queryKey: qk.me(), queryFn: () => api<Me>('/auth/me') })
+  const me = useQuery(meQuery)
   const staff = useQuery({
     queryKey: qk.staff(),
-    queryFn: () => api<{ staff: StaffRow[]; roles: RoleRow[] }>('/staff'),
+    queryFn: () => listStaff(),
   })
 
   const roles = staff.data?.roles ?? []
 
-  const patch = useMutation({
+  const applyPatch = useMutation({
     mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) =>
-      api(`/staff/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+      patchStaff(id, body),
     onSuccess: () => {
       setNotice(null)
       setDeactivating(null)
+      setResetFor(null)
+      setResetPassword('')
       void queryClient.invalidateQueries({ queryKey: qk.staff() })
     },
     onError: (err) => {
-      setNotice(err instanceof ProblemError ? err.problem.detail : 'The account could not be updated. Try again.')
+      // While the deactivate dialog is open it carries the error itself.
+      if (!deactivating) setNotice(problemDetail(err, 'The account could not be updated. Try again.'))
     },
   })
 
@@ -50,15 +47,11 @@ export function AdminStaffRoute() {
       <div className="flex items-baseline justify-between gap-4">
         <div>
           <h1 className="text-xl">Staff</h1>
-          <p className="mt-1 text-sub text-muted">Accounts and the role each one holds.</p>
+          <p className="mt-1 text-sub text-secondary">Accounts and the role each one holds.</p>
         </div>
-        <button
-          type="button"
-          onClick={() => setCreating(true)}
-          className="h-9 rounded-md bg-tealdeep px-4 text-sub font-medium text-surface"
-        >
+        <Button size="sm" onClick={() => setCreating(true)}>
           New account
-        </button>
+        </Button>
       </div>
 
       {creating ? <StaffForm roles={roles} onDone={() => setCreating(false)} /> : null}
@@ -76,9 +69,9 @@ export function AdminStaffRoute() {
               <div className="min-w-0 flex-1">
                 <p className="truncate text-base font-medium text-ink">
                   {row.full_name}
-                  {isSelf ? <span className="ml-2 text-sub text-muted">You</span> : null}
+                  {isSelf ? <span className="ml-2 text-sub text-secondary">You</span> : null}
                 </p>
-                <p className="truncate text-sub text-muted">{row.email}</p>
+                <p className="truncate text-sub text-secondary">{row.email}</p>
               </div>
 
               <label className="sr-only" htmlFor={`role-${row.user_id}`}>
@@ -88,8 +81,8 @@ export function AdminStaffRoute() {
                 id={`role-${row.user_id}`}
                 value={row.role_id}
                 disabled={isSelf}
-                onChange={(e) => patch.mutate({ id: row.user_id, body: { role_id: Number(e.target.value) } })}
-                className="h-8 rounded-md border border-line bg-surface px-2 text-sub text-ink outline-none focus:border-tealdeep disabled:opacity-60"
+                onChange={(e) => applyPatch.mutate({ id: row.user_id, body: { role_id: Number(e.target.value) } })}
+                className="h-11 md:h-8 rounded-md border border-line bg-surface px-2 text-sub text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep disabled:opacity-60"
               >
                 {roles.map((role) => (
                   <option key={role.role_id} value={role.role_id}>
@@ -98,25 +91,66 @@ export function AdminStaffRoute() {
                 ))}
               </select>
 
-              <p className="w-20 shrink-0 text-right text-sub text-muted">
+              <p className="w-20 shrink-0 text-right text-sub text-secondary">
                 {row.is_active ? 'Active' : 'Off'}
               </p>
 
-              <button
-                type="button"
+              <Button
+                variant={row.is_active ? 'dangerQuiet' : 'secondary'}
+                size="xs"
+                className="shrink-0"
                 disabled={isSelf}
+                pending={!row.is_active && applyPatch.isPending && applyPatch.variables?.id === row.user_id}
+                pendingLabel="Working…"
                 onClick={() =>
                   row.is_active
                     ? setDeactivating(row)
-                    : patch.mutate({ id: row.user_id, body: { is_active: true } })
+                    : applyPatch.mutate({ id: row.user_id, body: { is_active: true } })
                 }
-                className={[
-                  'shrink-0 text-sub disabled:opacity-40',
-                  row.is_active ? 'text-red' : 'text-tealdeep',
-                ].join(' ')}
               >
                 {row.is_active ? 'Deactivate' : 'Activate'}
-              </button>
+              </Button>
+
+              <Button
+                variant="secondary"
+                size="xs"
+                className="shrink-0"
+                onClick={() => {
+                  setResetFor(resetFor === row.user_id ? null : row.user_id)
+                  setResetPassword('')
+                }}
+              >
+                Reset password
+              </Button>
+
+              {resetFor === row.user_id ? (
+                <form
+                  className="flex basis-full flex-wrap items-end gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    applyPatch.mutate({ id: row.user_id, body: { password: resetPassword } })
+                  }}
+                >
+                  <label className="sr-only" htmlFor={`reset-${row.user_id}`}>
+                    New password for {row.full_name}
+                  </label>
+                  <input
+                    id={`reset-${row.user_id}`}
+                    type="password"
+                    autoComplete="new-password"
+                    value={resetPassword}
+                    onChange={(e) => setResetPassword(e.target.value)}
+                    placeholder="New password, at least 10 characters"
+                    className="h-11 md:h-8 min-w-0 flex-1 rounded-md border border-line bg-surface px-2 text-sub text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
+                  />
+                  <Button type="submit" size="sm" pending={applyPatch.isPending} pendingLabel="Resetting" disabled={resetPassword.length < 10}>
+                    Set password
+                  </Button>
+                  <p className="basis-full text-sub text-secondary">
+                    Their current sessions end at once. Tell them the new password yourself.
+                  </p>
+                </form>
+              ) : null}
             </li>
           )
         })}
@@ -132,8 +166,9 @@ export function AdminStaffRoute() {
           title={`Deactivate ${deactivating.full_name}?`}
           description="They are signed out and cannot sign in until the account is reactivated."
           confirmLabel="Deactivate account"
-          busy={patch.isPending}
-          onConfirm={() => patch.mutate({ id: deactivating.user_id, body: { is_active: false } })}
+          busy={applyPatch.isPending}
+          error={applyPatch.isError ? problemDetail(applyPatch.error, 'The account could not be updated. Try again.') : null}
+          onConfirm={() => applyPatch.mutate({ id: deactivating.user_id, body: { is_active: false } })}
           onClose={() => setDeactivating(null)}
         />
       ) : null}
@@ -147,34 +182,20 @@ function StaffForm({ roles, onDone }: { roles: RoleRow[]; onDone: () => void }) 
   const [fullName, setFullName] = useState('')
   const [password, setPassword] = useState('')
   const [roleID, setRoleID] = useState(String(roles[0]?.role_id ?? ''))
-  const [error, setError] = useState<string | null>(null)
-  const [fields, setFields] = useState<Record<string, string>>({})
 
-  const save = useMutation({
-    mutationFn: () => post('/staff', { email, full_name: fullName, password, role_id: Number(roleID) }),
+  const { error, fields, submit, pending } = useEntityForm({
+    submit: async () => createStaff({ email, full_name: fullName, password, role_id: Number(roleID) }),
+    fallback: 'The account could not be created. Try again.',
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: qk.staff() })
       onDone()
-    },
-    onError: (err) => {
-      if (err instanceof ProblemError) {
-        setFields(err.fields)
-        setError(err.problem.detail)
-        return
-      }
-      setError('The account could not be created. Try again.')
     },
   })
 
   return (
     <form
       className="mt-6 rounded-lg border border-line bg-surface p-6"
-      onSubmit={(event) => {
-        event.preventDefault()
-        setError(null)
-        setFields({})
-        save.mutate()
-      }}
+      onSubmit={submit}
     >
       <h2 className="text-md font-semibold text-ink">New account</h2>
 
@@ -226,7 +247,7 @@ function StaffForm({ roles, onDone }: { roles: RoleRow[]; onDone: () => void }) 
 
       <div className="mt-6 space-y-4">
         <FormError message={error} />
-        <FormActions submitLabel="Create account" busy={save.isPending} onCancel={onDone} />
+        <FormActions submitLabel="Create account" busy={pending} onCancel={onDone} />
       </div>
     </form>
   )

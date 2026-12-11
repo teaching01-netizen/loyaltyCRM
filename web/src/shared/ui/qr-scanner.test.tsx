@@ -15,8 +15,8 @@ describe('QrScanner', () => {
 
   it('falls back to the phone camera guidance when no camera API exists', async () => {
     render(<QrScanner open onClose={() => {}} onScanned={() => {}} />)
-    expect(await screen.findByText(/เปิดกล้องในหน้านี้ไม่ได้/)).toBeInTheDocument()
-    expect(screen.getByText(/ใช้กล้องมือถือสแกน QR ที่ครูเปิดอยู่/)).toBeInTheDocument()
+    expect(await screen.findByText(/Can't open the camera/)).toBeInTheDocument()
+    expect(screen.getByText(/Use your phone camera to scan/)).toBeInTheDocument()
   })
 
   it('falls back the same way when permission is denied', async () => {
@@ -25,14 +25,14 @@ describe('QrScanner', () => {
       value: { getUserMedia: vi.fn().mockRejectedValue(new Error('denied')) },
     })
     render(<QrScanner open onClose={() => {}} onScanned={() => {}} />)
-    expect(await screen.findByText(/เปิดกล้องในหน้านี้ไม่ได้/)).toBeInTheDocument()
+    expect(await screen.findByText(/Can't open the camera/)).toBeInTheDocument()
   })
 
   it('closes on the close button without scanning', async () => {
     const onClose = vi.fn()
     const onScanned = vi.fn()
     render(<QrScanner open onClose={onClose} onScanned={onScanned} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'ปิด' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Close' }))
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(onScanned).not.toHaveBeenCalled()
   })

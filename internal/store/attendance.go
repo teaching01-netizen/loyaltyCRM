@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,6 +16,21 @@ type Attendance struct{ db Querier }
 
 func NewAttendance(db Querier) *Attendance { return &Attendance{db: db} }
 
+// CurrentRotation returns the highest QR rotation issued for a session, or
+// 0 when none has been issued yet. The room writes rotations; every reader
+// (room display, scan resolution) reads them through here so the query
+// exists once.
+func (r *Attendance) CurrentRotation(ctx context.Context, sessionID int64) (int16, error) {
+	var rotation int16
+	err := r.db.QueryRow(ctx, `
+		select coalesce(max(rotation), 0) from qr_rotations where session_id = $1`,
+		sessionID).Scan(&rotation)
+	if errors.Is(err, ErrNoRows) {
+		return 0, nil
+	}
+	return rotation, err
+}
+
 // Roster returns every enrolled student with their check-in state and the two
 // counts the award rules read, in one round trip.
 //
@@ -25,10 +41,7 @@ func NewAttendance(db Querier) *Attendance { return &Attendance{db: db} }
 func (r *Attendance) Roster(ctx context.Context, sessionID int64) ([]domain.RosterEntry, error) {
 	rows, err := r.db.Query(ctx, `
 		select
-			s.id, s.wcode, s.first_name_en, s.last_name_en,
-			coalesce(s.nickname, ''), s.full_name, coalesce(s.school, ''),
-			coalesce(s.phone, ''), coalesce(s.parent_phone, ''),
-			coalesce(s.avatar_url, ''), s.is_active, s.expires_at,
+			`+studentColumns+`,
 			coalesce(b.balance, 0),
 			(c.id is not null)                        as checked_in,
 			c.checked_in_at,
@@ -52,6 +65,7 @@ func (r *Attendance) Roster(ctx context.Context, sessionID int64) ([]domain.Rost
 			select count(*)::int as awarded
 			from points_ledger l
 			where l.student_id = s.id and l.campaign_id = sess.campaign_id
+			  and l.session_id = sess.id
 			  and l.corrects_entry_id is null
 		) cpts on true
 		where s.is_active
@@ -117,20 +131,6 @@ func (r *Attendance) DeleteCheckIn(ctx context.Context, q Querier, sessionID int
 }
 
 // Absences lists enrolled students who have not checked in.
-func (r *Attendance) Absences(ctx context.Context, sessionID int64) ([]domain.RosterEntry, error) {
-	all, err := r.Roster(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]domain.RosterEntry, 0, len(all))
-	for _, e := range all {
-		if !e.CheckedIn {
-			out = append(out, e)
-		}
-	}
-	return out, nil
-}
-
 // AbsenceNote is an annotation on a missing student.
 type AbsenceNote struct {
 	StudentID uuid.UUID
@@ -174,18 +174,6 @@ func (r *Attendance) AbsenceNotes(ctx context.Context, sessionID int64) (map[uui
 	return out, rows.Err()
 }
 
-// PointsAwardedInSession sums the class-origin points one student has in a
-// session, which is what the per-class cap is checked against.
-func (r *Attendance) PointsAwardedInSession(ctx context.Context, q Querier, sessionID int64, studentID uuid.UUID) (int32, error) {
-	var sum int32
-	err := q.QueryRow(ctx, `
-		select coalesce(sum(points), 0)::int
-		from points_ledger
-		where session_id = $1 and student_id = $2 and origin = 'class'`,
-		sessionID, studentID).Scan(&sum)
-	return sum, err
-}
-
 // AwardsFromCampaign counts a student's awards from a campaign, for the
 // campaign limit.
 func (r *Attendance) AwardsFromCampaign(ctx context.Context, q Querier, campaignID int64, studentID uuid.UUID) (int32, error) {
@@ -195,6 +183,23 @@ func (r *Attendance) AwardsFromCampaign(ctx context.Context, q Querier, campaign
 		from points_ledger
 		where campaign_id = $1 and student_id = $2 and corrects_entry_id is null`,
 		campaignID, studentID).Scan(&n)
+	return n, err
+}
+
+// AwardsFromCampaignInSession counts one student's awards from a campaign
+// inside one class session. A course's classes share one attendance campaign
+// in this design, so the campaign limit for a class award must be judged per
+// class — the source system gave every class its own campaign, which made
+// "limit 1" mean once per class. Scoping the count by session keeps that
+// meaning here; the per-class participation cap still bounds the total.
+func (r *Attendance) AwardsFromCampaignInSession(ctx context.Context, q Querier, campaignID, sessionID int64, studentID uuid.UUID) (int32, error) {
+	var n int32
+	err := q.QueryRow(ctx, `
+		select count(*)::int
+		from points_ledger
+		where campaign_id = $1 and student_id = $2 and session_id = $3
+		  and corrects_entry_id is null`,
+		campaignID, studentID, sessionID).Scan(&n)
 	return n, err
 }
 
@@ -213,7 +218,7 @@ func (r *Attendance) CampaignByID(ctx context.Context, q Querier, id int64) (dom
 	var c domain.Campaign
 	var kind string
 	err := q.QueryRow(ctx, `
-		select id, coalesce(code, ''), name, kind, points, limit_per_student, is_active
+		select `+campaignColumns+`
 		from campaigns where id = $1`, id).
 		Scan(&c.ID, &c.Code, &c.Name, &kind, &c.Points, &c.LimitPerStudent, &c.IsActive)
 	if err != nil {
@@ -368,4 +373,90 @@ func (r *Attendance) CourseSessionsForStudent(ctx context.Context, courseID int6
 		out = append(out, row)
 	}
 	return out, rows.Err()
+}
+
+// HomeCourseRow is one session of one enrolled course as the student's
+// Home sees it, course meta repeated per row. A course with no sessions
+// still yields one row (SessionID 0) so Home can list it honestly.
+type HomeCourseRow struct {
+	CourseID     int64
+	CourseName   string
+	TeacherName  string
+	StartsOn     time.Time
+	EndsOn       time.Time
+	SessionID    int64
+	Seq          int16
+	SessionName  string
+	Status       domain.SessionStatus
+	StartsAt     *time.Time
+	Points       int32
+	CheckedIn    bool
+	PointsEarned int32
+}
+
+// HomeCourseSummaries returns every session (every status) of every course
+// the student is enrolled in, in course then seq order, with the student's
+// own check-in and class points per session. Home aggregates these rows
+// into per-course summaries; the aggregation rules live in the service so
+// they stay identical to CourseDetail's.
+func (r *Attendance) HomeCourseSummaries(ctx context.Context, studentID uuid.UUID) ([]HomeCourseRow, error) {
+	rows, err := r.db.Query(ctx, `
+		select
+			c.id, c.name, coalesce(u.full_name, ''),
+			c.starts_on::timestamptz, c.ends_on::timestamptz,
+			coalesce(s.id, 0), coalesce(s.seq, 0), coalesce(s.name, ''),
+			coalesce(s.status, ''), s.starts_at,
+			coalesce(cam.points, 0),
+			(ch.id is not null),
+			coalesce(earned.points, 0)
+		from enrollments e
+		join courses c on c.id = e.course_id
+		left join users u on u.id = c.teacher_id
+		left join attendance_sessions s on s.course_id = c.id
+		left join campaigns cam on cam.id = s.campaign_id
+		left join checkins ch on ch.session_id = s.id and ch.student_id = $1
+		left join lateral (
+			select sum(l.points)::int as points
+			from points_ledger l
+			where l.session_id = s.id and l.student_id = $1 and l.origin = 'class'
+		) earned on true
+		where e.student_id = $1
+		order by c.id, s.seq nulls last, s.id nulls last`, studentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]HomeCourseRow, 0, 16)
+	for rows.Next() {
+		var row HomeCourseRow
+		var status string
+		if err := rows.Scan(&row.CourseID, &row.CourseName, &row.TeacherName,
+			&row.StartsOn, &row.EndsOn, &row.SessionID, &row.Seq, &row.SessionName,
+			&status, &row.StartsAt, &row.Points, &row.CheckedIn, &row.PointsEarned); err != nil {
+			return nil, err
+		}
+		row.Status = domain.SessionStatus(status)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// SessionPoints is what one attendance at this session earns: its
+// campaign's points. 0 when the session or its campaign cannot be found,
+// which the catalogue reads as "distance in points, not classes".
+func (r *Attendance) SessionPoints(ctx context.Context, sessionID int64) (int32, error) {
+	var points int32
+	err := r.db.QueryRow(ctx, `
+		select c.points
+		from attendance_sessions s
+		join campaigns c on c.id = s.campaign_id and c.is_active
+		where s.id = $1`, sessionID).Scan(&points)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return points, nil
 }

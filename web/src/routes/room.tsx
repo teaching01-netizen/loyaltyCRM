@@ -2,10 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as Dialog from '@radix-ui/react-dialog'
-import { api, post, ProblemError } from '../shared/api/client'
+import { problemDetail } from '../shared/api/client'
+import { awardRoomPoints, closeRoom, getRoom, manualRoomCheckIn, openRoom, removeRoomCheckIn, restartRoomQR, rotateRoomQR } from '../shared/api/ops/room'
 import { qk } from '../shared/api/keys'
 import type { Room, RosterEntry } from '../shared/api/types'
 import { queryGate } from '../shared/ui/async'
+import { Button, buttonClass } from '../shared/ui/button'
+import { BackLink, TextLink, textLinkClass } from '../shared/ui/link'
+import { BottomDialog } from '../shared/ui/dialog'
 import { ConfirmDialog } from '../shared/ui/form'
 
 // The room screen. This is the product: one loud object (the code), one loud
@@ -16,7 +20,7 @@ export function RoomRoute() {
 
   const room = useQuery({
     queryKey: qk.room(sessionId),
-    queryFn: () => api<Room>(`/sessions/${sessionId}`),
+    queryFn: () => getRoom(sessionId),
     enabled: Number.isFinite(sessionId),
     staleTime: 5_000,
   })
@@ -25,8 +29,8 @@ export function RoomRoute() {
 
   const queryClient = useQueryClient()
   const [ending, setEnding] = useState(false)
-  const closeRoom = useMutation({
-    mutationFn: () => post(`/sessions/${sessionId}/close`),
+  const endRoom = useMutation({
+    mutationFn: () => closeRoom(sessionId),
     onSuccess: () => {
       setEnding(false)
       void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
@@ -41,9 +45,9 @@ export function RoomRoute() {
     return queryGate(room, 'the room', {
       pending: <RoomSkeleton />,
       action: (
-        <Link to="/courses" className="ml-4 text-sub text-muted">
+        <BackLink to="/courses" className="ml-4">
           Back to courses
-        </Link>
+        </BackLink>
       ),
     })
   }
@@ -59,23 +63,21 @@ export function RoomRoute() {
       <section>
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h1 className="text-lg">{session.campaign.name}</h1>
-          <p className="text-sub text-muted">{session.name}</p>
+          <p className="text-sub text-secondary">{session.name}</p>
           <div className="flex-1" />
-          <Link to="/courses" className="text-sub text-muted">
-            Courses
-          </Link>
+          <TextLink to={`/courses/${session.course_id}`}>Class list</TextLink>
         </div>
 
         <div className="mt-8 max-w-[32rem] rounded-xl border border-line bg-surface p-6">
           <p className="text-md font-medium text-ink">
             {session.status === 'closed' ? 'This class is closed' : 'This class has not started'}
           </p>
-          <p className="mt-1 text-sub text-muted">
+          <p className="mt-1 text-sub text-secondary">
             {session.status === 'closed'
-              ? 'The roster is kept. Open the class again to show a code.'
-              : 'Open the class to show a code and take check-ins.'}
+              ? 'The roster is kept. Open the class again to show a QR code for check-in.'
+              : 'Open the class to show a QR code and take check-ins.'}
           </p>
-          <OpenRoomButton sessionId={sessionId} label={session.status === 'closed' ? 'Open the class again' : 'Open the class'} />
+          <OpenRoomButton sessionId={sessionId} label={session.status === 'closed' ? 'Open QR code to check in again' : 'Open QR code to check in'} />
         </div>
 
         <Roster roster={roster} sessionId={sessionId} readOnly />
@@ -87,25 +89,22 @@ export function RoomRoute() {
     <section>
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h1 className="text-lg">{session.campaign.name}</h1>
-        <p className="text-sub text-muted">
+        <p className="text-sub text-secondary">
           {session.name} · {session.campaign.points} points per student
           {session.campaign.limit_per_student ? ` · max ${session.campaign.limit_per_student}` : ''}
         </p>
         <div className="flex-1" />
         <ConnectionState online={room.isFetching === false} />
-        <Link to={`/rooms/${sessionId}/absences`} className="text-sub text-muted">
+        <Link
+          to={`/rooms/${sessionId}/absences`}
+          className={buttonClass({ variant: 'secondary', size: 'xs' })}
+        >
           Absences
         </Link>
-        <button
-          type="button"
-          onClick={() => setEnding(true)}
-          className="text-sub font-medium text-red"
-        >
+        <Button variant="dangerQuiet" size="xs" onClick={() => setEnding(true)}>
           End class
-        </button>
-        <Link to="/courses" className="text-sub text-muted">
-          Courses
-        </Link>
+        </Button>
+        <TextLink to={`/courses/${session.course_id}`}>Class list</TextLink>
       </div>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-[5fr_4fr]">
@@ -121,14 +120,14 @@ export function RoomRoute() {
           <p className="num text-display leading-none tracking-tight text-ink">
             {session.checked_in} / {session.enrolled}
           </p>
-          <p className="mt-1 text-sub text-muted">checked in</p>
+          <p className="mt-1 text-sub text-secondary">checked in</p>
 
           {notIn.length > 0 ? (
-            <p className="mt-1 text-sub text-muted">
+            <p className="mt-1 text-sub text-secondary">
               {notIn.length} not yet in
             </p>
           ) : (
-            <p className="mt-1 text-sub text-muted">Everyone is in</p>
+            <p className="mt-1 text-sub text-secondary">Everyone is in</p>
           )}
 
           <Roster roster={roster} sessionId={sessionId} sessionLimit={session.limit_participation_points} />
@@ -140,15 +139,13 @@ export function RoomRoute() {
         title="End this class?"
         description="Students can no longer check in. The roster is kept, and the class can be opened again."
         confirmLabel="End class"
-        busy={closeRoom.isPending}
+        busy={endRoom.isPending}
         error={
-          closeRoom.error instanceof ProblemError
-            ? closeRoom.error.problem.detail
-            : closeRoom.isError
-              ? 'The class could not be ended. Try again.'
-              : null
+          endRoom.isError
+            ? problemDetail(endRoom.error, 'The class could not be ended. Try again.')
+            : null
         }
-        onConfirm={() => closeRoom.mutate()}
+        onConfirm={() => endRoom.mutate()}
         onClose={() => setEnding(false)}
       />
     </section>
@@ -176,14 +173,14 @@ function StudentRow({
 
   const undo = useMutation({
     mutationFn: () =>
-      api(`/sessions/${sessionId}/checkins/${entry.student_id}`, { method: 'DELETE' }),
+      removeRoomCheckIn(sessionId, entry.student_id),
     onSuccess: () => {
       setUndoError(null)
       void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
     },
     onError: (err) => {
       setUndoError(
-        err instanceof ProblemError ? err.problem.detail : 'The check-in could not be removed. Try again.',
+        problemDetail(err, 'The check-in could not be removed. Try again.')
       )
     },
   })
@@ -220,34 +217,37 @@ function StudentRow({
           <span className="sr-only">{checkedIn ? ', checked in' : ', not checked in'}</span>
         </span>
 
-        <span className="num shrink-0 text-sub text-muted">{entry.wcode}</span>
+        <span className="num shrink-0 text-sub text-secondary">{entry.wcode}</span>
 
         {entry.points_awarded > 0 ? (
-          <span className="num shrink-0 text-sub text-muted">+{entry.points_awarded}</span>
+          <span className="num shrink-0 text-sub text-secondary">+{entry.points_awarded}</span>
         ) : null}
 
         <span className="flex shrink-0 items-center gap-2">
           {!checkedIn && !readOnly ? (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="xs"
+              className="shrink-0"
               onClick={() => setManualOpen(true)}
               aria-label={`Mark ${entry.full_name} present manually`}
-              className="h-8 shrink-0 rounded-md border border-line px-2.5 text-sub font-medium text-ink"
             >
               Mark present
-            </button>
+            </Button>
           ) : null}
 
           {checkedIn && entry.checkin_source === 'manual' && !readOnly ? (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="xs"
+              className="shrink-0"
+              pending={undo.isPending}
+              pendingLabel="Removing"
               onClick={() => undo.mutate()}
-              disabled={undo.isPending}
               aria-label={`Remove manual check-in for ${entry.full_name}`}
-              className="h-8 shrink-0 px-1 text-sub text-muted disabled:opacity-60"
             >
               Undo
-            </button>
+            </Button>
           ) : null}
 
           {entry.can_award && !readOnly ? (
@@ -255,12 +255,12 @@ function StudentRow({
               type="button"
               onClick={() => setOpen(true)}
               aria-label={`Award points to ${entry.full_name}`}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-sm border border-line text-md text-ink transition-transform duration-140 ease-spring"
+              className="flex h-11 w-11 md:h-8 md:w-8 shrink-0 items-center justify-center rounded-sm border border-line text-md text-ink transition-transform duration-140 ease-spring"
             >
               +
             </button>
           ) : (
-            <span className="w-8 shrink-0" />
+            <span className="w-11 md:w-8 shrink-0" />
           )}
         </span>
 
@@ -322,32 +322,29 @@ function AwardSheet({
 
   const award = useMutation({
     mutationFn: () =>
-      post(`/sessions/${sessionId}/awards`, {
-        student_id: entry.student_id,
-        points,
-      }),
+awardRoomPoints(sessionId, entry.student_id, points),
     onSuccess: () => {
       setServerError(null)
       onOpenChange(false)
       void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
     },
     onError: (error) => {
-      setServerError(error instanceof ProblemError ? error.problem.detail : 'The award failed. Try again.')
+      setServerError(problemDetail(error, 'The award failed. Try again.'))
     },
   })
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-30 bg-ink/40" />
-        <Dialog.Content className="fixed inset-x-0 bottom-0 z-40 mx-auto max-w-[32rem] rounded-t-xl bg-surface p-6 shadow-lg">
-          <Dialog.Title className="text-md font-semibold text-ink">
-            {entry.full_name}
-          </Dialog.Title>
-          <Dialog.Description className="mt-1 text-sub text-muted">
-            {entry.wcode}
-            {entry.points_awarded > 0 ? ` · ${entry.points_awarded} points this class` : ''}
-          </Dialog.Description>
+    <BottomDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={entry.full_name}
+      description={
+        <>
+          {entry.wcode}
+          {entry.points_awarded > 0 ? ` · ${entry.points_awarded} points this class` : ''}
+        </>
+      }
+    >
 
           <div className="mt-6 flex items-center gap-3">
             <label htmlFor="points" className="text-sub font-medium text-ink">
@@ -360,9 +357,9 @@ function AwardSheet({
               max={remaining ?? 1000}
               value={points}
               onChange={(event) => setPoints(Number(event.target.value))}
-              className="num h-10 w-24 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
+              className="num h-11 md:h-10 w-24 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
             />
-            <p className="text-sub text-muted">
+            <p className="text-sub text-secondary">
               {remaining !== null ? `Up to ${remaining} more this class` : 'Maximum 1000 per award'}
             </p>
           </div>
@@ -374,24 +371,23 @@ function AwardSheet({
           ) : null}
 
           <div className="mt-8 flex items-center gap-3">
-            <button
-              type="button"
+            <Button
+              className="flex-1"
+              pending={award.isPending}
+              pendingLabel="Awarding"
+              disabled={points < 1}
               onClick={() => {
                 setServerError(null)
                 award.mutate()
               }}
-              disabled={award.isPending || points < 1}
-              className="h-10 flex-1 rounded-md bg-tealdeep text-base font-medium text-surface disabled:opacity-60"
             >
-              {award.isPending ? 'Awarding' : `Award ${points} points`}
-            </button>
-            <Dialog.Close className="h-10 rounded-md px-4 text-base text-muted">
-              Cancel
+              Award {points} points
+            </Button>
+            <Dialog.Close asChild>
+              <Button variant="quiet">Cancel</Button>
             </Dialog.Close>
           </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    </BottomDialog>
   )
 }
 
@@ -416,10 +412,7 @@ function ManualSheet({
 
   const mark = useMutation({
     mutationFn: () =>
-      post(`/sessions/${sessionId}/checkins/manual`, {
-        student_id: entry.student_id,
-        note: note.trim(),
-      }),
+manualRoomCheckIn(sessionId, entry.student_id, note.trim()),
     onSuccess: () => {
       setServerError(null)
       setNote('')
@@ -428,7 +421,7 @@ function ManualSheet({
     },
     onError: (err) => {
       setServerError(
-        err instanceof ProblemError ? err.problem.detail : 'The student could not be marked present. Try again.',
+        problemDetail(err, 'The student could not be marked present. Try again.')
       )
     },
   })
@@ -436,7 +429,7 @@ function ManualSheet({
   const ready = note.trim().length >= 3
 
   return (
-    <Dialog.Root
+    <BottomDialog
       open={open}
       onOpenChange={(next) => {
         onOpenChange(next)
@@ -445,17 +438,9 @@ function ManualSheet({
           setServerError(null)
         }
       }}
+      title={entry.full_name}
+      description={`${entry.wcode} · Manual check-in records attendance with your note. Class points are given separately with the + button.`}
     >
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-30 bg-ink/40" />
-        <Dialog.Content className="fixed inset-x-0 bottom-0 z-40 mx-auto max-w-[32rem] rounded-t-xl bg-surface p-6 shadow-lg">
-          <Dialog.Title className="text-md font-semibold text-ink">
-            {entry.full_name}
-          </Dialog.Title>
-          <Dialog.Description className="mt-1 text-sub text-muted">
-            {entry.wcode} · Manual check-in records attendance with your note. Class
-            points are given separately with the + button.
-          </Dialog.Description>
 
           <label htmlFor={`manual-note-${entry.student_id}`} className="mt-6 block text-sub font-medium text-ink">
             Why is this manual?
@@ -466,9 +451,9 @@ function ManualSheet({
             value={note}
             onChange={(event) => setNote(event.target.value)}
             placeholder="Phone battery dead"
-            className="mt-2 h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
+            className="mt-2 h-11 md:h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
           />
-          <p className="mt-2 text-sub text-muted">At least 3 characters. Kept in the audit history.</p>
+          <p className="mt-2 text-sub text-secondary">At least 3 characters. Kept in the audit history.</p>
 
           {serverError ? (
             <p role="alert" className="mt-4 text-sub text-red">
@@ -477,24 +462,23 @@ function ManualSheet({
           ) : null}
 
           <div className="mt-8 flex items-center gap-3">
-            <button
-              type="button"
+            <Button
+              className="flex-1"
+              pending={mark.isPending}
+              pendingLabel="Marking…"
+              disabled={!ready}
               onClick={() => {
                 setServerError(null)
                 mark.mutate()
               }}
-              disabled={mark.isPending || !ready}
-              className="h-10 flex-1 rounded-md bg-tealdeep text-base font-medium text-surface disabled:opacity-60"
             >
-              {mark.isPending ? 'Marking…' : 'Mark present'}
-            </button>
-            <Dialog.Close className="h-10 rounded-md px-4 text-base text-muted">
-              Cancel
+              Mark present
+            </Button>
+            <Dialog.Close asChild>
+              <Button variant="quiet">Cancel</Button>
             </Dialog.Close>
           </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    </BottomDialog>
   )
 }
 
@@ -526,8 +510,25 @@ function QrPanel({
   }, [expiresAt])
 
   const rotate = useMutation({
-    mutationFn: () => post(`/sessions/${sessionId}/qr/rotate`),
+    mutationFn: () => rotateRoomQR(sessionId),
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
+    },
+    // A refused rotation resyncs from the server (the panel then shows
+    // the finished state) instead of leaving a stale code on screen.
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
+    },
+  })
+
+  // Restart on its own mutation: the exhausted panel's one button must
+  // reset the cycle, show pending while it does, and never double-fire.
+  const restart = useMutation({
+    mutationFn: () => restartRoomQR(sessionId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
+    },
+    onError: () => {
       void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
     },
   })
@@ -548,23 +549,19 @@ function QrPanel({
     return (
       <div className="flex flex-col items-center justify-center rounded-xl border border-line bg-surface p-8 text-center">
         <p className="text-md font-medium text-ink">This code has finished its cycle</p>
-        <p className="mt-1 text-sub text-muted">
+        <p className="mt-1 text-sub text-secondary">
           The room is still open. Start a new cycle when the class is ready.
         </p>
-        <button
-          type="button"
-          onClick={() => rotateRef.current()}
-          className="mt-6 h-10 rounded-md bg-tealdeep px-4 text-base font-medium text-surface"
-        >
+        <Button className="mt-6" pending={restart.isPending} pendingLabel="Starting…" onClick={() => restart.mutate()}>
           Start a new code
-        </button>
+        </Button>
       </div>
     )
   }
 
   return (
     <div className="flex flex-col items-center rounded-xl border border-line bg-surface p-8">
-      <p className="text-sub text-muted">{rotation > 0 ? 'Scan to check in' : 'Scan to check in'}</p>
+      <p className="text-sub text-secondary">{rotation > 0 ? 'Scan to check in' : 'Scan to check in'}</p>
 
       <div className="mt-4 flex w-full justify-center">
         <div
@@ -581,12 +578,12 @@ function QrPanel({
         className="mt-6 h-0.5 w-full max-w-[20rem] overflow-hidden rounded-full bg-line"
       >
         <div
-          className="h-full bg-teal transition-[width] duration-200 ease-linear"
-          style={{ width: `${Math.max(0, Math.min(100, (remaining / 45) * 100))}%` }}
+          className="h-full w-full origin-left bg-teal transition-transform duration-200 ease-linear"
+          style={{ transform: `scaleX(${Math.max(0, Math.min(1, remaining / 45))})` }}
         />
       </div>
 
-      <p className="num mt-2 text-sub text-muted">
+      <p className="num mt-2 text-sub text-secondary">
         {remaining > 0 ? `New code in ${formatSeconds(remaining)}` : 'Getting a new code'}
       </p>
 
@@ -594,9 +591,10 @@ function QrPanel({
         type="button"
         onClick={() => rotateRef.current()}
         disabled={rotate.isPending}
-        className="mt-4 text-sub text-tealdeep disabled:opacity-60"
+        aria-busy={rotate.isPending}
+        className={`mt-2 -mx-2 px-2 ${textLinkClass} disabled:opacity-60`}
       >
-        Show a new code now
+        {rotate.isPending ? 'Getting a new code…' : 'Show a new code now'}
       </button>
     </div>
   )
@@ -604,7 +602,7 @@ function QrPanel({
 
 function ConnectionState({ online }: { online: boolean }) {
   return (
-    <span className="flex items-center gap-1.5 text-sub text-muted">
+    <span className="flex items-center gap-1.5 text-sub text-secondary">
       <span
         aria-hidden="true"
         className={['h-1.5 w-1.5 rounded-full', online ? 'bg-teal' : 'bg-muted'].join(' ')}
@@ -700,6 +698,13 @@ function useRoomStream(sessionId: number, enabled: boolean) {
       void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
     })
 
+    // A resync event means this stream missed events it cannot replay
+    // (server restart, evicted gap): patching is no longer sound, so
+    // refetch the room's authoritative state.
+    source.addEventListener('resync', () => {
+      void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
+    })
+
     // EventSource reconnects itself. While it is down, the query falls back to
     // a slow poll and the connection chip says so.
     source.onerror = () => {
@@ -763,26 +768,21 @@ function OpenRoomButton({ sessionId, label }: { sessionId: number; label: string
   const [error, setError] = useState<string | null>(null)
 
   const open = useMutation({
-    mutationFn: () => post<Room>(`/sessions/${sessionId}/open`),
+    mutationFn: () => openRoom(sessionId),
     onSuccess: (data) => {
       setError(null)
       queryClient.setQueryData(qk.room(sessionId), data)
     },
     onError: (err) => {
-      setError(err instanceof ProblemError ? err.problem.detail : 'The class could not open. Try again.')
+      setError(problemDetail(err, 'The class could not open. Try again.'))
     },
   })
 
   return (
     <div className="mt-6">
-      <button
-        type="button"
-        onClick={() => open.mutate()}
-        disabled={open.isPending}
-        className="h-11 rounded-md bg-tealdeep px-5 text-base font-medium text-surface disabled:opacity-60"
-      >
-        {open.isPending ? 'Opening' : label}
-      </button>
+      <Button size="lg" pending={open.isPending} pendingLabel="Opening" onClick={() => open.mutate()}>
+        {label}
+      </Button>
       {error ? (
         <p role="alert" className="mt-3 text-sub text-red">
           {error}

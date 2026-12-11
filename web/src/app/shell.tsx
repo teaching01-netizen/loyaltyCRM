@@ -1,18 +1,36 @@
-import { NavLink, Navigate, Outlet, ScrollRestoration } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { NavLink, Navigate, Outlet, ScrollRestoration, useLocation, useNavigationType } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { meQuery } from '../shared/api/me'
+import { meQuery, signOutStaff } from '../shared/api/ops/session'
 import type { Permission } from '../shared/api/types'
 import { WarwickLogo, WarwickMark } from '../shared/ui/student'
+import { Button } from '../shared/ui/button'
+import { TextLink } from '../shared/ui/link'
 
-// The shell is a sidebar. A top bar could hold two destinations; it cannot hold
-// the admin surfaces without becoming a menu of six, so the navigation is
-// vertical and grouped by what the work is.
-//
-// The sidebar is a material: one translucent panel that content scrolls beside.
-// Active is deep-teal text at weight 500, no fill and no pill.
+// The staff shell, dressed like the source Warwick admin: a charcoal
+// icon rail (70px, expands to 220px from the top-bar toggle) and a white
+// top bar with the institute mark. Content is the white page itself —
+// panels are defined by their borders, not by shadows on grey.
 export function AppShell() {
   const me = useQuery(meQuery)
   const can = (p: Permission) => me.data?.permissions.includes(p) ?? false
+  const location = useLocation()
+  const navigationType = useNavigationType()
+  const mainRef = useRef<HTMLElement>(null)
+  const [expanded, setExpanded] = useState(false)
+
+  // Push navigations land focus on the page heading, matching the student
+  // shell: keyboard and screen-reader users start at the new page, not at
+  // the sidebar link they pressed. Back/forward (POP) restores scroll
+  // instead and never steals focus.
+  useEffect(() => {
+    if (navigationType !== 'PUSH') return
+    const main = mainRef.current
+    if (!main) return
+    const heading = main.querySelector<HTMLElement>('h1') ?? main
+    heading.tabIndex = -1
+    heading.focus({ preventScroll: true })
+  }, [location.pathname, navigationType])
 
   // A signed-out visitor on a staff route belongs at the staff door, not in a
   // shell with no navigation.
@@ -23,84 +41,123 @@ export function AppShell() {
   return (
     <div className="flex min-h-[100dvh] bg-canvas">
       <ScrollRestoration />
-      <aside className="sticky top-0 hidden h-[100dvh] w-[13.5rem] shrink-0 flex-col border-r border-line bg-canvas/80 px-3 pb-4 pt-4 backdrop-blur-xl backdrop-saturate-150 md:flex">
-        <div className="px-1.5 pb-1">
-          <WarwickLogo className="h-6 w-auto" />
-        </div>
+      <aside
+        className={[
+          'sticky top-0 hidden h-[100dvh] shrink-0 flex-col bg-rail text-white transition-[width] duration-[260ms] ease-spring md:flex',
+          expanded ? 'w-[220px]' : 'w-[70px]',
+        ].join(' ')}
+      >
+        {expanded ? (
+          <div className="px-5 pb-2 pt-4">
+            <WarwickLogo className="h-6 w-auto [filter:brightness(0)_invert(1)]" />
+          </div>
+        ) : null}
 
-        <NavLink
-          to="/courses"
-          className="mt-2 rounded-md px-3 py-1.5 text-md font-semibold text-ink outline-none"
-        >
-          Check-in
-        </NavLink>
+        {/* Order follows the source Warwick admin: Class Attendance,
+            Courses, Campaigns, Students, Rewards, Points, Security.
+            Sign out stays last in the top bar identity block. */}
+        <nav aria-label="Main" className="mt-1 flex flex-1 flex-col overflow-y-auto">
+          <RailItem to="/courses" end expanded={expanded} label="Class Attendance" icon={<GridIcon />} />
 
-        <nav aria-label="Main" className="mt-6 flex flex-1 flex-col gap-6 overflow-y-auto">
-          <Group label="Attendance">
-            <Item to="/courses" end icon={<GridIcon />}>
-              Courses
-            </Item>
-          </Group>
-
-          {can('reward') || can('redemption') ? (
-            <Group label="Rewards">
-              {can('reward') ? (
-                <Item to="/rewards" end icon={<GiftIcon />}>
-                  Rewards
-                </Item>
-              ) : null}
-              {can('redemption') ? (
-                <Item to="/rewards/redemptions" icon={<InboxIcon />}>
-                  Redemptions
-                </Item>
-              ) : null}
-            </Group>
-          ) : null}
-
-          {can('course') || can('campaign') || can('student') || can('administrator') ? (
-            <Group label="Admin">
+          {can('course') || can('campaign') || can('student') ? (
+            <RailGroup label="Admin" expanded={expanded}>
               {can('course') ? (
-                <Item to="/admin/courses" icon={<LayersIcon />}>
-                  Courses
-                </Item>
+                <RailItem to="/admin/courses" expanded={expanded} label="Courses" icon={<LayersIcon />} />
               ) : null}
               {can('campaign') ? (
-                <Item to="/admin/campaigns" icon={<RuleIcon />}>
-                  Campaigns
-                </Item>
+                <RailItem to="/admin/campaigns" expanded={expanded} label="Campaigns" icon={<RuleIcon />} />
               ) : null}
               {can('student') ? (
-                <Item to="/admin/students" icon={<PeopleIcon />}>
-                  Students
-                </Item>
+                <RailItem to="/admin/students" expanded={expanded} label="Students" icon={<PeopleIcon />} />
               ) : null}
+            </RailGroup>
+          ) : null}
+
+          {can('reward') || can('redemption') ? (
+            <RailGroup label="Rewards" expanded={expanded}>
+              {can('reward') ? (
+                <RailItem to="/rewards" end expanded={expanded} label="Rewards" icon={<GiftIcon />} />
+              ) : null}
+              {can('redemption') ? (
+                <RailItem to="/rewards/redemptions" expanded={expanded} label="Redemptions" icon={<InboxIcon />} />
+              ) : null}
+            </RailGroup>
+          ) : null}
+
+          {can('point') ? (
+            <RailGroup label="Points" expanded={expanded}>
+              <RailItem to="/points" expanded={expanded} label="Movement" icon={<RuleIcon />} />
+            </RailGroup>
+          ) : null}
+
+          {can('administrator') ? (
+            <RailGroup label="Data" expanded={expanded}>
+              <RailItem to="/admin/migration" expanded={expanded} label="Migration & sync" icon={<RuleIcon />} />
+            </RailGroup>
+          ) : null}
+
+          {can('role_permission') || can('administrator') ? (
+            <RailGroup label="Security" expanded={expanded}>
               {can('role_permission') ? (
-                <Item to="/admin/roles" icon={<ShieldIcon />}>
-                  Roles
-                </Item>
+                <RailItem to="/admin/roles" expanded={expanded} label="Roles" icon={<ShieldIcon />} />
               ) : null}
               {can('administrator') ? (
-                <Item to="/admin/audit" icon={<RuleIcon />}>
-                  Audit
-                </Item>
+                <RailItem to="/admin/audit" expanded={expanded} label="Audit" icon={<RuleIcon />} />
               ) : null}
               {can('administrator') ? (
-                <Item to="/admin/staff" icon={<ShieldIcon />}>
-                  Staff
-                </Item>
+                <RailItem to="/admin/staff" expanded={expanded} label="Staff" icon={<ShieldIcon />} />
               ) : null}
-            </Group>
+            </RailGroup>
           ) : null}
         </nav>
 
-        {me.data ? <Account fullName={me.data.full_name} csrf={me.data.csrf_token} role={me.data.role} /> : null}
+        <p className={['py-3 text-[11px] text-white/40', expanded ? 'px-5' : 'text-center'].join(' ')}>
+          V 1.0.0
+        </p>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
         <MobileBar can={can} />
 
-        <main className="min-w-0 flex-1 px-6 pb-24 pt-6 md:px-10 md:pt-8">
-          <div className="mx-auto max-w-[64rem]">
+        <header className="sticky top-0 z-header hidden h-[54px] items-center gap-4 border-b border-line bg-surface px-5 md:flex">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={expanded ? 'Collapse navigation' : 'Expand navigation'}
+            onClick={() => setExpanded((v) => !v)}
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-sm border border-line text-muted hover:border-muted transition-[color,background-color,border-color,opacity,transform] hover:text-ink"
+          >
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <path d="M2 4h14M2 9h14M2 14h14" />
+            </svg>
+          </button>
+          <WarwickLogo className="h-6 w-auto" />
+          <div className="flex-1" />
+          {me.data ? (
+            <div className="flex items-center gap-4">
+              <div className="hidden text-right lg:block">
+                <p className="text-sub font-medium leading-tight text-ink">{me.data.full_name}</p>
+                <p className="text-xs leading-tight text-secondary">{me.data.role}</p>
+              </div>
+              <TextLink to="/account">Sessions</TextLink>
+              <form
+                action="/api/v1/auth/logout"
+                method="post"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void signOutStaff().then(() => window.location.assign('/login'))
+                }}
+              >
+                <Button type="submit" variant="secondary" size="xs">
+                  Sign out
+                </Button>
+              </form>
+            </div>
+          ) : null}
+        </header>
+
+        <main ref={mainRef} className="min-w-0 flex-1 bg-surface px-6 pb-24 pt-6 md:px-10 md:pt-8">
+          <div className="mx-auto max-w-content">
             <Outlet />
           </div>
         </main>
@@ -109,45 +166,105 @@ export function AppShell() {
   )
 }
 
-// MobileBar is the same destinations as a horizontal strip, where a 13.5rem
-// sidebar would leave nothing for the content.
+// RailItem is one destination in the charcoal rail. Collapsed it is the
+// source's icon-only row (52px, white icon, label in the tooltip and the
+// accessible name); expanded it gains its label. Active is the source's
+// white wash with a white left bar.
+function RailItem({
+  to,
+  end,
+  icon,
+  label,
+  expanded,
+}: {
+  to: string
+  end?: boolean
+  icon?: React.ReactNode
+  label: string
+  expanded: boolean
+}) {
+  return (
+    <NavLink
+      to={to}
+      end={end}
+      aria-label={label}
+      title={label}
+      className={({ isActive }) =>
+        [
+          'flex h-[52px] shrink-0 items-center gap-3 border-l-4 text-white transition-[color,background-color,border-color,opacity,transform] duration-140',
+          expanded ? 'justify-start pl-4 pr-3' : 'justify-center px-0',
+          isActive
+            ? 'border-white/80 bg-railactive font-semibold'
+            : 'border-transparent text-railtxt hover:bg-white/10 hover:text-white active:bg-white/20',
+        ].join(' ')
+      }
+    >
+      <span aria-hidden="true" className="flex shrink-0 items-center [&>svg]:h-5 [&>svg]:w-5">
+        {icon}
+      </span>
+      {expanded ? <span className="truncate text-[13px] font-semibold animate-fade-in">{label}</span> : null}
+    </NavLink>
+  )
+}
+
+function RailGroup({
+  label,
+  expanded,
+  children,
+}: {
+  label: string
+  expanded: boolean
+  children: React.ReactNode
+}) {
+  return (
+    <div className="mt-2">
+      {expanded ? (
+        <p className="px-5 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wide text-white/40 animate-fade-in">{label}</p>
+      ) : null}
+      {children}
+    </div>
+  )
+}
+
+// MobileBar is the same destinations as a horizontal strip under the
+// institute mark, where a 70px rail would leave nothing for content.
 function MobileBar({ can }: { can: (p: Permission) => boolean }) {
   return (
-    <header className="sticky top-0 z-20 w-full border-b border-line bg-canvas/80 backdrop-blur-xl backdrop-saturate-150 md:hidden">
-      <div className="flex h-12 items-center gap-1 overflow-x-auto px-3">
+    <header className="sticky top-0 z-header w-full border-b border-line bg-surface md:hidden">
+      <div className="flex h-12 items-center gap-1 px-3">
         <WarwickMark className="mr-1 h-4 w-auto shrink-0" />
         <NavLink to="/courses" className="mr-1 shrink-0 text-sub font-semibold text-ink">
           Check-in
         </NavLink>
-        <Item to="/courses" end compact>
-          Courses
-        </Item>
-        {can('reward') ? (
-          <Item to="/rewards" end compact>
-            Rewards
-          </Item>
-        ) : null}
-        {can('redemption') ? (
-          <Item to="/rewards/redemptions" compact>
-            Redemptions
-          </Item>
-        ) : null}
-        {can('course') || can('campaign') || can('student') ? (
-          <Item to="/admin/courses" compact>
-            Admin
-          </Item>
-        ) : null}
+        <nav aria-label="Main" className="min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <ul className="flex list-none items-center gap-1 [&>li]:list-none">
+            <Item to="/courses" end compact>
+              Class Attendance
+            </Item>
+            {can('course') || can('campaign') || can('student') ? (
+              <Item to="/admin/courses" compact>
+                Admin
+              </Item>
+            ) : null}
+            {can('reward') ? (
+              <Item to="/rewards" end compact>
+                Rewards
+              </Item>
+            ) : null}
+            {can('redemption') ? (
+              <Item to="/rewards/redemptions" compact>
+                Redemptions
+              </Item>
+            ) : null}
+            {can('point') ? (
+              <Item to="/points" compact>
+                Points
+              </Item>
+            ) : null}
+          </ul>
+        </nav>
       </div>
     </header>
-  )
-}
-
-function Group({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <p className="px-3 pb-1.5 text-xs font-medium uppercase tracking-wide text-muted">{label}</p>
-      <ul className="flex flex-col gap-0.5">{children}</ul>
-    </div>
   )
 }
 
@@ -171,9 +288,9 @@ function Item({
         end={end}
         className={({ isActive }) =>
           [
-            'flex items-center gap-2.5 rounded-md text-sub transition-colors duration-140',
-            compact ? 'h-8 shrink-0 px-2.5' : 'h-9 px-3',
-            isActive ? 'font-medium text-tealdeep' : 'text-body hover:text-ink',
+            'flex items-center gap-2.5 whitespace-nowrap rounded-md text-sub active:bg-subtle transition-[color,background-color,border-color,opacity,transform] duration-140',
+            compact ? 'h-11 shrink-0 px-3' : 'h-9 px-3',
+            isActive ? 'bg-tealsoft font-semibold text-tealdeep' : 'text-body hover:text-ink',
           ].join(' ')
         }
       >
@@ -188,43 +305,9 @@ function Item({
   )
 }
 
-function Account({ fullName, role, csrf }: { fullName: string; role: string; csrf: string }) {
-  return (
-    <div className="mt-4 border-t border-line pt-3">
-      <p className="truncate px-3 text-sub font-medium text-ink">{fullName}</p>
-      <p className="truncate px-3 text-xs text-muted">{role}</p>
-      <a
-        href="/account"
-        className="mt-1 flex h-8 w-full items-center rounded-md px-3 text-sub text-muted transition-colors duration-140 hover:text-ink"
-      >
-        Sessions
-      </a>
-      <form
-        action="/api/v1/auth/logout"
-        method="post"
-        onSubmit={(event) => {
-          event.preventDefault()
-          fetch('/api/v1/auth/logout', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'X-CSRF-Token': csrf },
-          }).then(() => window.location.assign('/login'))
-        }}
-      >
-        <button
-          type="submit"
-          className="mt-1 flex h-8 w-full items-center rounded-md px-3 text-sub text-muted transition-colors duration-140 hover:text-ink"
-        >
-          Sign out
-        </button>
-      </form>
-    </div>
-  )
-}
-
 function GridIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
       <rect x="2" y="2" width="5" height="5" rx="1.2" />
       <rect x="9" y="2" width="5" height="5" rx="1.2" />
       <rect x="2" y="9" width="5" height="5" rx="1.2" />
@@ -235,17 +318,15 @@ function GridIcon() {
 
 function GiftIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
-      <rect x="2" y="6" width="12" height="8" rx="1.2" />
-      <path d="M2 9h12M8 6v8" />
-      <path d="M8 6S6.8 2.4 5.2 2.8C4 3.1 4 5 5.6 5.4 6.6 5.7 8 6 8 6zM8 6s1.2-3.6 2.8-3.2C12 3.1 12 5 10.4 5.4 9.4 5.7 8 6 8 6z" />
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path d="M2 6h12v2H2zM3 8h10v5H3zM8 6v7M8 6S6.8 2.4 5.2 2.8C4 3.1 4 5 5.6 5.4 6.6 5.7 8 6 8 6zm0 0s1.2-3.6 2.8-3.2C12 3.1 12 5 10.4 5.4 8.6 5.7 8 6 8 6z" />
     </svg>
   )
 }
 
 function InboxIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
       <path d="M2 9.5V13a1 1 0 001 1h10a1 1 0 001-1V9.5" />
       <path d="M2 9.5h3.2l.9 1.7h3.8l.9-1.7H14" />
       <path d="M3.4 9.5L5 2.6h6l1.6 6.9" />
@@ -255,7 +336,7 @@ function InboxIcon() {
 
 function LayersIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
       <path d="M8 2l6 3-6 3-6-3 6-3z" />
       <path d="M2 8l6 3 6-3M2 11l6 3 6-3" />
     </svg>
@@ -264,7 +345,7 @@ function LayersIcon() {
 
 function RuleIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
       <path d="M3 4h10M3 8h6M3 12h8" />
       <circle cx="12" cy="8" r="1.6" />
     </svg>
@@ -273,7 +354,7 @@ function RuleIcon() {
 
 function PeopleIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
       <circle cx="6" cy="5.5" r="2.4" />
       <path d="M1.8 13.2c0-2.1 1.9-3.4 4.2-3.4s4.2 1.3 4.2 3.4" />
       <path d="M11 3.4a2.4 2.4 0 010 4.6M12 9.9c1.3.4 2.2 1.5 2.2 3.3" />
@@ -283,7 +364,7 @@ function PeopleIcon() {
 
 function ShieldIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
       <path d="M8 1.8l5 1.6v4.2c0 3.1-2.1 5.6-5 6.6-2.9-1-5-3.5-5-6.6V3.4l5-1.6z" />
       <path d="M6.1 7.8l1.4 1.4 2.5-2.6" />
     </svg>

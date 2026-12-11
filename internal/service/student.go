@@ -1,14 +1,7 @@
-// Package service: the student surface.
-//
-// A student is not a staff member with fewer permissions. They prove a W-code
-// once, get a capability, and then browse, spend and cancel. A scan lasts one
-// class; a login is remembered on the device. Nothing here can read a roster,
-// award points or reach a staff route.
 package service
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"time"
 
@@ -16,110 +9,42 @@ import (
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
-	"github.com/warwick/checkin/internal/qr"
 	"github.com/warwick/checkin/internal/store"
 )
 
-// Student is the student-side use cases.
-type Student struct {
-	students   *store.Students
-	sessions   *store.StudentSessions
-	rewards    *store.Rewards
-	attend     *store.Attendance
-	attendance *Attendance
-	points     *store.Points
-	courses    *store.Courses
-	db         *store.Store
-	qr         *qr.Generator
-	audit      *Audit
-	ledger     *Ledger
-	now        func() time.Time
-	scanTTL    time.Duration
-	loginIdle  time.Duration
-	loginMax   time.Duration
-	limiter    *loginLimiter
-}
-
-// NewStudent wires the surface. A scan is a 30-minute capability and stays
-// fixed; a login is remembered for loginIdle, refreshed on use, and can never
-// outlive loginMax. The three numbers are passed in so the product decision is
-// one line in cmd/api rather than a constant buried here.
-func NewStudent(db *store.Store, gen *qr.Generator, attendance *Attendance, scanTTL, loginIdle, loginMax time.Duration, ledger *Ledger) *Student {
-	return &Student{
-		students:   store.NewStudents(db.Pool()),
-		sessions:   store.NewStudentSessions(db.Pool()),
-		rewards:    store.NewRewards(db.Pool()),
-		attend:     store.NewAttendance(db.Pool()),
-		attendance: attendance,
-		points:     store.NewPoints(db.Pool()),
-		courses:    store.NewCourses(db.Pool()),
-		db:         db,
-		qr:         gen,
-		audit:      NewAudit(db),
-		ledger:     ledger,
-		now:        time.Now,
-		scanTTL:    scanTTL,
-		loginIdle:  loginIdle,
-		loginMax:   loginMax,
-		limiter:    newLoginLimiter(time.Now),
-	}
-}
-
-// Login signs a student in with a number and a phone, which is the identity the
-// school already holds: no password to invent, reset or forget. It is the door
-// a student keeps, so the session is remembered on the device rather than
-// expiring with a class period: it slides on use until the student signs out or
-// the five-year cap arrives.
+// Student is the student pocket reads and spends: home, course detail,
+// catalogue, redeem, cancel, and the student's own profile. It consumes an
+// already-proven Student — proving identity (issue, resolve, renew, revoke)
+// is the Capability module's job, in capability.go.
 //
-// One message for every failure, because two would let a stranger learn which
-// number exists by reading which answer came back.
-func (s *Student) Login(ctx context.Context, wcode, phone, ip, userAgent string) (Identified, error) {
-	if !s.limiter.Allow(ip, domain.NormalizeWCode(wcode)) {
-		return Identified{}, errs.RateLimited()
-	}
+// A student is not a staff member with fewer permissions. Nothing here can
+// read a roster, award points or reach a staff route.
+type Student struct {
+	students *store.Students
+	rewards  *store.Rewards
+	attend   *store.Attendance
+	points   *store.Points
+	courses  *store.Courses
+	ledger   *Ledger
+	now      func() time.Time
+}
 
-	wcode = domain.NormalizeWCode(wcode)
-	if !domain.ValidWCode(wcode) {
-		return Identified{}, errs.FieldValidation("wcode", "เลขนักเรียนไม่ถูกต้อง")
+// NewStudent wires the pocket module. now may be nil, meaning the real
+// clock; tests pass a fake so term-progress dates are asserted against time
+// itself.
+func NewStudent(db *store.Store, ledger *Ledger, now func() time.Time) *Student {
+	if now == nil {
+		now = time.Now
 	}
-
-	digits := strings.NewReplacer("-", "", " ", "", "(", "", ")", "").Replace(phone)
-	if len(digits) != 10 {
-		return Identified{}, errs.FieldValidation("phone", "เบอร์มือถือต้องมี 10 หลัก")
+	return &Student{
+		students: store.NewStudents(db.Pool()),
+		rewards:  store.NewRewards(db.Pool()),
+		attend:   store.NewAttendance(db.Pool()),
+		points:   store.NewPoints(db.Pool()),
+		courses:  store.NewCourses(db.Pool()),
+		ledger:   ledger,
+		now:      now,
 	}
-
-	student, err := s.students.ByWCode(ctx, wcode)
-	if err != nil {
-		if store.IsNotFound(err) {
-			return Identified{}, errs.BadCredentials()
-		}
-		return Identified{}, errs.Internal(err)
-	}
-	// Either the student's own phone or a parent's, because the phone in a
-	// student's hand is often the one the school holds for their parent.
-	if student.Phone != digits && student.ParentPhone != digits {
-		return Identified{}, errs.BadCredentials()
-	}
-	if !student.IsActive {
-		return Identified{}, errs.Terminated()
-	}
-	if s.accountExpired(student) {
-		return Identified{}, errs.AccountExpired()
-	}
-
-	identified, err := s.newSession(ctx, store.SessionLogin, student.ID, ip, userAgent)
-	if err != nil {
-		return Identified{}, err
-	}
-
-	// A login is a new device credential. Retire the scan capability this
-	// browser was holding rather than leaving a second live row beside it.
-	// Best effort: a stale scan row dies in half an hour anyway, and refusing
-	// the login over its cleanup would be the worse failure.
-	_, _ = s.sessions.DeleteForStudent(ctx, student.ID, store.SessionScan)
-
-	identified.Student = student
-	return identified, nil
 }
 
 // Class is one class as one student sees it.
@@ -136,10 +61,46 @@ type Class struct {
 }
 
 // Home is the student's own page when they are signed in: who they are, their
-// credit, and the classes they can walk into.
+// credit, the classes they can walk into, and a per-course summary of the
+// whole term (progress, attendance states, next session) for course cards.
 type Home struct {
 	Student domain.Student
 	Classes []Class
+	Courses []HomeCourse
+}
+
+// HomeCourse is one enrolled course as Home renders it: identity, teacher,
+// cycle, server-counted progress, one attendance state per countable
+// session (seq order, cancelled excluded), and the next session to come.
+type HomeCourse struct {
+	CourseID     int64
+	CourseName   string
+	TeacherName  string
+	StartsOn     time.Time
+	EndsOn       time.Time
+	Attended     int32
+	Held         int32
+	Upcoming     int32
+	PointsEarned int32
+	Attendance   []HomeAttendance
+	Next         *HomeNext
+}
+
+// HomeAttendance is one countable session's state for this student.
+type HomeAttendance struct {
+	Seq   int16
+	State string // attended | missed | upcoming | live
+}
+
+// HomeNext is the earliest live-or-upcoming session of a course.
+type HomeNext struct {
+	SessionID   int64
+	Seq         int16
+	SessionName string
+	StartsAt    *time.Time
+	Points      int32
+	Status      string
+	CheckedIn   bool
 }
 
 // Home returns the signed-in student's classes, live first.
@@ -149,7 +110,7 @@ func (s *Student) Home(ctx context.Context, student domain.Student) (Home, error
 		return Home{}, errs.Internal(err)
 	}
 
-	// Balance arrived on student: Authenticate's session resolve already
+	// Balance arrived on student: Capability.Resolve's session lookup already
 	// joined point_balances for this very request, so Home does not spend a
 	// second query re-reading a number it was handed.
 
@@ -168,7 +129,104 @@ func (s *Student) Home(ctx context.Context, student domain.Student) (Home, error
 		})
 	}
 
-	return Home{Student: student, Classes: classes}, nil
+	courses, err := s.homeCourses(ctx, student.ID)
+	if err != nil {
+		return Home{}, errs.Internal(err)
+	}
+
+	return Home{Student: student, Classes: classes, Courses: courses}, nil
+}
+
+// sessionHeld classifies a session for term progress, the one rule every
+// screen shares: held means it has started by now (live, closed, or a
+// scheduled start that has passed); upcoming is the rest; cancelled is
+// neither — the meeting is not happening.
+func sessionHeld(status domain.SessionStatus, startsAt *time.Time, now time.Time) (held, upcoming bool) {
+	switch {
+	case status == domain.StatusCancelled:
+		return false, false
+	case status == domain.StatusLive || status == domain.StatusClosed ||
+		(startsAt != nil && !startsAt.After(now)):
+		return true, false
+	default:
+		return false, true
+	}
+}
+
+// homeCourses aggregates the per-session summary rows into one HomeCourse
+// per enrolled course, counting with the same rules as CourseDetail.
+func (s *Student) homeCourses(ctx context.Context, studentID uuid.UUID) ([]HomeCourse, error) {
+	rows, err := s.attend.HomeCourseSummaries(ctx, studentID)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	courses := make([]HomeCourse, 0, 4)
+	index := map[int64]int{}
+	for _, row := range rows {
+		i, ok := index[row.CourseID]
+		if !ok {
+			courses = append(courses, HomeCourse{
+				CourseID: row.CourseID, CourseName: row.CourseName,
+				TeacherName: row.TeacherName, StartsOn: row.StartsOn, EndsOn: row.EndsOn,
+				Attendance: make([]HomeAttendance, 0, 12),
+			})
+			i = len(courses) - 1
+			index[row.CourseID] = i
+		}
+		if row.SessionID == 0 {
+			continue // enrolled course with no sessions yet
+		}
+		c := &courses[i]
+		if row.CheckedIn {
+			c.Attended++
+		}
+		c.PointsEarned += row.PointsEarned
+		held, upcoming := sessionHeld(row.Status, row.StartsAt, now)
+		switch {
+		case held:
+			c.Held++
+		case upcoming:
+			c.Upcoming++
+		}
+		if row.Status != domain.StatusCancelled {
+			state := "upcoming"
+			switch {
+			case row.Status == domain.StatusLive:
+				state = "live"
+			case held && row.CheckedIn:
+				state = "attended"
+			case held:
+				state = "missed"
+			}
+			c.Attendance = append(c.Attendance, HomeAttendance{Seq: row.Seq, State: state})
+		}
+		if row.Status == domain.StatusLive || (row.Status == domain.StatusScheduled && upcoming) {
+			cand := &HomeNext{
+				SessionID: row.SessionID, Seq: row.Seq, SessionName: row.SessionName,
+				StartsAt: row.StartsAt, Points: row.Points,
+				Status: string(row.Status), CheckedIn: row.CheckedIn,
+			}
+			if c.Next == nil || nextIsEarlier(cand, row.Seq, c.Next) {
+				c.Next = cand
+			}
+		}
+	}
+	return courses, nil
+}
+
+// nextIsEarlier orders next-session candidates: dated sessions by start,
+// undated after dated, ties by seq (the stored seq rides the candidate's
+// predecessor comparison through row order, so equal starts keep the
+// first-seen — lowest seq — candidate).
+func nextIsEarlier(cand *HomeNext, _ int16, current *HomeNext) bool {
+	if cand.StartsAt == nil {
+		return false
+	}
+	if current.StartsAt == nil {
+		return true
+	}
+	return cand.StartsAt.Before(*current.StartsAt)
 }
 
 // CourseDetailSession is one session of one course as an enrolled student
@@ -248,192 +306,15 @@ func (s *Student) CourseDetail(ctx context.Context, student domain.Student, cour
 			detail.Progress.Attended++
 		}
 		detail.Progress.PointsEarned += row.PointsEarned
+		held, upcoming := sessionHeld(row.Status, row.StartsAt, now)
 		switch {
-		case row.Status == domain.StatusCancelled:
-			// Neither held nor upcoming: the meeting is not happening.
-		case row.Status == domain.StatusLive || row.Status == domain.StatusClosed ||
-			(row.StartsAt != nil && !row.StartsAt.After(now)):
+		case held:
 			detail.Progress.Held++
-		default:
+		case upcoming:
 			detail.Progress.Upcoming++
 		}
 	}
 	return detail, nil
-}
-
-// Identified is what a student gets after proving their number: the raw token
-// for the cookie, never the hash that is stored.
-type Identified struct {
-	Token     string
-	Kind      string
-	Student   domain.Student
-	ExpiresAt time.Time
-}
-
-// Identify verifies a W-code against the session the token points at, then issues
-// a student capability. It refuses a terminated student, an expired account and
-// a student who is not on that course.
-//
-// reuseToken is the cookie this browser already holds. When it belongs to the
-// same student, the existing session is returned instead of minting a second
-// row: a scan must never shorten a login, and it must not leave an orphan
-// capability behind either.
-func (s *Student) Identify(ctx context.Context, token, wcode, ip, userAgent, reuseToken string) (Identified, error) {
-	tok, err := s.qr.Verify(token, s.now())
-	if err != nil {
-		return Identified{}, err
-	}
-
-	session, err := s.courses.SessionByID(ctx, tok.SessionID)
-	if err != nil {
-		if store.IsNotFound(err) {
-			return Identified{}, errs.InvalidToken()
-		}
-		return Identified{}, errs.Internal(err)
-	}
-	// A closed class accepts nothing, including an identification. The code may
-	// still be inside its own TTL, so the class is what decides.
-	if !session.IsOpen() {
-		return Identified{}, errs.SessionClosed()
-	}
-
-	wcode = domain.NormalizeWCode(wcode)
-	if !domain.ValidWCode(wcode) {
-		return Identified{}, errs.FieldValidation("wcode", "That student number is not valid.")
-	}
-
-	student, err := s.students.ByWCode(ctx, wcode)
-	if err != nil {
-		if store.IsNotFound(err) {
-			return Identified{}, errs.NotEnrolled()
-		}
-		return Identified{}, errs.Internal(err)
-	}
-	if !student.IsActive {
-		return Identified{}, errs.Terminated()
-	}
-	if s.accountExpired(student) {
-		return Identified{}, errs.AccountExpired()
-	}
-
-	enrolled, err := s.students.IsEnrolled(ctx, session.CourseID, student.ID)
-	if err != nil {
-		return Identified{}, errs.Internal(err)
-	}
-	if !enrolled {
-		return Identified{}, errs.NotEnrolled()
-	}
-
-	if reuseToken != "" {
-		if current, sess, rerr := s.Authenticate(ctx, reuseToken); rerr == nil && current.ID == student.ID {
-			return Identified{
-				Token: reuseToken, Kind: sess.Kind, Student: student, ExpiresAt: sess.ExpiresAt,
-			}, nil
-		}
-	}
-
-	identified, err := s.newSession(ctx, store.SessionScan, student.ID, ip, userAgent)
-	if err != nil {
-		return Identified{}, err
-	}
-	identified.Student = student
-	return identified, nil
-}
-
-// accountExpired reports a student record whose own term has ended. It is not
-// the same as terminated: the account still exists, the school has simply
-// closed this year's access.
-func (s *Student) accountExpired(student domain.Student) bool {
-	return student.ExpiresAt != nil && !student.ExpiresAt.After(s.now())
-}
-
-// newSession mints a token, stores only its hash, and returns the raw token for
-// the cookie. Scan and login differ in their windows, never in their storage.
-func (s *Student) newSession(ctx context.Context, kind string, studentID uuid.UUID, ip, userAgent string) (Identified, error) {
-	token, err := randomToken(32)
-	if err != nil {
-		return Identified{}, errs.Internal(err)
-	}
-
-	now := s.now()
-	expires := now.Add(s.scanTTL)
-	absolute := expires
-	if kind == store.SessionLogin {
-		expires = now.Add(s.loginIdle)
-		absolute = now.Add(s.loginMax)
-	}
-
-	sess := store.StudentSession{
-		Hash:              store.HashToken(token),
-		StudentID:         studentID,
-		Kind:              kind,
-		ExpiresAt:         expires,
-		AbsoluteExpiresAt: absolute,
-		IP:                ip,
-		UserAgent:         userAgent,
-	}
-	if err := s.sessions.Create(ctx, sess); err != nil {
-		return Identified{}, errs.Internal(err)
-	}
-
-	return Identified{Token: token, Kind: kind, ExpiresAt: expires}, nil
-}
-
-// Authenticate resolves a student token to a student and their session. It
-// writes nothing: renewal is a separate, explicit call, so a read stays a read.
-func (s *Student) Authenticate(ctx context.Context, token string) (domain.Student, store.StudentSession, error) {
-	if token == "" {
-		return domain.Student{}, store.StudentSession{}, errs.Unauthenticated()
-	}
-
-	student, sess, err := s.sessions.Resolve(ctx, store.HashToken(token), s.now())
-	if err != nil {
-		if store.IsNotFound(err) {
-			return domain.Student{}, store.StudentSession{}, errs.Unauthenticated()
-		}
-		return domain.Student{}, store.StudentSession{}, errs.Internal(err)
-	}
-	if !student.IsActive {
-		return domain.Student{}, store.StudentSession{}, errs.Terminated()
-	}
-	if s.accountExpired(student) {
-		return domain.Student{}, store.StudentSession{}, errs.AccountExpired()
-	}
-
-	return student, sess, nil
-}
-
-// Renew slides a login's window, at most once an hour, and returns the expiry a
-// cookie should carry. A scan is never renewed: its 30 minutes are the promise.
-func (s *Student) Renew(ctx context.Context, token string) (time.Time, bool, error) {
-	if token == "" {
-		return time.Time{}, false, nil
-	}
-	return s.sessions.Renew(ctx, store.HashToken(token), s.now(), s.loginIdle, time.Hour)
-}
-
-// RenewDue is Renew with its gate evaluated in memory. The middleware hands
-// it the session Authenticate already resolved for this request, so the
-// common case -- a login nowhere near its renewal threshold -- costs no
-// database round-trip at all. The threshold is the same one store.Renew
-// applies in SQL (expires_at < now+idle-1h); Renew stays as the fallback
-// that re-checks under the row.
-func (s *Student) RenewDue(ctx context.Context, sess store.StudentSession) (time.Time, bool, error) {
-	if sess.Kind != store.SessionLogin {
-		return time.Time{}, false, nil
-	}
-	if !sess.ExpiresAt.Before(s.now().Add(s.loginIdle - time.Hour)) {
-		return time.Time{}, false, nil
-	}
-	return s.sessions.Renew(ctx, sess.Hash, s.now(), s.loginIdle, time.Hour)
-}
-
-// SignOut ends a student session.
-func (s *Student) SignOut(ctx context.Context, token string) error {
-	if token == "" {
-		return nil
-	}
-	return s.sessions.Delete(ctx, store.HashToken(token))
 }
 
 // Catalogue is the student's rewards view: what they can afford, what they have
@@ -442,32 +323,56 @@ func (s *Student) SignOut(ctx context.Context, token string) error {
 // has several, and one picked at random would lie.
 type Catalogue struct {
 	Balance int32
-	Rewards []store.StudentReward
+	Rewards []CatalogueReward
+	// PerClassPoints is what one more attended class earns this student,
+	// so a reward can say "3 more classes" instead of only points. 0 means
+	// unknown or disagreeing courses: the UI then names points honestly.
+	PerClassPoints int32
 }
 
-// Rewards returns the live catalogue as one student sees it.
-func (s *Student) Rewards(ctx context.Context, _ string, student domain.Student) (Catalogue, error) {
+// CatalogueReward is one reward as the student's catalogue shows it. The
+// service owns this shape; the store row it maps from stays in the store.
+type CatalogueReward struct {
+	ID                int64
+	Name              string
+	Description       string
+	ImageURL          string
+	Points            int32
+	EndsOn            time.Time
+	Redeemed          bool
+	InsufficientPoint bool
+}
+
+// Rewards returns the live catalogue as one student sees it. sessionID is
+// the scanned class when the catalogue was reached by QR (its campaign
+// value is exact); 0 at home, where the enrolled courses must agree.
+func (s *Student) Rewards(ctx context.Context, student domain.Student, sessionID int64) (Catalogue, error) {
 	rows, err := s.rewards.RewardsForStudent(ctx, student.ID, s.now())
 	if err != nil {
 		return Catalogue{}, errs.Internal(err)
 	}
 
-	// Balance arrives on student from Authenticate's resolve (see Home);
+	// Balance arrives on student from Capability.Resolve (see Home);
 	// RewardsForStudent reads the same row, so a second query would only
 	// agree with the first.
-	return Catalogue{Balance: student.Balance, Rewards: rows}, nil
-}
-
-// Redeem spends a student's points. The bot cannot do this: the student can,
-// because the points are theirs and the reward has a cost. The spend, its
-// redemption row and its audit commit together in the ledger module, so a
-// failed audit rolls the spend back and a retry cannot spend twice.
-func (s *Student) Redeem(ctx context.Context, student domain.Student, rewardID int64) (Redeemed, error) {
-	res, err := s.ledger.Spend(ctx, student.ID, rewardID)
-	if err != nil {
-		return Redeemed{}, err
+	rewards := make([]CatalogueReward, 0, len(rows))
+	for _, r := range rows {
+		rewards = append(rewards, CatalogueReward{
+			ID: r.ID, Name: r.Name, Description: r.Description, ImageURL: r.ImageURL,
+			Points: r.Points, EndsOn: r.EndsOn, Redeemed: r.Redeemed,
+			InsufficientPoint: r.InsufficientPoint,
+		})
 	}
-	return Redeemed{RedemptionID: *res.RedemptionID, Points: -res.Points, Balance: res.Balance}, nil
+	var perClass int32
+	if sessionID > 0 {
+		perClass, err = s.attend.SessionPoints(ctx, sessionID)
+	} else {
+		perClass, err = s.students.ClassPoints(ctx, student.ID)
+	}
+	if err != nil {
+		return Catalogue{}, errs.Internal(err)
+	}
+	return Catalogue{Balance: student.Balance, Rewards: rewards, PerClassPoints: perClass}, nil
 }
 
 // Cancel reverses a redemption that has not been delivered, and refunds the
@@ -487,12 +392,31 @@ type Profile struct {
 	Months  []string
 	Month   string
 	Entries []domain.LedgerEntry
-	Bag     []store.RedemptionRow
+	Bag     []BagRowView
 
-	// You is this student's own state for the class the token points at. It is
-	// what a reload reads, and what a duplicate scan answers with, so the arrival
-	// is restored rather than lost and a second scan is not a thinner screen.
+	// You is this student's own state for the class the session points at. It
+	// is what a reload reads, and what a duplicate scan answers with, so the
+	// arrival is restored rather than lost and a second scan is not a thinner
+	// screen. Nil when no class session was resolved for this read.
 	You *SessionState
+}
+
+// BagRowView is one redemption as the student's bag shows it. The service
+// owns this shape; the store row it maps from stays in the store.
+type BagRowView struct {
+	ID             int64
+	StudentID      uuid.UUID
+	WCode          string
+	FullName       string
+	RewardID       int64
+	RewardName     string
+	RewardImageURL string
+	Points         int32
+	Status         domain.RedemptionStatus
+	Reason         string
+	CreatedAt      time.Time
+	ResolvedAt     *time.Time
+	ResolvedBy     string
 }
 
 // SessionState is this student in this class.
@@ -507,8 +431,10 @@ type SessionState struct {
 	PointsEarned int32
 }
 
-// Me returns the student's own profile.
-func (s *Student) Me(ctx context.Context, student domain.Student, token, month string) (Profile, error) {
+// Me returns the student's own profile. session is the class the scan token
+// pointed at, already resolved by the Capability module (nil for the signed-in
+// bag, which belongs to the student, not to a code a teacher projected).
+func (s *Student) Me(ctx context.Context, student domain.Student, month string, session *domain.Session) (Profile, error) {
 	now := s.now()
 	if month == "" {
 		month = now.Format("2006-01")
@@ -524,7 +450,7 @@ func (s *Student) Me(ctx context.Context, student domain.Student, token, month s
 	// is not next door. Each error var is written by one goroutine and read
 	// after Wait, so no lock is needed.
 	var entries []domain.LedgerEntry
-	var bag []store.RedemptionRow
+	var bagRows []store.RedemptionRow
 	var entriesErr, bagErr error
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -534,7 +460,7 @@ func (s *Student) Me(ctx context.Context, student domain.Student, token, month s
 	}()
 	go func() {
 		defer wg.Done()
-		bag, bagErr = s.rewards.MyBag(ctx, student.ID)
+		bagRows, bagErr = s.rewards.MyBag(ctx, student.ID)
 	}()
 	wg.Wait()
 	if entriesErr != nil {
@@ -543,31 +469,34 @@ func (s *Student) Me(ctx context.Context, student domain.Student, token, month s
 	if bagErr != nil {
 		return Profile{}, errs.Internal(bagErr)
 	}
+	bag := make([]BagRowView, 0, len(bagRows))
+	for _, r := range bagRows {
+		bag = append(bag, BagRowView{
+			ID: r.ID, StudentID: r.StudentID, WCode: r.WCode, FullName: r.FullName,
+			RewardID: r.RewardID, RewardName: r.RewardName, RewardImageURL: r.RewardImageURL, Points: r.Points,
+			Status: r.Status, Reason: r.Reason, CreatedAt: r.CreatedAt,
+			ResolvedAt: r.ResolvedAt, ResolvedBy: r.ResolvedBy,
+		})
+	}
 
-	// Balance arrives on student from Authenticate's resolve (see Home).
+	// Balance arrives on student from Capability.Resolve (see Home).
 
-	// The class the token points at, and this student's place in it. A token past
-	// its TTL leaves this empty rather than wrong: the page then has no arrival to
-	// restore and shows the check-in it still offers.
+	// This student's place in the resolved class, when there is one.
 	var you *SessionState
-	if token != "" {
-		if tok, verr := s.qr.Verify(token, s.now()); verr == nil {
-			if session, serr := s.courses.SessionByID(ctx, tok.SessionID); serr == nil {
-				checkedIn, at, source, earned, serr := s.attend.SessionState(ctx, session.ID, student.ID)
-				if serr != nil {
-					return Profile{}, errs.Internal(serr)
-				}
-				you = &SessionState{
-					SessionID:    session.ID,
-					SessionName:  session.Name,
-					CourseID:     session.CourseID,
-					CourseName:   session.CourseName,
-					CheckedIn:    checkedIn,
-					CheckedInAt:  at,
-					Source:       source,
-					PointsEarned: earned,
-				}
-			}
+	if session != nil {
+		checkedIn, at, source, earned, serr := s.attend.SessionState(ctx, session.ID, student.ID)
+		if serr != nil {
+			return Profile{}, errs.Internal(serr)
+		}
+		you = &SessionState{
+			SessionID:    session.ID,
+			SessionName:  session.Name,
+			CourseID:     session.CourseID,
+			CourseName:   session.CourseName,
+			CheckedIn:    checkedIn,
+			CheckedInAt:  at,
+			Source:       source,
+			PointsEarned: earned,
 		}
 	}
 

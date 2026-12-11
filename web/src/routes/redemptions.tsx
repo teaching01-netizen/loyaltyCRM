@@ -1,25 +1,27 @@
 import { useState } from 'react'
 import {
   type InfiniteData,
+  keepPreviousData,
   useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
+import { textLinkClass } from '../shared/ui/link'
 import * as Dialog from '@radix-ui/react-dialog'
-import { api, post, ProblemError } from '../shared/api/client'
-import { meQuery } from '../shared/api/me'
+import { problemDetail, ProblemError } from '../shared/api/client'
+import { deliverRedemptions, listRedemptions, rejectRedemption } from '../shared/api/ops/rewards'
+import { meQuery } from '../shared/api/ops/session'
 import { qk } from '../shared/api/keys'
-import type {
-  BulkFailure,
-  BulkOutcome,
-  Redemption,
-  RedemptionsPage,
-  RedemptionStatus,
-} from '../shared/api/types'
+import type { BulkFailure, Redemption, RedemptionsPage, RedemptionStatus } from '../shared/api/types'
 import { formatAge, plural } from '../shared/format'
 import { RewardsSubnav } from './rewards'
 import { queryGate } from '../shared/ui/async'
+import { Button } from '../shared/ui/button'
+import { Segmented } from '../shared/ui/segmented'
+import { ExportLink } from '../shared/ui/link'
+import { BottomDialog } from '../shared/ui/dialog'
+import { SearchField } from '../shared/ui/form'
 
 const FILTERS: { value: RedemptionStatus; label: string }[] = [
   { value: 'awaiting', label: 'Awaiting' },
@@ -58,16 +60,14 @@ export function RedemptionsRoute() {
   const queue = useInfiniteQuery({
     queryKey: key,
     queryFn: ({ pageParam }) =>
-      api<RedemptionsPage>(
-        `/redemptions?status=${status}&q=${encodeURIComponent(query)}&limit=${PAGE_SIZE}` +
-          (pageParam ? `&after=${pageParam}` : ''),
-      ),
+listRedemptions(status, query, PAGE_SIZE, pageParam),
     initialPageParam: undefined as number | undefined,
     // The server returns a cursor for any non-empty page, so a short page is the
     // last one. Without this the header claims "2+" and offers a Load more that
     // returns nothing.
     getNextPageParam: (last) =>
       last.redemptions.length < PAGE_SIZE ? undefined : (last.next_cursor ?? undefined),
+    placeholderData: keepPreviousData,
   })
 
 
@@ -84,7 +84,7 @@ export function RedemptionsRoute() {
     },
     onError: (error, _job, context) => {
       queryClient.setQueryData(key, context?.snapshot)
-      setNotice(error instanceof ProblemError ? error.problem.detail : 'Nothing changed. Try again.')
+      setNotice(problemDetail(error, 'Nothing changed. Try again.'))
     },
     onSuccess: (result, job) => {
       setFailures(Object.fromEntries(result.failed.map((f) => [Number(f.id), f.detail])))
@@ -92,7 +92,7 @@ export function RedemptionsRoute() {
       setNotice(summary(result, job.verb))
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: ['redemptions'] })
+      void queryClient.invalidateQueries({ queryKey: qk.redemptionsPrefix() })
     },
   })
 
@@ -134,7 +134,7 @@ export function RedemptionsRoute() {
       ids,
       verb: 'delivered',
       run: async (list) => {
-        const outcome = await post<BulkOutcome>('/redemptions/deliver', { redemption_ids: list })
+        const outcome = await deliverRedemptions(list)
         return { done: outcome.delivered, failed: outcome.failed }
       },
     })
@@ -152,7 +152,7 @@ export function RedemptionsRoute() {
       <RewardsSubnav current="redemptions" canRedeem={canRedeem} />
 
       <h1 className="mt-6 text-xl">Redemptions</h1>
-      <p className="mt-1 text-sub text-muted">
+      <p className="mt-1 text-sub text-secondary">
         {queue.data
           ? awaiting
             ? `${countLabel} ${plural(rows.length, 'redemption')} waiting, oldest first`
@@ -161,36 +161,26 @@ export function RedemptionsRoute() {
       </p>
 
       <div className="mt-6 flex flex-wrap items-center gap-3">
-        <div role="group" aria-label="Filter by status" className="flex items-center gap-1">
-          {FILTERS.map((filter) => (
-            <button
-              key={filter.value}
-              type="button"
-              aria-pressed={status === filter.value}
-              onClick={() => chooseStatus(filter.value)}
-              className={[
-                'inline-flex h-8 items-center rounded-md px-3 text-sub transition-colors duration-140',
-                status === filter.value ? 'bg-tealsoft text-tealdeep' : 'text-muted hover:text-ink',
-              ].join(' ')}
-            >
-              {filter.label}
-            </button>
-          ))}
-        </div>
+        <Segmented label="Filter by status" value={status} options={FILTERS} onChange={chooseStatus} />
 
-        <label className="ml-auto block">
-          <span className="sr-only">Search redemptions</span>
-          <input
-            type="search"
+        <ExportLink
+          href={'/api/v1/redemptions.csv?status=' + status + '&q=' + encodeURIComponent(query)}
+          className="ml-auto"
+        >
+          Export CSV
+        </ExportLink>
+
+        <div className="w-full max-w-[16rem]">
+          <SearchField
+            label="Search redemptions"
             placeholder="Name or W-code"
             value={query}
-            onChange={(event) => {
-              setQuery(event.target.value)
+            onQueryChange={(value) => {
+              setQuery(value)
               setSelected(new Set())
             }}
-            className="h-9 w-full max-w-[16rem] rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
           />
-        </label>
+        </div>
       </div>
 
       {notice ? (
@@ -207,7 +197,7 @@ export function RedemptionsRoute() {
             {query ? (
               <>
                 <p className="text-base text-ink">No redemption matches “{query}”.</p>
-                <button type="button" onClick={() => setQuery('')} className="mt-2 text-sub text-tealdeep">
+                <button type="button" onClick={() => setQuery('')} className={`mt-2 -mx-2 px-2 ${textLinkClass}`}>
                   Clear the search
                 </button>
               </>
@@ -222,7 +212,7 @@ export function RedemptionsRoute() {
         {rows.length > 0 ? (
           <>
             {awaiting ? (
-              <label className="flex items-center gap-3 border-b border-line py-2.5 text-sub text-muted">
+              <label className="flex items-center gap-3 border-b border-line py-2.5 text-sub text-secondary">
                 <input
                   type="checkbox"
                   checked={selected.size > 0 && selected.size === rows.length}
@@ -251,14 +241,15 @@ export function RedemptionsRoute() {
 
         {queue.hasNextPage ? (
           <div className="py-4">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="xs"
+              pending={queue.isFetchingNextPage}
+              pendingLabel="Loading more"
               onClick={() => queue.fetchNextPage()}
-              disabled={queue.isFetchingNextPage}
-              className="text-sub text-tealdeep disabled:opacity-60"
             >
-              {queue.isFetchingNextPage ? 'Loading more' : 'Load more'}
-            </button>
+              Load more
+            </Button>
           </div>
         ) : null}
       </div>
@@ -298,7 +289,24 @@ function QueueRow({
   onToggle: () => void
 }) {
   return (
-    <li className="flex items-start gap-3 border-b border-line py-3">
+    <li
+      className={[
+        'flex items-start gap-3 border-b border-line py-3',
+        awaiting
+          ? 'cursor-pointer transition-[color,background-color,border-color,opacity,transform] duration-140 hover:bg-subtle active:bg-subtle'
+          : '',
+      ].join(' ')}
+      onClick={
+        awaiting
+          ? (event) => {
+              // Tap anywhere on the row selects; the checkbox itself
+              // toggles via onChange, so the row must ignore its clicks.
+              if (event.target instanceof HTMLInputElement) return
+              onToggle()
+            }
+          : undefined
+      }
+    >
       {awaiting ? (
         <input
           type="checkbox"
@@ -312,12 +320,12 @@ function QueueRow({
       <div className="min-w-0 flex-1">
         <p className="text-base text-ink">
           <span className="font-medium">{row.student.full_name}</span>{' '}
-          <span className="num text-sub text-muted">{row.student.wcode}</span>
+          <span className="num text-sub text-secondary">{row.student.wcode}</span>
         </p>
-        <p className="mt-0.5 text-sub text-muted">
+        <p className="mt-0.5 text-sub text-secondary">
           {row.reward.name} · <span className="num">{row.points}</span> points
         </p>
-        {row.reason ? <p className="mt-0.5 text-sub text-muted">{row.reason}</p> : null}
+        {row.reason ? <p className="mt-0.5 text-sub text-secondary">{row.reason}</p> : null}
         {failure ? (
           <p role="alert" className="mt-1 text-sub text-red">
             {failure}
@@ -325,7 +333,7 @@ function QueueRow({
         ) : null}
       </div>
 
-      <p className="shrink-0 pt-0.5 text-sub text-muted">
+      <p className="shrink-0 pt-0.5 text-sub text-secondary">
         {awaiting ? formatAge(row.age_hours) : statusLabel(row.status)}
       </p>
     </li>
@@ -348,30 +356,20 @@ function BulkBar({
   onClear: () => void
 }) {
   return (
-    <div className="sticky bottom-6 mt-6 flex items-center gap-4 rounded-xl border border-line bg-surface/80 px-4 py-3 shadow-lg backdrop-blur-xl backdrop-saturate-150">
+    <div className="sticky bottom-6 mt-6 flex items-center gap-4 rounded-xl border border-line material-chrome px-4 py-3 shadow-float animate-rise-in">
       <p className="text-sub text-ink">
         <span className="num">{count}</span> selected
       </p>
       <div className="flex-1" />
-      <button type="button" onClick={onClear} disabled={busy} className="text-sub text-muted disabled:opacity-60">
+      <Button variant="quiet" size="sm" disabled={busy} onClick={onClear}>
         Clear
-      </button>
-      <button
-        type="button"
-        onClick={onReject}
-        disabled={busy}
-        className="h-9 rounded-md px-3 text-sub font-medium text-red disabled:opacity-60"
-      >
+      </Button>
+      <Button variant="dangerQuiet" size="sm" disabled={busy} onClick={onReject}>
         Reject
-      </button>
-      <button
-        type="button"
-        onClick={onDeliver}
-        disabled={busy}
-        className="h-9 rounded-md bg-tealdeep px-4 text-sub font-medium text-surface disabled:opacity-60"
-      >
+      </Button>
+      <Button size="sm" disabled={busy} onClick={onDeliver}>
         Deliver
-      </button>
+      </Button>
     </div>
   )
 }
@@ -396,7 +394,7 @@ function RejectSheet({
   const ready = trimmed.length >= MIN_REASON
 
   return (
-    <Dialog.Root
+    <BottomDialog
       open={open}
       onOpenChange={(next) => {
         onOpenChange(next)
@@ -404,16 +402,9 @@ function RejectSheet({
           setReason('')
         }
       }}
+      title={`Reject ${count} ${plural(count, 'redemption')}`}
+      description="Each redemption keeps this reason on its record."
     >
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-30 bg-ink/40" />
-        <Dialog.Content className="fixed inset-x-0 bottom-0 z-40 mx-auto max-w-[32rem] rounded-t-xl bg-surface p-6 shadow-lg">
-          <Dialog.Title className="text-md font-semibold text-ink">
-            Reject {count} {plural(count, 'redemption')}
-          </Dialog.Title>
-          <Dialog.Description className="mt-1 text-sub text-muted">
-            Each redemption keeps this reason on its record.
-          </Dialog.Description>
 
           <label htmlFor="reject-reason" className="mt-6 block text-sub font-medium text-ink">
             Reason
@@ -423,27 +414,28 @@ function RejectSheet({
             rows={3}
             value={reason}
             onChange={(event) => setReason(event.target.value)}
-            className="mt-2 w-full rounded-md border border-line bg-surface p-3 text-base text-ink outline-none focus:border-tealdeep"
+            className="mt-2 w-full rounded-md border border-line bg-surface p-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
           />
-          <p className="mt-2 text-sub text-muted">At least {MIN_REASON} characters</p>
+          <p className="mt-2 text-sub text-secondary">At least {MIN_REASON} characters</p>
 
           <div className="mt-8 flex items-center gap-3">
-            <button
-              type="button"
-              disabled={!ready || busy}
+            <Button
+              variant="dangerQuiet"
+              pending={busy}
+              pendingLabel="Rejecting"
+              disabled={!ready}
               onClick={() => {
                 onConfirm(trimmed)
                 setReason('')
               }}
-              className="h-10 rounded-md px-4 text-base font-medium text-red disabled:opacity-60"
             >
-              {busy ? 'Rejecting' : 'Reject'}
-            </button>
-            <Dialog.Close className="h-10 rounded-md px-4 text-base text-muted">Cancel</Dialog.Close>
+              Reject
+            </Button>
+            <Dialog.Close asChild>
+              <Button variant="quiet">Cancel</Button>
+            </Dialog.Close>
           </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    </BottomDialog>
   )
 }
 
@@ -466,7 +458,7 @@ function SkeletonRows() {
 // rejectEach runs one reject per row. The endpoint takes one id at a time, so a
 // partial result is the normal case and is reported row by row.
 async function rejectEach(ids: number[], reason: string): Promise<BulkResult> {
-  const settled = await Promise.allSettled(ids.map((id) => post(`/redemptions/${id}/reject`, { reason })))
+  const settled = await Promise.allSettled(ids.map((id) => rejectRedemption(id, reason)))
   const result: BulkResult = { done: [], failed: [] }
   ids.forEach((id, i) => {
     const outcome = settled[i]

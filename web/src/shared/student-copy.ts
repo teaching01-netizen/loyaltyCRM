@@ -1,33 +1,33 @@
 import { ProblemError } from './api/client'
 
-// The student surface writes one language, Thai, and owns its own copy. The
-// server's stable code is what the page branches on; the sentence is ours.
-export function problemInThai(error: unknown, fallback: string): string {
+// The student surface writes one language, English, and owns its own copy.
+// The server's stable code is what the page branches on; the sentence is ours.
+export function studentProblemCopy(error: unknown, fallback: string): string {
   if (!(error instanceof ProblemError)) {
     return fallback
   }
 
   switch (error.problem.code) {
     case 'QR_EXPIRED':
-      return 'โค้ดหมดอายุแล้ว ขอโค้ดใหม่จากครู'
+      return 'This code has expired. Ask your teacher for a new one'
     case 'QR_CYCLE_EXHAUSTED':
-      return 'โค้ดชุดนี้จบแล้ว ขอโค้ดใหม่จากครู'
+      return 'This code set is finished. Ask your teacher for a new one'
     case 'SESSION_CLOSED':
-      return 'คลาสนี้ปิดแล้ว'
+      return 'This class is closed'
     case 'NOT_ENROLLED':
-      return 'คุณไม่ได้ลงทะเบียนในคลาสนี้'
+      return "You're not enrolled in this class"
     case 'STUDENT_TERMINATED':
-      return 'บัญชีของคุณปิดอยู่ สอบถามที่ออฟฟิศ'
+      return 'Your account is closed. Ask at the office'
     case 'ACCOUNT_EXPIRED':
-      return 'บัญชีนักเรียนหมดอายุ สอบถามที่ออฟฟิศ'
+      return 'This student account has expired. Ask at the office'
     case 'ALREADY_CHECKED_IN':
-      return 'คุณเช็คอินคลาสนี้แล้ว'
+      return "You're already checked in to this class"
     case 'INSUFFICIENT_POINTS':
-      return 'คะแนนไม่พอสำหรับรางวัลนี้'
+      return 'Not enough points for this reward'
     case 'UNAUTHENTICATED':
-      return 'เซสชันหมดอายุ ใส่เลขนักเรียนอีกครั้ง'
+      return 'Session expired. Enter your student number again'
     case 'VALIDATION':
-      return 'ข้อมูลไม่ถูกต้อง ลองอีกครั้ง'
+      return 'Invalid details. Try again'
     default:
       return fallback
   }

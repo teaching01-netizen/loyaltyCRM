@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -22,11 +23,12 @@ type Rewards struct {
 	attend   *store.Attendance
 	db       *store.Store
 	audit    *Audit
+	ledger   *Ledger
 	now      func() time.Time
 }
 
 // NewRewards wires the rewards service.
-func NewRewards(db *store.Store) *Rewards {
+func NewRewards(db *store.Store, ledger *Ledger) *Rewards {
 	return &Rewards{
 		rewards:  store.NewRewards(db.Pool()),
 		points:   store.NewPoints(db.Pool()),
@@ -34,15 +36,26 @@ func NewRewards(db *store.Store) *Rewards {
 		attend:   store.NewAttendance(db.Pool()),
 		db:       db,
 		audit:    NewAudit(db),
+		ledger:   ledger,
 		now:      time.Now,
 	}
 }
 
 // RewardView adds the state the client would otherwise compute against its own
-// clock, which is how two people see different things about one reward.
+// clock, which is how two people see different things about one reward. The
+// service owns this shape; the store row it maps from stays in the store.
 type RewardView struct {
-	store.Reward
-	State domain.RewardState
+	ID          int64
+	Name        string
+	Description string
+	ImageURL    string
+	Points      int32
+	StartsOn    time.Time
+	EndsOn      time.Time
+	IsActive    bool
+	Ordering    int32
+	Redeemed    int32
+	State       domain.RewardState
 }
 
 // List returns the catalogue.
@@ -56,8 +69,10 @@ func (r *Rewards) List(ctx context.Context, query string, limit int) ([]RewardVi
 	out := make([]RewardView, 0, len(rows))
 	for _, rw := range rows {
 		out = append(out, RewardView{
-			Reward: rw,
-			State:  domain.RewardStateAt(rw.IsActive, rw.StartsOn, rw.EndsOn, now),
+			ID: rw.ID, Name: rw.Name, Description: rw.Description, ImageURL: rw.ImageURL,
+			Points: rw.Points, StartsOn: rw.StartsOn, EndsOn: rw.EndsOn, IsActive: rw.IsActive,
+			Ordering: rw.Ordering, Redeemed: rw.Redeemed,
+			State: domain.RewardStateAt(rw.IsActive, rw.StartsOn, rw.EndsOn, now),
 		})
 	}
 	return out, nil
@@ -73,10 +88,22 @@ type QueueFilter struct {
 }
 
 // QueueRow is a redemption with its age, which the design shows in the row
-// rather than in a tooltip.
+// rather than in a tooltip. The service owns this shape; the store row it
+// maps from stays in the store.
 type QueueRow struct {
-	store.RedemptionRow
-	AgeHours float64
+	ID         int64
+	StudentID  uuid.UUID
+	WCode      string
+	FullName   string
+	RewardID   int64
+	RewardName string
+	Points     int32
+	Status     domain.RedemptionStatus
+	Reason     string
+	CreatedAt  time.Time
+	ResolvedAt *time.Time
+	ResolvedBy string
+	AgeHours   float64
 }
 
 // Queue returns the fulfilment queue.
@@ -107,11 +134,22 @@ func (r *Rewards) Queue(ctx context.Context, f QueueFilter) ([]QueueRow, error) 
 	out := make([]QueueRow, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, QueueRow{
-			RedemptionRow: row,
-			AgeHours:      now.Sub(row.CreatedAt).Hours(),
+			ID: row.ID, StudentID: row.StudentID, WCode: row.WCode, FullName: row.FullName,
+			RewardID: row.RewardID, RewardName: row.RewardName, Points: row.Points,
+			Status: row.Status, Reason: row.Reason, CreatedAt: row.CreatedAt,
+			ResolvedAt: row.ResolvedAt, ResolvedBy: row.ResolvedBy,
+			AgeHours: now.Sub(row.CreatedAt).Hours(),
 		})
 	}
 	return out, nil
+}
+
+// ExportQueue returns the filtered queue for CSV export, capped at the
+// store's export ceiling. It shares Queue's validation so the screen and
+// its export can never disagree about what the filters mean.
+func (r *Rewards) ExportQueue(ctx context.Context, f QueueFilter) ([]QueueRow, error) {
+	f.Limit = 10000
+	return r.Queue(ctx, f)
 }
 
 // Deliver marks redemptions delivered. It is idempotent and reports per row:
@@ -144,19 +182,28 @@ func (r *Rewards) Deliver(ctx context.Context, ids []int64, actor domain.User) (
 			continue
 		}
 
-		err = r.rewards.SetRedemptionStatus(ctx, r.db.Pool(), id,
-			domain.RedemptionDelivered, "", &actor.ID)
+		// Status flip and audit row commit together per row: a failed audit
+		// rolls this row's flip back instead of delivering it unaudited.
+		// Other rows already delivered stand; a retry reports them as
+		// NOT_AWAITING failures rather than double-delivering.
+		err = r.db.InTx(ctx, func(tx pgx.Tx) error {
+			if err := r.rewards.SetRedemptionStatus(ctx, tx, id,
+				domain.RedemptionDelivered, "", &actor.ID); err != nil {
+				return err
+			}
+			return note(ctx, tx, &actor.ID, ActDeliver, "redemption", key,
+				map[string]any{"status": "awaiting"}, map[string]any{"status": "delivered"})
+		})
 		if err != nil {
-			if store.IsCheckViolation(err) {
+			// ErrNotAwaiting: a concurrent decision (student cancel, another
+			// staff member) won after our pre-check read. The guarded update
+			// is the authority; the pre-check only fast-paths the message.
+			if errors.Is(err, store.ErrNotAwaiting) || store.IsCheckViolation(err) {
 				out.AddFailure(key, "NOT_AWAITING",
 					"That redemption has already been decided.")
 				continue
 			}
 			return BulkResult{}, errs.Internal(err)
-		}
-		if err := r.audit.Record(ctx, actor, ActDeliver, "redemption", key,
-			map[string]any{"status": "awaiting"}, map[string]any{"status": "delivered"}); err != nil {
-			return BulkResult{}, err
 		}
 		out.Add(key, nil)
 	}
@@ -171,115 +218,43 @@ func (r *Rewards) Reject(ctx context.Context, id int64, reason string, actor dom
 		return errs.FieldValidation("reason", "Add a reason for rejecting this redemption.")
 	}
 
-	row, err := r.rewards.RedemptionByID(ctx, r.db.Pool(), id)
+	// The status flip and its audit row commit together. Auditing first (the
+	// old pool write) recorded rejections that then failed to land.
+	err := r.db.InTx(ctx, func(tx pgx.Tx) error {
+		row, err := r.rewards.RedemptionByID(ctx, tx, id)
+		if err != nil {
+			if store.IsNotFound(err) {
+				return errs.NotFound("redemption")
+			}
+			return err
+		}
+		if !row.Status.CanReject() {
+			return errs.Conflict(fmt.Sprintf("That redemption is already %s.", row.Status))
+		}
+		if err := r.rewards.SetRedemptionStatus(ctx, tx, id,
+			domain.RedemptionRejected, reason, &actor.ID); err != nil {
+			// Lost a concurrent decision race after the status read above:
+			// the row is already decided, which is a conflict about the
+			// redemption, not about the reason.
+			if errors.Is(err, store.ErrNotAwaiting) || store.IsCheckViolation(err) {
+				return errs.Conflict("That redemption has already been decided.")
+			}
+			return err
+		}
+		return note(ctx, tx, &actor.ID, ActReject, "redemption", strconv.FormatInt(id, 10),
+			map[string]any{"status": row.Status},
+			map[string]any{"status": "rejected", "reason": reason})
+	})
 	if err != nil {
-		if store.IsNotFound(err) {
-			return errs.NotFound("redemption")
-		}
-		return errs.Internal(err)
-	}
-	if !row.Status.CanReject() {
-		return errs.Conflict(fmt.Sprintf("That redemption is already %s.", row.Status))
-	}
-
-	if err := r.audit.Record(ctx, actor, ActReject, "redemption", strconv.FormatInt(id, 10),
-		map[string]any{"status": row.Status}, map[string]any{"status": "rejected", "reason": reason}); err != nil {
-		return err
-	}
-
-	if err := r.rewards.SetRedemptionStatus(ctx, r.db.Pool(), id,
-		domain.RedemptionRejected, reason, &actor.ID); err != nil {
-		if store.IsCheckViolation(err) {
-			return errs.FieldValidation("reason", "Add a reason for rejecting this redemption.")
-		}
-		return errs.Internal(err)
+		return errs.As(err)
 	}
 	return nil
 }
 
-// Redeem spends a student's points on a reward. It is the one place a redemption
-// and its spend row are written together.
+// Redeemed is what a successful spend did, as the pocket and staff doors
+// show it. Produced by the Ledger module's Redeem.
 type Redeemed struct {
 	RedemptionID int64
 	Points       int32
 	Balance      int32
-}
-
-// Redeem writes the redemption and the spend row in one transaction.
-func (r *Rewards) Redeem(ctx context.Context, studentID uuid.UUID, rewardID int64) (Redeemed, error) {
-	return redeemFor(ctx, redeemDeps{
-		db: r.db, rewards: r.rewards, points: r.points, attend: r.attend, now: r.now,
-	}, studentID, rewardID)
-}
-
-// redeemDeps is what a spend needs. One implementation, called by the staff
-// route and the student route, so the two cannot drift apart.
-type redeemDeps struct {
-	db      *store.Store
-	rewards *store.Rewards
-	points  *store.Points
-	attend  *store.Attendance
-	now     func() time.Time
-}
-
-func redeemFor(ctx context.Context, d redeemDeps, studentID uuid.UUID, rewardID int64) (Redeemed, error) {
-	var out Redeemed
-
-	err := d.db.InTx(ctx, func(tx pgx.Tx) error {
-		reward, err := d.rewards.RewardByID(ctx, rewardID)
-		if err != nil {
-			if store.IsNotFound(err) {
-				return errs.NotFound("reward")
-			}
-			return err
-		}
-
-		now := d.now()
-		state := domain.RewardStateAt(reward.IsActive, reward.StartsOn, reward.EndsOn, now)
-		if state != domain.RewardLive {
-			return errs.Conflict("That reward is not available right now.")
-		}
-
-		balance, err := d.attend.LockBalance(ctx, tx, studentID)
-		if err != nil {
-			if store.IsNotFound(err) {
-				return errs.NotFound("student")
-			}
-			return err
-		}
-		if balance < reward.Points {
-			return errs.InsufficientPoints()
-		}
-
-		redemptionID, err2 := d.rewards.CreateRedemption(ctx, tx, studentID, rewardID, reward.Points)
-		if err2 != nil {
-			return err2
-		}
-
-		// The spend row names the redemption it paid for, so a cancellation can
-		// correct that exact row instead of guessing from student and reward.
-		if _, err2 := d.points.AppendEntry(ctx, tx, domain.LedgerEntry{
-			StudentID:    studentID,
-			Points:       -reward.Points,
-			Origin:       domain.OriginRedemption,
-			RewardID:     &rewardID,
-			RedemptionID: &redemptionID,
-			Description:  "Redeemed: " + reward.Name,
-		}); err2 != nil {
-			return err2
-		}
-
-		newBalance, err := d.points.AddToBalance(ctx, tx, studentID, -reward.Points)
-		if err != nil {
-			return err
-		}
-
-		out = Redeemed{RedemptionID: redemptionID, Points: reward.Points, Balance: newBalance}
-		return nil
-	})
-
-	if err != nil {
-		return Redeemed{}, errs.As(err)
-	}
-	return out, nil
 }

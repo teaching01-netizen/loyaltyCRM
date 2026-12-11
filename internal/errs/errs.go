@@ -114,6 +114,12 @@ func Conflict(detail string) *Error {
 	return newError(CodeConflict, http.StatusConflict, "Conflict", detail)
 }
 
+// ServiceUnavailable is a configured-but-inert capability (e.g. legacy sync
+// with no OLD_SITE_* credentials): the route exists, the feature is off.
+func ServiceUnavailable(detail string) *Error {
+	return newError(CodeInternal, http.StatusServiceUnavailable, "Not configured", detail)
+}
+
 func LimitReached() *Error {
 	return newError(CodeLimitReached, http.StatusConflict, "Limit reached",
 		"Limit reached for this class.")

@@ -17,7 +17,6 @@ type Config struct {
 	Env             string
 	Addr            string
 	DatabaseURL     string
-	SessionKey      []byte
 	QRSecret        []byte
 	QRTTL           time.Duration
 	QRRotations     int
@@ -27,6 +26,34 @@ type Config struct {
 	SessionIdleTTL  time.Duration
 	SessionMaxTTL   time.Duration
 	BangkokLocation *time.Location
+	PoolMaxConns    int32
+	// CollectionPlace/Hours are the school's pickup words for the student
+	// bag (e.g. "the front office", "9:00-17:00"). Empty means unset: the
+	// bag then honestly says to ask at the office instead of inventing hours.
+	CollectionPlace string
+	CollectionHours string
+	// Legacy sync (doc 09): credentials for the old Warwick site, read from
+	// env only and never serialized (the password carries json:"-"). Empty
+	// disables Sync (the API answers 503) while export/upload stay live.
+	OldSiteBaseURL  string
+	OldSiteUsername string
+	OldSitePassword string `json:"-"`
+	// DataDir holds server-side job artifacts (sync lakes under
+	// migration-lake/<jobId>/). Default ./migration-lake.
+	DataDir string
+	// Fast harvest (doc 10): bounded-parallel legacy harvest behind one
+	// rate limiter, a shared detail/media cache lake, and the full-sync
+	// rebuild target. HarvestWorkers=1 + low RPS is the kill-switch back
+	// to near-sequential politeness without a deploy.
+	HarvestWorkers int
+	HarvestRPS     int
+	MediaWorkers   int
+	CacheTTLHours  int
+	MediaBaseURL   string
+	// FullSyncTargetDatabaseURL is the empty database a full-sync rebuild
+	// loads into. Never serialized (json:"-"), never logged: it carries
+	// credentials. Empty disables the rebuild (503).
+	FullSyncTargetDatabaseURL string `json:"-"`
 }
 
 const (
@@ -35,21 +62,31 @@ const (
 	envProd    = "prod"
 )
 
-// Load reads the environment. In dev, a missing secret is generated so a fresh
-// clone runs; in staging and prod it is required, because a defaulted session
-// key is a security bug that ships.
+// Load reads the environment. In dev, a missing QR secret is generated so a
+// fresh clone runs; in staging and prod it is required, because a defaulted
+// QR secret would let anyone forge check-in tokens. (There is deliberately
+// no SESSION_KEY: staff and student sessions are opaque tokens hashed at
+// rest in the database, and an unused-but-required secret only teaches
+// operators to rotate things that do nothing.)
 func Load() (*Config, error) {
 	env := getEnv("APP_ENV", envDev)
 
 	c := &Config{
-		Env:            env,
-		Addr:           getEnv("ADDR", ":8080"),
-		DatabaseURL:    os.Getenv("DATABASE_URL"),
-		TrustProxy:     getBool("TRUST_PROXY", false),
-		StaticDir:      getEnv("STATIC_DIR", ""),
-		ShutdownGrace:  15 * time.Second,
-		SessionIdleTTL: 12 * time.Hour,
-		SessionMaxTTL:  7 * 24 * time.Hour,
+		Env:                       env,
+		Addr:                      getEnv("ADDR", ":8080"),
+		DatabaseURL:               os.Getenv("DATABASE_URL"),
+		StaticDir:                 getEnv("STATIC_DIR", ""),
+		ShutdownGrace:             15 * time.Second,
+		SessionIdleTTL:            12 * time.Hour,
+		SessionMaxTTL:             7 * 24 * time.Hour,
+		CollectionPlace:           strings.TrimSpace(os.Getenv("COLLECTION_PLACE")),
+		CollectionHours:           strings.TrimSpace(os.Getenv("COLLECTION_HOURS")),
+		OldSiteBaseURL:            strings.TrimRight(strings.TrimSpace(os.Getenv("OLD_SITE_BASE_URL")), "/"),
+		OldSiteUsername:           strings.TrimSpace(os.Getenv("OLD_SITE_USERNAME")),
+		OldSitePassword:           os.Getenv("OLD_SITE_PASSWORD"),
+		DataDir:                   getEnv("DATA_DIR", "./migration-lake"),
+		MediaBaseURL:              strings.TrimRight(getEnv("MIGRATION_MEDIA_BASE_URL", "https://warwick-content.humantix.cloud/Images/"), "/") + "/",
+		FullSyncTargetDatabaseURL: strings.TrimSpace(os.Getenv("FULL_SYNC_TARGET_DATABASE_URL")),
 	}
 
 	if c.DatabaseURL == "" {
@@ -57,22 +94,50 @@ func Load() (*Config, error) {
 	}
 
 	var err error
-	if c.SessionKey, err = secret("SESSION_KEY", env); err != nil {
+	if c.TrustProxy, err = getBool("TRUST_PROXY", false); err != nil {
 		return nil, err
 	}
 	if c.QRSecret, err = secret("QR_SECRET", env); err != nil {
 		return nil, err
 	}
 
-	ttlSeconds := getInt("QR_TTL_SECONDS", 45)
+	ttlSeconds, err := getInt("QR_TTL_SECONDS", 45)
+	if err != nil {
+		return nil, err
+	}
 	if ttlSeconds < 10 || ttlSeconds > 600 {
 		return nil, fmt.Errorf("config: QR_TTL_SECONDS must be between 10 and 600, got %d", ttlSeconds)
 	}
 	c.QRTTL = time.Duration(ttlSeconds) * time.Second
 
-	c.QRRotations = getInt("QR_ROTATIONS", 5)
+	poolMax, err := getInt("DB_POOL_MAX_CONNS", 10)
+	if err != nil {
+		return nil, err
+	}
+	if poolMax < 1 || poolMax > 200 {
+		return nil, fmt.Errorf("config: DB_POOL_MAX_CONNS must be between 1 and 200, got %d", poolMax)
+	}
+	c.PoolMaxConns = int32(poolMax)
+
+	if c.QRRotations, err = getInt("QR_ROTATIONS", 5); err != nil {
+		return nil, err
+	}
 	if c.QRRotations < 1 || c.QRRotations > 50 {
 		return nil, fmt.Errorf("config: QR_ROTATIONS must be between 1 and 50, got %d", c.QRRotations)
+	}
+
+	// Fast-harvest knobs (doc 10 §3): strict ints, ranges enforced at boot.
+	if c.HarvestWorkers, err = rangedInt("MIGRATION_HARVEST_WORKERS", 4, 1, 64); err != nil {
+		return nil, err
+	}
+	if c.HarvestRPS, err = rangedInt("MIGRATION_HARVEST_RPS", 20, 1, 200); err != nil {
+		return nil, err
+	}
+	if c.MediaWorkers, err = rangedInt("MIGRATION_MEDIA_WORKERS", 24, 1, 64); err != nil {
+		return nil, err
+	}
+	if c.CacheTTLHours, err = rangedInt("MIGRATION_CACHE_TTL_HOURS", 24, 1, 720); err != nil {
+		return nil, err
 	}
 
 	c.BangkokLocation, err = time.LoadLocation("Asia/Bangkok")
@@ -83,7 +148,7 @@ func Load() (*Config, error) {
 	return c, nil
 }
 
-// secret reads a base64 value and requires exactly 32 decoded bytes.
+// secret reads the QR_SECRET base64 value and requires exactly 32 decoded bytes.
 func secret(name, env string) ([]byte, error) {
 	raw := os.Getenv(name)
 	if raw == "" {
@@ -114,28 +179,54 @@ func getEnv(key, fallback string) string {
 	return fallback
 }
 
-func getBool(key string, fallback bool) bool {
+// getBool and getInt are strict: a set-but-malformed value is a boot error
+// naming the variable, never a silent fallback. (TRUST_PROXY=tru silently
+// reading as false, or QR_TTL_SECONDS=abc as 45, hides operator mistakes
+// behind plausible defaults.)
+func getBool(key string, fallback bool) (bool, error) {
 	v := os.Getenv(key)
 	if v == "" {
-		return fallback
+		return fallback, nil
 	}
 	parsed, err := strconv.ParseBool(v)
 	if err != nil {
-		return fallback
+		return false, fmt.Errorf("config: %s must be a boolean, got %q", key, v)
 	}
-	return parsed
+	return parsed, nil
 }
 
-func getInt(key string, fallback int) int {
+func getInt(key string, fallback int) (int, error) {
 	v := os.Getenv(key)
 	if v == "" {
-		return fallback
+		return fallback, nil
 	}
 	parsed, err := strconv.Atoi(v)
 	if err != nil {
-		return fallback
+		return 0, fmt.Errorf("config: %s must be a whole number, got %q", key, v)
 	}
-	return parsed
+	return parsed, nil
+}
+
+// rangedInt reads an int env var with a default and an inclusive range.
+func rangedInt(key string, fallback, lo, hi int) (int, error) {
+	v, err := getInt(key, fallback)
+	if err != nil {
+		return 0, err
+	}
+	if v < lo || v > hi {
+		return 0, fmt.Errorf("config: %s must be between %d and %d, got %d", key, lo, hi, v)
+	}
+	return v, nil
+}
+
+// SyncConfigured reports whether legacy sync credentials are complete.
+func (c *Config) SyncConfigured() bool {
+	return c.OldSiteBaseURL != "" && c.OldSiteUsername != "" && c.OldSitePassword != ""
+}
+
+// FullSyncConfigured reports whether a rebuild target database is set.
+func (c *Config) FullSyncConfigured() bool {
+	return c.FullSyncTargetDatabaseURL != ""
 }
 
 // IsDev reports whether dev-only conveniences are allowed.

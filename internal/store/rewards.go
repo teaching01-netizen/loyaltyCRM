@@ -82,18 +82,19 @@ func (r *Rewards) RewardByIDTx(ctx context.Context, q Querier, id int64) (Reward
 
 // RedemptionRow is one row of the fulfilment queue.
 type RedemptionRow struct {
-	ID         int64
-	StudentID  uuid.UUID
-	WCode      string
-	FullName   string
-	RewardID   int64
-	RewardName string
-	Points     int32
-	Status     domain.RedemptionStatus
-	Reason     string
-	CreatedAt  time.Time
-	ResolvedAt *time.Time
-	ResolvedBy string
+	ID             int64
+	StudentID      uuid.UUID
+	WCode          string
+	FullName       string
+	RewardID       int64
+	RewardName     string
+	RewardImageURL string
+	Points         int32
+	Status         domain.RedemptionStatus
+	Reason         string
+	CreatedAt      time.Time
+	ResolvedAt     *time.Time
+	ResolvedBy     string
 }
 
 // RedemptionFilter is the queue's filter. The zero value is "awaiting".
@@ -108,13 +109,14 @@ type RedemptionFilter struct {
 // Queue returns redemptions, oldest first, because the queue is worked from the
 // front. Cursor pagination, not offset: the queue shrinks as it is worked.
 func (r *Rewards) Queue(ctx context.Context, f RedemptionFilter) ([]RedemptionRow, error) {
-	if f.Limit <= 0 || f.Limit > 200 {
+	if f.Limit <= 0 {
 		f.Limit = 50
 	}
+	if f.Limit > 10000 {
+		f.Limit = 10000
+	}
 	rows, err := r.db.Query(ctx, `
-		select rd.id, rd.student_id, s.wcode, s.full_name,
-		       rd.reward_id, rw.name, rd.points, rd.status, coalesce(rd.reason, ''),
-		       rd.created_at, rd.resolved_at, coalesce(u.full_name, '')
+		select `+redemptionColumns+`
 		from redemptions rd
 		join students s on s.id = rd.student_id
 		join rewards rw on rw.id = rd.reward_id
@@ -137,7 +139,7 @@ func (r *Rewards) Queue(ctx context.Context, f RedemptionFilter) ([]RedemptionRo
 		var status string
 		if err := rows.Scan(&row.ID, &row.StudentID, &row.WCode, &row.FullName,
 			&row.RewardID, &row.RewardName, &row.Points, &status, &row.Reason,
-			&row.CreatedAt, &row.ResolvedAt, &row.ResolvedBy); err != nil {
+			&row.CreatedAt, &row.ResolvedAt, &row.ResolvedBy, &row.RewardImageURL); err != nil {
 			return nil, err
 		}
 		row.Status = domain.RedemptionStatus(status)
@@ -151,9 +153,7 @@ func (r *Rewards) RedemptionByID(ctx context.Context, q Querier, id int64) (Rede
 	var row RedemptionRow
 	var status string
 	err := q.QueryRow(ctx, `
-		select rd.id, rd.student_id, s.wcode, s.full_name,
-		       rd.reward_id, rw.name, rd.points, rd.status, coalesce(rd.reason, ''),
-		       rd.created_at, rd.resolved_at, coalesce(u.full_name, '')
+		select `+redemptionColumns+`
 		from redemptions rd
 		join students s on s.id = rd.student_id
 		join rewards rw on rw.id = rd.reward_id
@@ -161,7 +161,7 @@ func (r *Rewards) RedemptionByID(ctx context.Context, q Querier, id int64) (Rede
 		where rd.id = $1`, id).
 		Scan(&row.ID, &row.StudentID, &row.WCode, &row.FullName,
 			&row.RewardID, &row.RewardName, &row.Points, &status, &row.Reason,
-			&row.CreatedAt, &row.ResolvedAt, &row.ResolvedBy)
+			&row.CreatedAt, &row.ResolvedAt, &row.ResolvedBy, &row.RewardImageURL)
 	if err != nil {
 		return RedemptionRow{}, err
 	}
@@ -169,16 +169,30 @@ func (r *Rewards) RedemptionByID(ctx context.Context, q Querier, id int64) (Rede
 	return row, nil
 }
 
-// SetRedemptionStatus moves a redemption forward. The database trigger refuses
-// a transition out of a terminal state, so this cannot resurrect a delivered row.
+// ErrNotAwaiting is returned by SetRedemptionStatus when the row is no
+// longer awaiting a decision: a concurrent actor (student cancel, staff
+// deliver/reject) won the transition first. The guard lives in the UPDATE
+// itself, not in a caller's earlier read, so the check and the flip are one
+// atomic step even across processes.
+var ErrNotAwaiting = errors.New("redemption is no longer awaiting")
+
+// SetRedemptionStatus moves a redemption out of 'awaiting'. The UPDATE is
+// guarded on status='awaiting' and reports ErrNotAwaiting when another
+// actor already decided the row. The database trigger is the second line of
+// defence (it refuses transitions out of terminal states); the guard here
+// is the one callers can rely on for every source state, including
+// 'cancelled', which did not become terminal until migration 0012.
 func (r *Rewards) SetRedemptionStatus(ctx context.Context, q Querier, id int64, status domain.RedemptionStatus, reason string, actorID *uuid.UUID) error {
-	_, err := q.Exec(ctx, `
+	tag, err := q.Exec(ctx, `
 		update redemptions
 		set status = $2,
 		    reason = nullif($3, ''),
 		    resolved_by = $4,
 		    resolved_at = case when $2 = 'awaiting' then null else now() end
-		where id = $1`, id, string(status), reason, actorID)
+		where id = $1 and status = 'awaiting'`, id, string(status), reason, actorID)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotAwaiting
+	}
 	return err
 }
 
@@ -192,34 +206,9 @@ func (r *Rewards) CreateRedemption(ctx context.Context, q Querier, studentID uui
 	return id, err
 }
 
-// QueueDepth counts redemptions by status, for the nav badge and the stat strip.
-func (r *Rewards) QueueDepth(ctx context.Context) (map[domain.RedemptionStatus]int32, error) {
-	rows, err := r.db.Query(ctx, `
-		select status, count(*)::int from redemptions group by status`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := make(map[domain.RedemptionStatus]int32, 4)
-	for rows.Next() {
-		var status string
-		var n int32
-		if err := rows.Scan(&status, &n); err != nil {
-			return nil, err
-		}
-		out[domain.RedemptionStatus(status)] = n
-	}
-	return out, rows.Err()
-}
-
-// MyBag returns one student's redemptions, newest first, grouped by status in the
-// client. A student's own history is small, so there is no cursor here.
 func (r *Rewards) MyBag(ctx context.Context, studentID uuid.UUID) ([]RedemptionRow, error) {
 	rows, err := r.db.Query(ctx, `
-		select rd.id, rd.student_id, s.wcode, s.full_name,
-		       rd.reward_id, rw.name, rd.points, rd.status, coalesce(rd.reason, ''),
-		       rd.created_at, rd.resolved_at, coalesce(u.full_name, '')
+		select `+redemptionColumns+`
 		from redemptions rd
 		join students s on s.id = rd.student_id
 		join rewards rw on rw.id = rd.reward_id
@@ -238,7 +227,7 @@ func (r *Rewards) MyBag(ctx context.Context, studentID uuid.UUID) ([]RedemptionR
 		var status string
 		if err := rows.Scan(&row.ID, &row.StudentID, &row.WCode, &row.FullName,
 			&row.RewardID, &row.RewardName, &row.Points, &status, &row.Reason,
-			&row.CreatedAt, &row.ResolvedAt, &row.ResolvedBy); err != nil {
+			&row.CreatedAt, &row.ResolvedAt, &row.ResolvedBy, &row.RewardImageURL); err != nil {
 			return nil, err
 		}
 		row.Status = domain.RedemptionStatus(status)

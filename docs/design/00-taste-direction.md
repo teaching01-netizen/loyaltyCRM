@@ -52,7 +52,7 @@ Every product gets one. This one is the scan landing. The circle fills, a check 
 
 ## What would change the direction
 
-- **If the tool ever becomes student-first**, the phone view's warmth and larger type should be promoted to the whole product, and a Looped Thai face becomes defensible for the first time.
+- **If the tool ever becomes student-first**, the phone view's warmth and larger type should be promoted to the whole product, and a Looped Thai face becomes defensible for the first time. **Triggered 2026-12-09** — see [06-taste-refinement-student-first.md](06-taste-refinement-student-first.md), which promotes warmth and scale to the student room only and records the audit.
 - **If Thai legibility on the school's actual Windows laptops proves poor**, we ship one webfont (Noto Sans Thai) for the Thai run only, and nothing else. The system stack stays.
 - **If the QR stops being the central object**, the product loses its one loud thing and the composition needs rethinking, not retuning.
 - **If dark mode is required for evening classes**, the grays invert cleanly and the blue holds. Nothing else in the system moves.

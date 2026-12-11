@@ -25,6 +25,9 @@ This is not a landing page. The taste disciplines apply (one accent, one radius 
 | [02-ui-taste.md](02-ui-taste.md) | Screen recipes and the banned list. What good looks like, surface by surface |
 | [03-ux-taste.md](03-ux-taste.md) | Flows, state machines, timing budgets, failure matrix, bilingual copy, accessibility |
 | [04-designer-decisions.md](04-designer-decisions.md) | The gaps the source docs expose and the design answer to each, plus the Apple pass, scope, metrics, QA, handoff |
+| [05-student-surface.md](05-student-surface.md) | The student surface: the Pocket, its three moments, its doors |
+| [06-taste-refinement-student-first.md](06-taste-refinement-student-first.md) | 2026-12-09 refinement: student-promoted Native Instrument, whole-app audit, named debt |
+| [07-asset-art-direction.md](07-asset-art-direction.md) | Imagery: energy budget, reward-photo and icon families, asset manifest, exceptions |
 | [tokens.css](tokens.css) | The token layer as real CSS, ready to drop in |
 | [../architecture/](../architecture/README.md) | How this becomes a running system: React, Go, PostgreSQL |
 

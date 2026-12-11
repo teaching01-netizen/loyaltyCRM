@@ -15,10 +15,6 @@ type Users struct{ db Querier }
 
 func NewUsers(db Querier) *Users { return &Users{db: db} }
 
-const userColumns = `
-	u.id, u.email, u.full_name, u.password_hash, u.is_active,
-	r.id, r.name, r.permissions`
-
 func scanUser(row interface {
 	Scan(dest ...any) error
 }) (domain.User, error) {
@@ -71,33 +67,53 @@ func (r *Users) Create(ctx context.Context, email, fullName, passwordHash string
 	return id, err
 }
 
-// TouchSession updates the last-seen timestamp, which drives the idle timeout.
-func (r *Users) TouchSession(ctx context.Context, sessionID string) error {
-	_, err := r.db.Exec(ctx, `update auth_sessions set last_seen_at = now() where id = $1`, sessionID)
+// TouchSession slides a session's idle window, at most once per throttle
+// interval: the row is rewritten only when last_seen_at is older than
+// refreshBefore, so an active staff member costs one UPDATE a minute, not
+// one per request. sessionID is the STORED id (the hash), as returned in
+// Session.ID by SessionByID. expiresAt is the caller-computed sliding
+// deadline (min(now+idle, created+max)), kept in the column for listing
+// and purging; the authoritative idle/absolute judgement is Authenticate's.
+func (r *Users) TouchSession(ctx context.Context, sessionID string, now, expiresAt, refreshBefore time.Time) error {
+	_, err := r.db.Exec(ctx, `
+		update auth_sessions
+		set last_seen_at = $2, expires_at = $3
+		where id = $1 and last_seen_at < $4`,
+		sessionID, now, expiresAt, refreshBefore)
 	return err
 }
 
-// Session is a stored staff session.
+// Session is a stored staff session. ID is the stored form -- the SHA-256
+// hash of the cookie token -- mirroring student sessions: a database dump
+// must not be a set of live staff sessions.
 type Session struct {
-	ID        string
-	UserID    uuid.UUID
-	CSRFToken string
-	ExpiresAt time.Time
-	IP        string
-	UserAgent string
+	ID         string
+	UserID     uuid.UUID
+	CSRFToken  string
+	CreatedAt  time.Time
+	LastSeenAt time.Time
+	ExpiresAt  time.Time
+	IP         string
+	UserAgent  string
 }
 
-// CreateSession stores a new session. The caller has already generated the id
-// and the CSRF token with crypto/rand.
+// CreateSession stores a new session. The caller has already generated the
+// raw token and the CSRF token with crypto/rand; only the token's hash is
+// stored (in Session.ID), never the cookie value itself.
 func (r *Users) CreateSession(ctx context.Context, s Session) error {
 	_, err := r.db.Exec(ctx, `
 		insert into auth_sessions (id, user_id, csrf_token, expires_at, ip, user_agent)
 		values ($1, $2, $3, $4, nullif($5, '')::inet, $6)`,
-		s.ID, s.UserID, s.CSRFToken, s.ExpiresAt, s.IP, s.UserAgent)
+		HashToken(s.ID), s.UserID, s.CSRFToken, s.ExpiresAt, s.IP, s.UserAgent)
 	return err
 }
 
-// SessionByID loads a session and its user in one query.
+// SessionByID loads a session and its user in one query. sessionID is the
+// RAW cookie token; it is hashed here, the one place cookie values enter
+// the store. There is deliberately no expires_at filter: idle and absolute
+// expiry are judged by the caller against CreatedAt/LastSeenAt (the
+// expires_at column is a maintained cache for listing/purging), which also
+// keeps pre-fix rows -- whose expires_at was fixed at creation -- working.
 func (r *Users) SessionByID(ctx context.Context, sessionID string) (Session, domain.User, error) {
 	var s Session
 	var u domain.User
@@ -106,14 +122,14 @@ func (r *Users) SessionByID(ctx context.Context, sessionID string) (Session, dom
 	var perms []string
 
 	err := r.db.QueryRow(ctx, `
-		select s.id, s.user_id, s.csrf_token, s.expires_at,
+		select s.id, s.user_id, s.csrf_token, s.created_at, s.last_seen_at, s.expires_at,
 		       u.id, u.email, u.full_name, u.password_hash, u.is_active,
 		       r.id, r.name, r.permissions
 		from auth_sessions s
 		join users u on u.id = s.user_id
 		join roles r on r.id = u.role_id
-		where s.id = $1 and s.expires_at > now()`, sessionID).
-		Scan(&s.ID, &s.UserID, &s.CSRFToken, &s.ExpiresAt,
+		where s.id = $1`, HashToken(sessionID)).
+		Scan(&s.ID, &s.UserID, &s.CSRFToken, &s.CreatedAt, &s.LastSeenAt, &s.ExpiresAt,
 			&u.ID, &u.Email, &u.FullName, &u.PasswordHash, &u.IsActive,
 			&roleID, &roleName, &perms)
 	if err != nil {
@@ -127,7 +143,9 @@ func (r *Users) SessionByID(ctx context.Context, sessionID string) (Session, dom
 	return s, u, nil
 }
 
-// DeleteSession signs a session out.
+// DeleteSession signs a session out. sessionID is the STORED id (hash),
+// as returned in Session.ID -- management paths (logout, expiry, revoke)
+// already hold the stored form; only SessionByID takes a raw cookie token.
 func (r *Users) DeleteSession(ctx context.Context, sessionID string) error {
 	_, err := r.db.Exec(ctx, `delete from auth_sessions where id = $1`, sessionID)
 	return err
@@ -135,7 +153,13 @@ func (r *Users) DeleteSession(ctx context.Context, sessionID string) error {
 
 // DeleteUserSessions signs every session of one user out.
 func (r *Users) DeleteUserSessions(ctx context.Context, userID uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `delete from auth_sessions where user_id = $1`, userID)
+	return r.DeleteUserSessionsQ(ctx, r.db, userID)
+}
+
+// DeleteUserSessionsQ is DeleteUserSessions inside the caller's transaction,
+// so a password reset and the session revoke commit together or not at all.
+func (r *Users) DeleteUserSessionsQ(ctx context.Context, q Querier, userID uuid.UUID) error {
+	_, err := q.Exec(ctx, `delete from auth_sessions where user_id = $1`, userID)
 	return err
 }
 
@@ -155,18 +179,6 @@ func (r *Users) RecordLoginAttempt(ctx context.Context, email, ip string, succee
 		values (nullif($1, ''), coalesce(nullif($2, '')::inet, '0.0.0.0'::inet), $3)`,
 		email, ip, succeeded)
 	return err
-}
-
-// RecentFailures counts failed attempts from an IP in a window, for the
-// throttle. The in-memory limiter is the fast path; this survives a restart.
-func (r *Users) RecentFailures(ctx context.Context, ip string, window time.Duration) (int, error) {
-	var n int
-	err := r.db.QueryRow(ctx, `
-		select count(*) from login_attempts
-		where ip = coalesce(nullif($1, '')::inet, '0.0.0.0'::inet)
-		  and succeeded = false
-		  and at > now() - $2::interval`, ip, window.String()).Scan(&n)
-	return n, err
 }
 
 // IsNotFound is a small helper so callers do not import pgx.

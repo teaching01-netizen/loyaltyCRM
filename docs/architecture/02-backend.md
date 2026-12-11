@@ -8,18 +8,36 @@ Go 1.26, chi v5, pgx v5, sqlc, golang-migrate. Read [README.md](README.md) first
 cmd/api/        main: config, pool, router, shutdown
 cmd/migrate/    up, down, status
 cmd/seed/       Warwick export import
+cmd/harvest/    legacy-site lake harvester (migration tooling, not runtime)
+cmd/load/       lake -> target loader CLI shell (insert program in internal/store/migrationload.go)
 
 internal/config/     env -> Config, validated
 internal/domain/     entities and rules. imports: stdlib only
-internal/store/      pgx repositories over sqlc queries
-internal/service/    use cases. imports: domain, store
-internal/httpapi/    router, handlers, DTOs, middleware
+internal/store/      pgx repositories, hand-written SQL (shared column lists in columns.go)
+internal/service/    use cases (auth lives here: service/auth.go). imports: domain, store
+internal/httpapi/    router, handlers, DTOs, middleware. imports: service, domain (never store)
 internal/realtime/   SSE hub
-internal/auth/       argon2id, sessions, CSRF, throttle
 internal/qr/         token issue/verify, SVG render
+internal/errs/       typed errors
+internal/xlsx/       spreadsheet read/write for imports/exports
 ```
 
-The rule, enforced in review and by a `go vet`-adjacent dependency check in CI: `domain` imports nothing of ours, `service` never imports `httpapi`, `store` never imports `service`. A handler that needs a rule calls a service method; a service that needs a query calls a store method; neither reaches past the other.
+Migration & Sync (doc 09) follows the same split: `store/migration.go` +
+`store/migrationdiff.go` (bundle export queries, `mig2` staging, diff
+classification, per-entity upsert apply, `sync_jobs`/`sync_state`),
+`service/migration.go` + `migration_bundle.go` (zip contract, stage/apply
+orchestration) and `service/legacysync.go` + `legacysync_transform.go`
+(legacy HTTP client, lake harvest, Go port of `scripts/transform.py`),
+plus doc 10's fast harvest (`legacysync_cache.go` shared cache lake,
+`legacysync_media.go` parallel media) and the full-sync rebuild worker
+(`legacysync_fullsync.go`, fresh target DB, load core shared with `cmd/load`),
+`httpapi/admin_migration.go` + `wire_migration.go` (PermAdministrator
+routes under `/migration/*`). The loader core (`store/migrationload.go`) is
+shared by `cmd/load` and the bundle paths so the insert rules cannot drift.
+
+The rule, enforced in review and by a `go vet`-adjacent dependency check in CI: `domain` imports nothing of ours, `service` never imports `httpapi`, `store` never imports `service`, and `httpapi` never imports `store`. A handler that needs a rule calls a service method; a service that needs a query calls a store method; neither reaches past the other. Two seams keep the HTTP layer off the store concretely: the health check pings through a `dbPinger` interface defined in `httpapi` (main wires the store in), and `Auth.Authenticate` returns the stored session id so session middleware never hashes a cookie value itself.
+
+File-size convention: one aggregate per file. Catalogue writes and staff/role administration are separate files at every layer (`admin.go` vs `admin_staff.go` in store, service and httpapi); wire DTOs and handlers split by area (`wire_courses.go`, `handlers_room.go`, ...). Split a file when it passes roughly 600 lines or gains a second aggregate.
 
 Why bother at this size: the points ledger is the part of the system that must be correct, and it must be testable without a database, a request or a socket. `domain` being pure is what makes that possible.
 
@@ -31,7 +49,6 @@ Parsed once at boot from the environment, validated, then immutable. A missing o
 type Config struct {
     Addr            string        // :8080
     DatabaseURL     string        // required
-    SessionKey      []byte        // 32 bytes, required
     QRSecret        []byte        // 32 bytes, required
     QRTTL           time.Duration // default 45s
     QRRotations     int           // default 5, the Warwick cycle
@@ -110,47 +127,60 @@ func (h *Room) AwardPoints(w http.ResponseWriter, r *http.Request) {
 
 ## 4. Services
 
-One per use-case cluster. Each takes a `context`, a store interface, and returns domain types or typed errors.
+One per use-case cluster, constructed in the wiring code in `cmd/api` (or by
+the owning constructor), never package-level singletons. Services return
+domain types or typed `errs` errors, and a handler never touches the store.
 
-```go
-type Points struct {
-    store    PointsStore   // interface, implemented by store.Points
-    clock    Clock
-    notifier Notifier      // SSE hub, interface so tests can use a fake
-}
-```
+### The ledger write module is the part that must be right
 
-Constructed in `main`, never a package-level singleton, never a global. The notifier is an interface with one method, which is what makes an award testable without a socket.
+`internal/service/ledger.go` is the only writer of `points_ledger` rows and
+cached balances. The six writers that used to re-enact lock-then-append
+(class award, scan award, campaign award, correction, adjustment, redeem
+spend, cancel refund) are now seven methods on one module — `AwardClass`,
+`AwardScan`, `AwardCampaign`, `Correct`, `Adjust`, `Spend`, `Refund` — over
+one private sequence, all inside one transaction per call:
 
-### The points service is the part that must be right
+1. **Resolve inside the transaction.** Callers pass intent only (a session
+   id, a student, an amount where the amount is theirs to name).
+   `CourseSessionsForAward` returns the session's course and attendance
+   campaign in one query, re-read under the transaction, so no caller can
+   pass the wrong pair — or a stale pre-transaction struct.
+2. **Take a row lock on the balance** (`LockBalance`,
+   `SELECT ... FOR UPDATE`). Every decision read after this point — counts,
+   the already-corrected probe, the balance an adjustment or spend is judged
+   against — happens under the lock. Balances are materialised, not summed
+   on read.
+3. **Judge with the pure domain rules** (`domain.EvaluateAward`,
+   `EvaluateCampaignAward`, untouched) and append one signed row. Amounts a
+   caller must not name (scan, campaign, spend, correction) are derived
+   inside; a correction carries `corrects_entry_id`, and at most one
+   correction per entry is enforced by probing under the lock.
+4. **Move the balance and audit in the same transaction.** The audit row is
+   written with `note(ctx, tx, ...)` before commit, so a failed audit fails
+   the act and rolls everything back; a retry after failure is safe because
+   nothing committed. Adjustment and staff redeem gained audit rows this
+   way; student redeem/cancel no longer log-and-stand after committing.
+5. **Publish after commit, through a typed seam.** `AwardClass` publishes a
+   typed `CheckinEvent` via the `EventPublisher` port (the realtime Hub in
+   production, a recorder in tests). The scan award publishes nothing — its
+   event belongs to the check-in — and a scan refusal is a named outcome
+   (`ScanResult.Outcome`: awarded, skipped, refused with the domain code,
+   failed), never a silent nil: the check-in stands, the teacher can award
+   by hand.
 
-Five rules, in this order, all inside one transaction:
+Redemption companions (creating the redemption row on spend, flipping its
+status on refund) are written inside the module's transaction, so a spend
+without its redemption cannot exist. Deliver/reject change no ledger row and
+stay in `Rewards`; reject now flips status and audits in one transaction
+too, where it previously audited on the pool before the write landed.
 
-1. **Resolve the session to its campaign.** A session row has `course_id` and `campaign_id` (the attendance campaign, Warwick's `dCampaingID`). The award is keyed to the campaign, not the session row. `store.SessionForAward` returns both in one query so a caller cannot pass the wrong one.
-2. **Take a row lock on the balance.** `SELECT ... FROM point_balances WHERE student_id = $1 FOR UPDATE`. Balances are materialised, not summed on read.
-3. **Check the limit inside the lock.** The limit is per recipient per campaign (`campaigns.limit_per_student`) and optionally per class (`courses.limit_participation_points`). Both checks read committed state under the lock, so two teachers awarding the same student simultaneously cannot both succeed.
-4. **Append, never update.** One `INSERT` into `points_ledger` with a signed `points` value and an `origin` of `class`, `campaign` or `adjustment`. A correction is a new row with `corrects_entry_id` set. The ledger is append-only; the database enforces it (see [03-database.md](03-database.md)).
-5. **Update the balance in the same transaction**, with `UPDATE ... SET balance = balance + $1`. Then commit, then publish the SSE event. Publishing inside the transaction would emit an event for a write that might roll back.
-
-```go
-func (s *Points) Award(ctx context.Context, sessionID int64, studentID uuid.UUID, pts int32, actor Actor) (Award, error) {
-    if pts <= 0 || pts > 1000 {
-        return Award{}, errs.Invalid("POINTS_OUT_OF_RANGE", "Points must be between 1 and 1000.")
-    }
-    return s.store.InTx(ctx, func(tx pgx.Tx) (Award, error) {
-        s2, err := s.store.SessionForAward(ctx, tx, sessionID)   // course_id + campaign_id
-        if err != nil { return Award{}, err }
-        if err := s.store.LockBalance(ctx, tx, studentID); err != nil { return Award{}, err }
-        if err := s.store.AssertAwardAllowed(ctx, tx, s2, studentID, pts); err != nil { return Award{}, err }
-        a, err := s.store.AppendLedger(ctx, tx, LedgerEntry{ /* origin: class, points: +pts */ })
-        if err != nil { return Award{}, err }
-        if err := s.store.AddToBalance(ctx, tx, studentID, pts); err != nil { return Award{}, err }
-        return a, nil
-    })
-}
-```
-
-`AssertAwardAllowed` returns a typed `LIMIT_REACHED` or `ALREADY_AWARDED`, and those two codes are what the UI shows inline in the row. The service does not format user copy; it returns a code and a safe sentence.
+Race tests for every writer run real Postgres goroutines through this
+interface (`ledger_test.go`, alongside `award_race_test.go`): concurrent
+awards under a cap let exactly cap-many through, concurrent corrections
+reverse exactly once, concurrent adjustments never take a balance below
+zero, and concurrent spends/refunds leave exactly one redemption and no
+negative balance. The store has one adapter (pgx) by design — those races
+are Postgres semantics, and a fake would hide exactly what must be proven.
 
 ### Undo is a correction, not a delete
 

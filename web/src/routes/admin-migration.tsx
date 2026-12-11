@@ -1,0 +1,689 @@
+import { useEffect, useRef, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+
+import {
+  applySync,
+  applyUpload,
+  exportBundle,
+  getSyncJob,
+  listMigrationJobs,
+  startFullSync,
+  startSync,
+  uploadBundle,
+} from '../shared/api/ops/migration'
+import { problemDetail } from '../shared/api/client'
+import { qk } from '../shared/api/keys'
+import { snackbar } from '../shared/snackbar'
+import type {
+  MigrationApply,
+  MigrationEntityCount,
+  MigrationQuarantine,
+  MigrationUpload,
+  SyncJob,
+} from '../shared/api/types'
+import { Button } from '../shared/ui/button'
+
+// Migration & sync (doc 09): export this system's data as a bundle other
+// instances can upload, upload a bundle back with a dry-run diff before
+// anything moves, and pull the delta from the legacy Warwick site. The
+// server is the authority (PermAdministrator on every route); this page
+// only hides what the API would refuse anyway.
+
+// Bangkok calendar day (YYYY-MM-DD) offset from today, for the presets.
+// The server reads the same strings in Asia/Bangkok.
+function bangkokDay(offsetDays = 0): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Bangkok',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date())
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0)
+  const base = Date.UTC(get('year'), get('month') - 1, get('day'))
+  return new Date(base + offsetDays * 86_400_000).toISOString().slice(0, 10)
+}
+
+function downloadBlob(blob: Blob, filename: string) {
+  if (typeof URL.createObjectURL !== 'function') return
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+function ReportTable({
+  entities,
+  quarantine,
+}: {
+  entities: MigrationEntityCount[]
+  quarantine?: MigrationQuarantine[]
+}) {
+  return (
+    <div className="mt-4">
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-sub">
+          <thead>
+            <tr className="border-b border-line text-secondary">
+              <th className="py-2 pr-3 font-medium">Entity</th>
+              <th className="py-2 pr-3 font-medium">Rows</th>
+              <th className="py-2 pr-3 font-medium">New</th>
+              <th className="py-2 pr-3 font-medium">Changed</th>
+              <th className="py-2 pr-3 font-medium">Conflict</th>
+              <th className="py-2 font-medium">Quarantined</th>
+            </tr>
+          </thead>
+          <tbody>
+            {entities.map((e, i) => (
+              <tr
+                key={e.entity}
+                className="border-b border-line animate-fade-in"
+                style={{ animationDelay: `${Math.min(i * 35, 420)}ms`, animationFillMode: 'both' }}
+              >
+                <td className="py-2 pr-3">{e.entity}</td>
+                <td className="py-2 pr-3 num">{e.total}</td>
+                <td className="py-2 pr-3 num">{e.new_count}</td>
+                <td className="py-2 pr-3 num">{e.changed_count}</td>
+                <td className="py-2 pr-3 num">{e.conflict_count}</td>
+                <td className="py-2 num">{e.quarantined_count}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {quarantine && quarantine.length > 0 ? (
+        <div className="mt-3 max-h-48 overflow-y-auto">
+          <p className="text-sub font-medium text-ink">Quarantined rows</p>
+          <ul className="mt-1 list-none space-y-1">
+            {quarantine.slice(0, 30).map((q, i) => (
+              <li key={`${q.entity}:${q.key}:${i}`} className="text-sub text-secondary">
+                <span className="font-medium text-body">{q.entity}</span> {q.key} — {q.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+// --- job motion (doc 10 follow-up: Apple-style state communication) -------
+// Occasional actions (a sync is clicked rarely), so motion earns its place:
+// press feedback (shared Button), spring entrances for confirm panels, a
+// live stepper/bar while running, and a drawn check on completion. All
+// transform/opacity, existing theme tokens, reduced-motion collapses them
+// globally in theme.css.
+
+function SuccessCheck({ className = 'h-3.5 w-3.5' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M4 10.5l4 4 8-9"
+        stroke="currentColor"
+        strokeWidth={2.2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        pathLength={20}
+        strokeDasharray={20}
+        className="animate-check-draw"
+      />
+    </svg>
+  )
+}
+
+const SYNC_STEPS = ['Logging in', 'Lists', 'Movements', 'Details', 'Transforming', 'Checking']
+const FULL_STEPS = ['Preparing', 'Logging in', 'Lists', 'Movements', 'Details & media', 'Transforming', 'Loading']
+
+function stepIndexFor(job: SyncJob): { steps: string[]; current: number } {
+  const full = job.kind === 'fullsync'
+  const steps = full ? FULL_STEPS : SYNC_STEPS
+  if (job.status === 'completed') return { steps, current: steps.length }
+  const stage = (job.stage || '').toLowerCase()
+  const at = (needle: string, idx: number) => (stage.startsWith(needle) ? idx : -1)
+  let current = -1
+  if (full) {
+    current = Math.max(
+      at('preflight', 0), at('starting', 0),
+      at('logging in', 1), at('resolving', 1),
+      at('harvesting lists', 2),
+      at('harvesting movements', 3),
+      at('harvesting details', 4), at('harvesting media', 4),
+      at('transforming', 5),
+      at('loading', 6), at('gates', 6), at('reporting', 6),
+    )
+  } else {
+    current = Math.max(
+      at('logging in', 0), at('resolving', 0),
+      at('harvesting lists', 1),
+      at('harvesting movements', 2),
+      at('harvesting details', 3),
+      at('transforming', 4),
+      at('diffing', 5),
+    )
+  }
+  return { steps, current: Math.max(0, current) }
+}
+
+function formatElapsed(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds))
+  const m = Math.floor(s / 60)
+  const rem = s % 60
+  return m > 0 ? `${m}:${String(rem).padStart(2, '0')}` : `${rem}s`
+}
+
+function JobProgress({ job }: { job: SyncJob }) {
+  const running = job.status === 'running'
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  useEffect(() => {
+    if (!running) return
+    const id = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [running])
+  const startedMs = Date.parse(job.started_at)
+  const finishedMs = job.finished_at ? Date.parse(job.finished_at) : NaN
+  const elapsed = running
+    ? formatElapsed((nowMs - startedMs) / 1000)
+    : Number.isFinite(finishedMs) && Number.isFinite(startedMs)
+      ? formatElapsed((finishedMs - startedMs) / 1000)
+      : null
+  const { steps, current: mapped } = stepIndexFor(job)
+  const completed = job.status === 'completed'
+  // Monotonic step: a generic stage text must never send the tracker
+  // backwards within one job.
+  const seenRef = useRef({ jobID: -1, step: -1 })
+  if (seenRef.current.jobID !== job.job_id) seenRef.current = { jobID: job.job_id, step: -1 }
+  if (mapped > seenRef.current.step) seenRef.current.step = mapped
+  const current = completed ? steps.length : Math.max(mapped, seenRef.current.step)
+
+  return (
+    <div className="animate-rise-in">
+      <p className="flex items-center gap-2 text-sub text-secondary" role="status">
+        {running ? (
+          <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-tealdeep animate-mig-pulse" />
+        ) : completed ? (
+          <span aria-hidden="true" className="shrink-0 text-tealdeep animate-badge-pop"><SuccessCheck className="h-4 w-4" /></span>
+        ) : (
+          <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-red" />
+        )}
+        <span>
+          Job {job.job_id}: {job.status}
+          {job.stage ? (
+            <span key={job.stage} className="animate-fade-in"> — {job.stage}</span>
+          ) : null}
+          {running ? ' (checking again every 2 seconds)' : ''}
+          {elapsed ? ` · ${running ? `${elapsed} elapsed` : `took ${elapsed}`}` : ''}
+        </span>
+      </p>
+      <ol className="mt-3 flex items-start overflow-x-auto pb-1" aria-label="Job progress">
+        {steps.map((label, i) => {
+          const done = completed || i < current
+          const isCurrent = running && i === current
+          const isFailedHere = job.status === 'failed' && i === current
+          return (
+            <li key={label} aria-current={isCurrent ? 'step' : undefined} className="flex min-w-0 items-center first:shrink-0">
+              {i > 0 ? (
+                <span aria-hidden="true" className="relative mx-2 h-px min-w-4 flex-1 overflow-hidden bg-line sm:min-w-8">
+                  <span
+                    className="absolute inset-0 origin-left bg-tealdeep transition-transform duration-300 ease-spring"
+                    style={{ transform: done ? 'scaleX(1)' : 'scaleX(0)' }}
+                  />
+                </span>
+              ) : null}
+              <span className="flex items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className={[
+                    'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border',
+                    done
+                      ? 'border-tealdeep bg-tealdeep text-surface'
+                      : isFailedHere
+                        ? 'border-red bg-red/10'
+                        : isCurrent
+                          ? 'border-tealdeep'
+                          : 'border-line bg-surface',
+                  ].join(' ')}
+                >
+                  {done ? (
+                    <SuccessCheck className="h-3 w-3" />
+                  ) : isCurrent ? (
+                    <span className="h-1.5 w-1.5 rounded-full bg-tealdeep animate-mig-pulse" />
+                  ) : isFailedHere ? (
+                    <span className="h-1.5 w-1.5 rounded-full bg-red" />
+                  ) : null}
+                </span>
+                <span
+                  className={[
+                    'whitespace-nowrap text-[11px] leading-tight',
+                    done ? 'text-secondary' : isCurrent || isFailedHere ? 'font-medium text-ink' : 'text-muted',
+                  ].join(' ')}
+                >
+                  {label}
+                </span>
+              </span>
+            </li>
+          )
+        })}
+      </ol>
+      <div
+        role="progressbar"
+        aria-label={running ? `Job ${job.status}${job.stage ? ` — ${job.stage}` : ''}` : `Job ${job.status}`}
+        aria-valuetext={running ? `${elapsed ?? '0s'} elapsed` : job.status}
+        className="mt-2 h-1 overflow-hidden rounded-full bg-line"
+      >
+        {running ? (
+          <div className="h-full w-1/3 rounded-full bg-tealdeep animate-mig-bar" />
+        ) : (
+          <div
+            className={`h-full w-full origin-left rounded-full transition-transform duration-300 ease-spring ${job.status === 'failed' ? 'bg-red' : 'bg-tealdeep'}`}
+            style={{ transform: completed ? 'scaleX(1)' : 'scaleX(0.12)' }}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+function ApplySummary({ result }: { result: MigrationApply }) {
+  const applied = result.entities.reduce((n, e) => n + e.applied, 0)
+  return (
+    <p className="mt-3 flex items-center gap-1.5 text-sub text-secondary animate-rise-in" role="status">
+      {result.failures.length === 0 ? (
+        <span aria-hidden="true" className="shrink-0 text-tealdeep"><SuccessCheck /></span>
+      ) : null}
+      <span>Applied {applied} rows
+      {result.failures.length > 0 ? `; ${result.failures.length} entit${result.failures.length === 1 ? 'y' : 'ies'} failed (${result.failures.join('; ')})` : ''}
+      {result.batch_id ? ` (batch ${result.batch_id})` : ''}.</span>
+    </p>
+  )
+}
+
+export function AdminMigrationRoute() {
+  const queryClient = useQueryClient()
+  const [preset, setPreset] = useState<'today' | 'yesterday' | 'week' | 'custom'>('today')
+  const [from, setFrom] = useState(() => bangkokDay(0))
+  const [to, setTo] = useState(() => bangkokDay(0))
+  const [notice, setNotice] = useState<string | null>(null)
+  const [uploadReport, setUploadReport] = useState<MigrationUpload | null>(null)
+  const [confirmUpload, setConfirmUpload] = useState(false)
+  const [applyResult, setApplyResult] = useState<MigrationApply | null>(null)
+  const [syncJobId, setSyncJobId] = useState<number | null>(null)
+  const [confirmSync, setConfirmSync] = useState(false)
+  const [confirmFullSync, setConfirmFullSync] = useState(false)
+  const [syncApplyResult, setSyncApplyResult] = useState<MigrationApply | null>(null)
+  const jobAnchorRef = useRef<HTMLDivElement | null>(null)
+  const seenJobRef = useRef<number | null>(null)
+
+  const jobs = useQuery({ queryKey: qk.migrationJobs(), queryFn: () => listMigrationJobs() })
+  const syncConfigured = jobs.data?.sync_configured ?? false
+  const rebuildConfigured = jobs.data?.rebuild_configured ?? false
+
+  const syncJob = useQuery({
+    queryKey: qk.migrationSync(syncJobId),
+    queryFn: () => getSyncJob(syncJobId as number),
+    enabled: syncJobId !== null,
+    refetchInterval: (query) => (query.state.data?.status === 'running' ? 2000 : false),
+  })
+
+  const invalidateJobs = () => void queryClient.invalidateQueries({ queryKey: qk.migrationJobs() })
+  const fail = (err: unknown, fallback: string) => setNotice(problemDetail(err, fallback))
+
+  const exportMut = useMutation({
+    mutationFn: () => exportBundle(from, to),
+    onSuccess: (blob) => {
+      const stamp = from.replaceAll('-', '') === to.replaceAll('-', '')
+        ? from.replaceAll('-', '')
+        : `${from.replaceAll('-', '')}-${to.replaceAll('-', '')}`
+      downloadBlob(blob, `warwick-data-${stamp}.zip`)
+      snackbar.show('Bundle downloaded. It contains student phone numbers — keep it somewhere safe.')
+      invalidateJobs()
+    },
+    onError: (err) => fail(err, 'The bundle export failed. Try again.'),
+  })
+
+  const uploadMut = useMutation({
+    mutationFn: (file: File) => uploadBundle(file),
+    onSuccess: (report) => {
+      setNotice(null)
+      setUploadReport(report)
+      setConfirmUpload(false)
+      setApplyResult(null)
+    },
+    onError: (err) => fail(err, 'That bundle could not be read. Nothing was imported.'),
+  })
+
+  const applyUploadMut = useMutation({
+    mutationFn: () => applyUpload(uploadReport?.upload_id as string),
+    onSuccess: (res) => {
+      setApplyResult(res)
+      setConfirmUpload(false)
+      snackbar.show('Bundle applied.')
+      invalidateJobs()
+    },
+    onError: (err) => fail(err, 'The bundle could not be applied.'),
+  })
+
+  const startSyncMut = useMutation({
+    mutationFn: () => startSync(),
+    onSuccess: (res) => {
+      setSyncJobId(res.job_id)
+      setSyncApplyResult(null)
+      setConfirmSync(false)
+      invalidateJobs()
+    },
+    onError: (err) => fail(err, 'The sync could not be started.'),
+  })
+
+  const startFullSyncMut = useMutation({
+    mutationFn: () => startFullSync(),
+    onSuccess: (res) => {
+      setSyncJobId(res.job_id)
+      setSyncApplyResult(null)
+      setConfirmFullSync(false)
+      invalidateJobs()
+    },
+    onError: (err) => fail(err, 'The full sync could not be started.'),
+  })
+
+  const applySyncMut = useMutation({
+    mutationFn: () => applySync(syncJobId as number),
+    onSuccess: (res) => {
+      setSyncApplyResult(res)
+      setConfirmSync(false)
+      snackbar.show('Sync changes applied.')
+      invalidateJobs()
+    },
+    onError: (err) => fail(err, 'The sync changes could not be applied.'),
+  })
+
+  const pickPreset = (p: typeof preset) => {
+    setPreset(p)
+    if (p === 'today') {
+      setFrom(bangkokDay(0))
+      setTo(bangkokDay(0))
+    } else if (p === 'yesterday') {
+      setFrom(bangkokDay(-1))
+      setTo(bangkokDay(-1))
+    } else if (p === 'week') {
+      setFrom(bangkokDay(-6))
+      setTo(bangkokDay(0))
+    }
+  }
+
+  const job: SyncJob | undefined = syncJob.data
+  const jobRunning = job?.status === 'running'
+
+  // When a job starts, bring its live progress into view (smooth unless
+  // the user prefers reduced motion). Guarded: jsdom has no scrollIntoView.
+  useEffect(() => {
+    if (!job || seenJobRef.current === job.job_id) return
+    seenJobRef.current = job.job_id
+    const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    jobAnchorRef.current?.scrollIntoView?.({ behavior: reduce ? 'auto' : 'smooth', block: 'center' })
+  }, [job])
+
+  return (
+    <section>
+      <h1 className="text-xl">Migration &amp; sync</h1>
+      <p className="mt-1 text-sub text-secondary">
+        Move this system&apos;s data as a bundle, or pull the latest delta from the old Warwick site.
+        Bundles contain student phone numbers and staff password hashes — administrators only.
+      </p>
+
+      {notice ? (
+        <p role="alert" className="mt-4 text-sub text-red">
+          {notice}
+        </p>
+      ) : null}
+      {jobs.isError ? (
+        <p role="alert" className="mt-4 text-sub text-red">
+          {problemDetail(jobs.error, 'This page needs an administrator account.')}
+        </p>
+      ) : null}
+
+      {/* Export */}
+      <div className="mt-8 border-t border-line pt-6">
+        <h2 className="text-base font-medium text-ink">Export today&apos;s data</h2>
+        <p className="mt-1 text-sub text-secondary">
+          One zip: manifest with hashes, one CSV per entity, and a media index — every row created or
+          changed in this system during the range (Asia/Bangkok days).
+        </p>
+        <div className="mt-4 flex flex-wrap items-end gap-2">
+          {(
+            [
+              ['today', 'Today'],
+              ['yesterday', 'Yesterday'],
+              ['week', 'Last 7 days'],
+              ['custom', 'Custom'],
+            ] as const
+          ).map(([key, label]) => (
+            <Button
+              key={key}
+              size="sm"
+              variant={preset === key ? 'primary' : 'secondary'}
+              onClick={() => pickPreset(key)}
+            >
+              {label}
+            </Button>
+          ))}
+          <input
+            type="date"
+            aria-label="Export from"
+            value={from}
+            onChange={(e) => {
+              setPreset('custom')
+              setFrom(e.target.value)
+            }}
+            className="h-11 md:h-10 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
+          />
+          <input
+            type="date"
+            aria-label="Export to"
+            value={to}
+            onChange={(e) => {
+              setPreset('custom')
+              setTo(e.target.value)
+            }}
+            className="h-11 md:h-10 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
+          />
+          <Button
+            size="sm"
+            pending={exportMut.isPending}
+            pendingLabel="Preparing…"
+            onClick={() => exportMut.mutate()}
+          >
+            Download bundle
+          </Button>
+        </div>
+      </div>
+
+      {/* Upload */}
+      <div className="mt-8 border-t border-line pt-6">
+        <h2 className="text-base font-medium text-ink">Upload a bundle</h2>
+        <p className="mt-1 text-sub text-secondary">
+          Uploading only checks the bundle and shows what would change. Nothing is written until you apply.
+        </p>
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <input
+            type="file"
+            accept=".zip"
+            aria-label="Bundle file"
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              if (file) uploadMut.mutate(file)
+              e.target.value = ''
+            }}
+            className="text-sub text-body"
+          />
+          {uploadMut.isPending ? <span className="text-sub text-secondary">Checking bundle…</span> : null}
+        </div>
+        {uploadReport ? (
+          <>
+            <ReportTable entities={uploadReport.entities} quarantine={uploadReport.quarantine} />
+            {applyResult ? (
+              <ApplySummary result={applyResult} />
+            ) : confirmUpload ? (
+              <div className="mt-4 flex flex-wrap items-center gap-2 animate-rise-in">
+                <p className="text-sub text-body">Apply this bundle? Conflicts and quarantined rows are skipped.</p>
+                <Button size="sm" pending={applyUploadMut.isPending} pendingLabel="Applying…" onClick={() => applyUploadMut.mutate()}>
+                  Yes, apply
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => setConfirmUpload(false)}>
+                  Cancel
+                </Button>
+              </div>
+            ) : (
+              <div className="mt-4">
+                <Button size="sm" onClick={() => setConfirmUpload(true)}>
+                  Apply bundle
+                </Button>
+              </div>
+            )}
+          </>
+        ) : null}
+      </div>
+
+      {/* Sync */}
+      <div className="mt-8 border-t border-line pt-6">
+        <h2 className="text-base font-medium text-ink">Sync from the old Warwick site</h2>
+        <p className="mt-1 text-sub text-secondary">
+          Harvests the legacy site and reports the delta against this system. Rows edited here since the
+          last sync are conflicts and are never overwritten. Applying a sync covers students, courses,
+          campaigns, enrolments, sessions and check-ins; points history stays a full reload.
+        </p>
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            disabled={!syncConfigured || (jobRunning && job?.kind !== 'sync')}
+            pending={startSyncMut.isPending || (jobRunning && job?.kind === 'sync')}
+            pendingLabel={jobRunning ? 'Running…' : 'Starting…'}
+            onClick={() => startSyncMut.mutate()}
+          >
+            Sync now
+          </Button>
+          {jobs.data && !syncConfigured ? (
+            <span className="text-sub text-secondary">
+              Legacy sync is not configured on this server (OLD_SITE_* env unset).
+            </span>
+          ) : null}
+        </div>
+        {syncJob.isError ? (
+          <p role="alert" className="mt-3 text-sub text-red">
+            {problemDetail(syncJob.error, 'That sync job could not be read.')}
+          </p>
+        ) : null}
+        {job ? (
+          <div className="mt-3" ref={jobAnchorRef}>
+            <JobProgress job={job} />
+            {job.status === 'failed' && job.error ? (
+              <p className="mt-1 text-sub text-red">{job.error}</p>
+            ) : null}
+            {job.report?.summary ? (
+              <p className="mt-1 text-sub text-secondary" role="status">
+                {job.report.summary}
+              </p>
+            ) : null}
+            {job.report?.harvest ? (
+              <p className="mt-1 text-sub text-secondary">
+                Harvest: {job.report.harvest.requests} requests · {job.report.harvest.retries} retries ·{' '}
+                {job.report.harvest.details_fetched} details fetched · {job.report.harvest.cache_hits} cache
+                hits · {job.report.harvest.media_fetched} media fetched · {job.report.harvest.media_cache_hits}{' '}
+                media hits · {job.report.harvest.elapsed_seconds}s
+              </p>
+            ) : null}
+            {job.report ? (
+              <div key={job.job_id + '-' + job.status} className="animate-rise-in">
+                <ReportTable entities={job.report.entities} quarantine={job.report.quarantine} />
+                {job.kind === 'sync' && job.status === 'completed' ? (
+                  syncApplyResult ? (
+                    <ApplySummary result={syncApplyResult} />
+                  ) : confirmSync ? (
+                    <div className="mt-4 flex flex-wrap items-center gap-2 animate-rise-in">
+                      <p className="text-sub text-body">Apply the safe-entity changes from this sync?</p>
+                      <Button size="sm" pending={applySyncMut.isPending} pendingLabel="Applying…" onClick={() => applySyncMut.mutate()}>
+                        Yes, apply sync
+                      </Button>
+                      <Button size="sm" variant="secondary" onClick={() => setConfirmSync(false)}>
+                        Cancel
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="mt-4">
+                      <Button size="sm" onClick={() => setConfirmSync(true)}>
+                        Apply sync
+                      </Button>
+                    </div>
+                  )
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      {/* Full sync rebuild (doc 10 appendix A) */}
+      <div className="mt-8 border-t border-line pt-6">
+        <h2 className="text-base font-medium text-ink">Full sync (rebuild from the old site)</h2>
+        <p className="mt-1 text-sub text-secondary">
+          Re-harvests everything from the old Warwick site and rebuilds into a separate empty
+          database; this system&apos;s data is not touched. Switch traffic manually afterwards
+          (restart with the rebuilt database&apos;s URL). Prefer a freeze on the old site while it
+          runs, and note the temporary staff passwords are written to a file on the server.
+        </p>
+        {confirmFullSync ? (
+          <div className="mt-4 flex flex-wrap items-center gap-2 animate-rise-in">
+            <p className="text-sub text-body">
+              Start a full rebuild into the empty target database? The live data stays as it is.
+            </p>
+            <Button size="sm" pending={startFullSyncMut.isPending} pendingLabel="Starting…" onClick={() => startFullSyncMut.mutate()}>
+              Yes, rebuild everything
+            </Button>
+            <Button size="sm" variant="secondary" onClick={() => setConfirmFullSync(false)}>
+              Cancel
+            </Button>
+          </div>
+        ) : (
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              disabled={!rebuildConfigured || !syncConfigured || (jobRunning && job?.kind !== 'fullsync')}
+              pending={startFullSyncMut.isPending || (jobRunning && job?.kind === 'fullsync')}
+              pendingLabel={jobRunning ? 'Rebuilding…' : 'Starting…'}
+              onClick={() => setConfirmFullSync(true)}
+            >
+              Full sync (rebuild)
+            </Button>
+            {jobs.data && !rebuildConfigured ? (
+              <span className="text-sub text-secondary">
+                Full sync is not configured on this server (rebuild target database unset).
+              </span>
+            ) : null}
+          </div>
+        )}
+      </div>
+
+      {/* History */}
+      <div className="mt-8 border-t border-line pt-6">
+        <h2 className="text-base font-medium text-ink">Job history</h2>
+        {jobs.data && jobs.data.jobs.length === 0 ? (
+          <p className="mt-2 text-sub text-secondary">No exports, uploads or syncs yet.</p>
+        ) : null}
+        <ul className="mt-2">
+          {jobs.data?.jobs.map((j) => (
+            <li key={`${j.kind}-${j.id}`} className="border-b border-line py-3">
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                <p className="text-base font-medium text-ink">{j.kind}</p>
+                <p className="text-sub text-secondary">{j.actor_name || 'The system'}</p>
+                <div className="flex-1" />
+                <p className="num text-sub text-secondary">{new Date(j.at).toLocaleString()}</p>
+              </div>
+              <p className="mt-0.5 text-sub text-secondary">
+                {j.status}
+                {j.summary ? ` · ${j.summary}` : ''}
+              </p>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  )
+}

@@ -1,8 +1,7 @@
 import warwickMarkUrl from '../../assets/warwick-mark.webp'
 import warwickLogoUrl from '../../assets/warwick-logo.webp'
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigationType } from 'react-router-dom'
-import { AnimatePresence, motion } from 'motion/react'
 import { formatPoints } from '../format'
 import { queryClient } from '../../app/query-client'
 import { prefetchStudentBag, prefetchStudentCatalogue, prefetchStudentHome } from '../student-data'
@@ -16,7 +15,17 @@ import { prefetchStudentBag, prefetchStudentCatalogue, prefetchStudentHome } fro
 // own bottom padding: the bar must sit on the viewport edge so its
 // safe-area padding and background cover the home-indicator strip. A padded
 // shell under a sticky bar leaves a canvas gap and floats the bar 40px up.
-export function StudentShell({ children, tabs = false }: { children: ReactNode; tabs?: boolean }) {
+export function StudentShell({
+  children,
+  tabs = false,
+  footer,
+}: {
+  children: ReactNode
+  tabs?: boolean
+  // Rendered after the page-transition wrapper, never inside it: the tab
+  // bar must not re-animate (fade/slide/sticky re-stick) on navigation.
+  footer?: ReactNode
+}) {
   const location = useLocation()
   const navigationType = useNavigationType()
   const mainRef = useRef<HTMLElement>(null)
@@ -36,19 +45,15 @@ export function StudentShell({ children, tabs = false }: { children: ReactNode; 
     <main
       ref={mainRef}
       className={[
-        'mx-auto flex min-h-[100dvh] w-full max-w-[26rem] flex-col bg-canvas px-5 pt-8 [padding-top:max(2rem,env(safe-area-inset-top))]',
+        'mx-auto flex min-h-[100dvh] w-full max-w-pocket flex-col bg-canvas px-5 pt-8 [padding-top:max(2rem,env(safe-area-inset-top))]',
         tabs ? 'pb-0' : 'pb-10',
       ].join(' ')}
     >
-      <motion.div
-        key={location.pathname}
-        initial={{ opacity: 0, y: 4 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.18, ease: 'easeOut' }}
-        className="flex flex-1 flex-col"
-      >
-        {children}
-      </motion.div>
+      {/* No page transition on purpose: tab navigation must paint in
+          the tap frame. A sliding/fading wrapper reads as the whole
+          screen lagging and shifting, especially in LINE webviews. */}
+      <div className="flex flex-1 flex-col">{children}</div>
+      {footer}
     </main>
   )
 }
@@ -98,21 +103,30 @@ export function PrimaryButton({
   children,
   pending,
   pendingLabel,
+  tone = 'primary',
   ...rest
 }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
   pending?: boolean
   pendingLabel?: string
+  // onHero sits on the dark wallet card: a surface fill there, where the
+  // default tealdeep fill would nearly vanish against charcoal.
+  tone?: 'primary' | 'onHero'
 }) {
   return (
     <button
       {...rest}
       disabled={rest.disabled || pending}
-      className="flex h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-tealdeep px-4 text-base font-medium text-surface shadow-[0_1px_2px_rgb(0_0_0/0.08)] transition-[background-color,transform,opacity] duration-140 ease-spring hover:bg-tealdark focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tealdeep disabled:cursor-not-allowed disabled:opacity-45"
+      className={[
+        'flex h-pocket-control w-full items-center justify-center gap-2 rounded-xl px-4 text-md font-medium shadow-control transition-[background-color,transform,opacity] duration-140 ease-spring active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45',
+        tone === 'onHero'
+          ? 'bg-surface text-ink hover:bg-subtle focus-visible:outline-surface'
+          : 'bg-tealdeep text-surface hover:bg-tealdark focus-visible:outline-tealdeep',
+      ].join(' ')}
     >
       {pending ? (
         <>
           <Spinner />
-          <span lang="th">{pendingLabel ?? children}</span>
+          <span>{pendingLabel ?? children}</span>
         </>
       ) : (
         children
@@ -133,27 +147,82 @@ export function Spinner() {
 // StudentTabs is how a signed-in student moves between their own three places.
 // They arrive from a login or a QR, not from a menu, so the navigation has to be
 // visible on every one of those pages rather than implied by a link somewhere.
-export function StudentTabs() {
+export function StudentTabs({
+  bagCount = 0,
+  rewardsAccent = false,
+}: {
+  bagCount?: number
+  rewardsAccent?: boolean
+} = {}) {
   const { pathname } = useLocation()
   // The course detail is a push screen under the classes tab: the tab stays
   // lit there even though /student itself is not the current path.
   const onCourse = pathname.startsWith('/student/courses/')
   // Solid bar, no backdrop blur: blurring over scrolling content repaints
   // every frame, which low-end phones feel as scroll jank.
+  //
+  // The active pill glides between tabs. Measured in CSS (offsetLeft/width
+  // of the active link, transform transition on the spring token) rather
+  // than motion's layoutId: student.tsx feeds the entry-adjacent pocket
+  // frame, and the bundle budget keeps the motion library out of it (the
+  // BalanceNumber comment below made the same trade). The move is a
+  // transform only, so it composites; the reduced-motion block drops
+  // transform from its transition list, so the pill snaps there.
+  const listRef = useRef<HTMLUListElement>(null)
+  const [pill, setPill] = useState<{ x: number; w: number } | null>(null)
+  const [pillReady, setPillReady] = useState(false)
+  useLayoutEffect(() => {
+    const measure = () => {
+      const marked = listRef.current?.querySelector<HTMLElement>('[data-tab-active="true"]')
+      const active = marked?.closest('a') ?? marked
+      if (active) setPill({ x: active.offsetLeft, w: active.offsetWidth })
+    }
+    measure()
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+  }, [pathname])
+  useEffect(() => {
+    if (!pill) return
+    const raf = requestAnimationFrame(() => setPillReady(true))
+    return () => cancelAnimationFrame(raf)
+  }, [pill])
   return (
     <nav
-      aria-label="เมนูนักเรียน"
-      className="sticky bottom-0 z-10 -mx-5 mt-auto border-t border-line bg-canvas px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1.5 shadow-[0_-1px_0_rgb(0_0_0/0.02)]"
+      aria-label="Student menu"
+      className="sticky bottom-0 z-tabs -mx-5 mt-auto border-t border-line bg-canvas px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1.5 shadow-tabbar"
     >
-      <ul className="flex items-stretch">
-        <Tab to="/student" end active={onCourse} label="คลาส" icon={<GridIcon />} onWarm={() => prefetchStudentHome(queryClient)} />
-        <Tab to="/student/rewards" label="รางวัล" icon={<GiftIcon />} onWarm={() => prefetchStudentCatalogue(queryClient)} />
-        <Tab to="/student/bag" label="กระเป๋า" icon={<BagIcon />} onWarm={() => prefetchStudentBag(queryClient)} />
+      <ul ref={listRef} className="relative flex items-stretch">
+        {pill ? (
+          <span
+            aria-hidden="true"
+            className="absolute top-0 h-12 rounded-lg border border-line bg-surface shadow-control"
+            style={{
+              width: pill.w,
+              transform: `translateX(${pill.x}px)`,
+              transition: pillReady ? 'transform 240ms cubic-bezier(0.32, 0.72, 0, 1)' : 'none',
+            }}
+          />
+        ) : null}
+        <Tab to="/student" end active={onCourse} label="Classes" icon={<GridIcon />} onWarm={() => prefetchStudentHome(queryClient)} />
+        <Tab
+          to="/student/rewards"
+          label="Rewards"
+          icon={<GiftIcon />}
+          onWarm={() => prefetchStudentCatalogue(queryClient)}
+          badge={rewardsAccent ? 'dot' : undefined}
+        />
+        <Tab
+          to="/student/bag"
+          label="Bag"
+          icon={<BagIcon />}
+          onWarm={() => prefetchStudentBag(queryClient)}
+          badge={bagCount > 0 ? bagCount : undefined}
+          badgeText={bagCount > 0 ? ', ' + bagCount + ' awaiting pickup' : undefined}
+        />
       </ul>
     </nav>
   )
 }
-
 function Tab({
   to,
   end,
@@ -161,13 +230,19 @@ function Tab({
   icon,
   active,
   onWarm,
+  badge,
+  badgeText,
 }: {
   to: string
   end?: boolean
   label: string
   icon: ReactNode
-  // Visual override only: the course detail lights the classes tab while
-  // NavLink's own matching (and aria-current) stays path-truthful.
+  badge?: number | 'dot'
+  badgeText?: string
+  // Force-lit override only: the course detail lights the classes tab
+  // while NavLink's own matching (and aria-current) stays path-truthful.
+  // Absent or false follows NavLink matching — passing false must never
+  // turn a matched route dark (that is how /student lost its pill).
   active?: boolean
   // Warm this tab's query on pointer-down/focus, before the tap lands.
   onWarm?: () => void
@@ -179,33 +254,34 @@ function Tab({
         end={end}
         onPointerDown={onWarm}
         onFocus={onWarm}
+        data-tab-active={undefined}
         className={({ isActive }) => {
-          const eff = active ?? isActive
+          const eff = active || isActive
           return [
             'relative flex h-12 flex-col items-center justify-center gap-0.5 rounded-lg text-sub transition-colors duration-140',
-            eff ? 'font-medium text-ink' : 'text-muted hover:text-body',
+            eff ? 'font-medium text-ink' : 'text-secondary hover:text-body',
           ].join(' ')
         }}
       >
         {({ isActive }) => {
-          const eff = active ?? isActive
+          const eff = active || isActive
           return (
-          <>
-            {eff ? (
-              <motion.span
-                layoutId="student-tab-pill"
-                aria-hidden="true"
-                className="absolute inset-0 rounded-lg bg-subtle"
-                transition={{ type: 'spring', stiffness: 420, damping: 36 }}
-              />
-            ) : null}
+          <span data-tab-active={eff || undefined} className="flex flex-col items-center justify-center gap-0.5">
             <span aria-hidden="true" className="relative">
               {icon}
+              {badge === 'dot' ? (
+                <span className="absolute -right-1.5 -top-0.5 h-2 w-2 rounded-full bg-tealdeep" />
+              ) : typeof badge === 'number' ? (
+                <span key={badge} className="animate-badge-pop absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-tealdeep px-1 text-xs font-semibold leading-none text-surface">
+                  {badge}
+                </span>
+              ) : null}
             </span>
-            <span lang="th" className="relative">
+            <span className="relative">
               {label}
+              {badgeText ? <span className="sr-only">{badgeText}</span> : null}
             </span>
-          </>
+          </span>
           )
         }}
       </NavLink>
@@ -213,6 +289,9 @@ function Tab({
   )
 }
 
+// Student tab glyphs: one stroke weight family, round caps, currentColor
+// throughout so tint follows context. Decorative: the adjacent label
+// carries the meaning.
 function GridIcon() {
   return (
     <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round">
@@ -224,7 +303,7 @@ function GridIcon() {
   )
 }
 
-function GiftIcon() {
+export function GiftIcon() {
   return (
     <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
       <rect x="3" y="7.5" width="14" height="9.5" rx="1.6" />
@@ -234,7 +313,7 @@ function GiftIcon() {
   )
 }
 
-function BagIcon() {
+export function BagIcon() {
   return (
     <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
       <path d="M4.5 6.5h11l-1 11h-9l-1-11Z" />
@@ -247,7 +326,7 @@ export function QuietLink({ to, children }: { to: string; children: ReactNode })
   return (
     <Link
       to={to}
-      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md text-base text-muted transition-colors duration-140 hover:text-ink"
+      className="inline-flex min-h-touch items-center gap-1.5 rounded-md text-base text-secondary transition-colors duration-140 hover:text-ink"
     >
       {children}
     </Link>
@@ -265,11 +344,8 @@ export function BackIcon() {
 export function ErrorBanner({ message }: { message: string }) {
   return (
     <p role="alert" className="flex items-start gap-2.5 rounded-lg bg-redsoft px-3.5 py-3 text-base leading-relaxed text-red">
-      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" className="mt-0.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
-        <circle cx="9" cy="9" r="7.5" />
-        <path d="M9 5.5v4M9 12.5v.01" />
-      </svg>
-      <span lang="th">{message}</span>
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" className="mt-0.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"><circle cx="9" cy="9" r="7.5" /><path d="M9 5.5v4M9 12.5v.01" /></svg>
+      <span>{message}</span>
     </p>
   )
 }
@@ -287,12 +363,12 @@ export function Field({
 }) {
   return (
     <div>
-      <label htmlFor={id} lang="th" className="mb-2 block text-base font-medium text-ink">
+      <label htmlFor={id} className="mb-2 block text-base font-medium text-ink">
         {label}
       </label>
       <div className="relative">
         {left ? (
-          <span aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted">
+          <span aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-secondary">
             {left}
           </span>
         ) : null}
@@ -300,13 +376,13 @@ export function Field({
           id={id}
           {...rest}
           className={[
-            'num h-[52px] w-full rounded-xl border border-line bg-surface text-md text-ink shadow-[0_1px_2px_rgb(0_0_0/0.04)] outline-none transition-[border-color,box-shadow] duration-140 placeholder:text-muted/70 focus:border-tealdeep focus:ring-4 focus:ring-tealsoft',
+            'num h-pocket-control w-full rounded-xl border border-line bg-surface text-md text-ink shadow-control outline-none transition-[border-color,box-shadow] duration-140 placeholder:text-secondary/70 focus:border-tealdeep focus:ring-2 focus:ring-tealdeep',
             left ? 'pl-11 pr-3.5' : 'px-3.5',
           ].join(' ')}
         />
       </div>
       {helper ? (
-        <p lang="th" className="mt-2 text-sub leading-relaxed text-muted">
+        <p className="mt-2 text-base leading-relaxed text-secondary">
           {helper}
         </p>
       ) : null}
@@ -352,9 +428,12 @@ export function CameraIcon() {
   )
 }
 
+
+
+
 // Spot illustrations for empty states and the front door: single-weight line
 // art in the icon family's grammar, ink/grey work with exactly one teal
-// accent per piece. Decorative by role — the adjacent text carries the
+// accent per piece. Decorative by role -- the adjacent text carries the
 // meaning, so each is aria-hidden. Fixed intrinsic boxes: no layout shift.
 export function CalendarSpot({ className = '' }: { className?: string }) {
   return (
@@ -393,10 +472,8 @@ export function BagSpot({ className = '' }: { className?: string }) {
 }
 
 // The front-door scene: a phone framing a QR code, with the teal check-in
-// pill waiting below it. QR modules are finder-pattern sized — the classic
-// three-corner squares that read as "QR code" at a glance instead of
-// shrinking into blobs. One authored moment on the public landing;
-// everywhere else stays quiet.
+// pill waiting below it. QR modules are finder-pattern sized. One authored
+// moment on the public landing; everywhere else stays quiet.
 export function LandingSpot({ className = '' }: { className?: string }) {
   return (
     <svg aria-hidden="true" viewBox="0 0 220 160" fill="none" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" className={className}>
@@ -418,20 +495,16 @@ export function LandingSpot({ className = '' }: { className?: string }) {
 
 export function LivePill() {
   return (
-    <span lang="th" className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-tealsoft px-2.5 py-1 text-sub font-medium text-tealdeep">
+    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-tealsoft px-2.5 py-1 text-sub font-medium text-tealdeep">
       <span aria-hidden="true" className="relative flex h-2 w-2 rounded-full bg-teal" />
-      กำลังเปิด
+      Live
     </span>
   )
 }
 
 export function CheckBadge({ size = 48 }: { size?: number }) {
   return (
-    <span
-      aria-hidden="true"
-      className="flex shrink-0 items-center justify-center rounded-full bg-tealdeep"
-      style={{ width: size, height: size }}
-    >
+    <span aria-hidden="true" className="flex shrink-0 items-center justify-center rounded-full bg-ink" style={{ width: size, height: size }}>
       <svg width={size * 0.45} height={size * 0.45} viewBox="0 0 20 16" fill="none" stroke="var(--color-surface)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
         <path d="M2 8.5 7.5 14 18 2" />
       </svg>
@@ -452,15 +525,11 @@ export function Avatar({ name, size = 44 }: { name: string; size?: number }) {
   )
 }
 
-// Sheet is a bottom sheet over a dimmed page: Radix owns the focus trap,
-// Escape and focus restore; Motion owns the rise. The pattern matches the
-// staff redemption sheet in routes/redemptions.tsx, sized for the pocket.
-
 export function Skeleton({ className = '' }: { className?: string }) {
   return <div aria-hidden="true" className={`animate-pulse rounded-md bg-subtle ${className}`} />
 }
 
-export function ProgressBar({ value, max, label }: { value: number; max: number; label?: string }) {
+export function ProgressBar({ value, max, label, onDark = false }: { value: number; max: number; label?: string; onDark?: boolean }) {
   const pct = max > 0 ? Math.min(100, Math.max(0, (value / max) * 100)) : 0
   return (
     <div>
@@ -470,9 +539,9 @@ export function ProgressBar({ value, max, label }: { value: number; max: number;
         aria-valuemin={0}
         aria-valuemax={100}
         aria-label={label}
-        className="h-1.5 w-full overflow-hidden rounded-full bg-subtle"
+        className={`h-1.5 w-full overflow-hidden rounded-full ${onDark ? 'bg-surface/25' : 'bg-subtle'}`}
       >
-        <div className="h-full rounded-full bg-teal transition-[width] duration-300 ease-spring" style={{ width: `${pct}%` }} />
+        <div className={`h-full w-full origin-left rounded-full transition-transform duration-300 ease-spring ${onDark ? 'bg-surface' : 'bg-ink'}`} style={{ transform: `scaleX(${pct / 100})` }} />
       </div>
     </div>
   )
@@ -482,20 +551,28 @@ export function ProgressBar({ value, max, label }: { value: number; max: number;
 // the money changed, without counting (counting would imply a precision
 // the optimistic state does not have yet). The arrival number in
 // checkin.tsx is the one counted exception.
+// PointsPill is the one balance presentation outside the wallet card:
+// the same pill, in the same place, on every pocket surface (and the
+// pocket frame's top bar), so the eye never re-learns where the money is.
+export function PointsPill({ value }: { value: number }) {
+  return (
+    <span className="shrink-0 rounded-full bg-subtle px-3 py-1.5 text-sub font-medium text-ink">
+      <BalanceNumber value={value} /> <span>points</span>
+    </span>
+  )
+}
+
 export function BalanceNumber({ value }: { value: number }) {
+  // CSS swap animation (animate-balance-in): the key remounts the span
+  // on value change, so the enter rise replays. This used to be motion's
+  // AnimatePresence popLayout exit -- dropping it keeps the motion
+  // library out of the entry chunk; reduced motion collapses the
+  // keyframes via the theme.css media block.
   return (
     <span className="num inline-flex overflow-hidden align-baseline">
-      <AnimatePresence mode="popLayout" initial={false}>
-        <motion.span
-          key={value}
-          initial={{ y: 10, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          exit={{ y: -10, opacity: 0 }}
-          transition={{ duration: 0.16, ease: 'easeOut' }}
-        >
-          {formatPoints(value)}
-        </motion.span>
-      </AnimatePresence>
+      <span key={value} className="animate-balance-in">
+        {formatPoints(value)}
+      </span>
     </span>
   )
 }

@@ -1,13 +1,17 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, post, put, ProblemError } from '../shared/api/client'
-import { meQuery } from '../shared/api/me'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
+import { textLinkClass } from '../shared/ui/link'
+import { createReward, listRewards, updateReward } from '../shared/api/ops/rewards'
+import { meQuery } from '../shared/api/ops/session'
 import { qk } from '../shared/api/keys'
 import type { Reward } from '../shared/api/types'
 import { formatDate, plural } from '../shared/format'
 import { queryGate } from '../shared/ui/async'
-import { Checkbox, Field, FormActions, FormError, TextArea, TextInput } from '../shared/ui/form'
+import { Button } from '../shared/ui/button'
+import { chipClass } from '../shared/ui/chip'
+import { ImageUploadField } from '../shared/ui/file-controls'
+import { Checkbox, Field, FormActions, FormError, SearchField, TextArea, TextInput, useEntityForm } from '../shared/ui/form'
 
 // The catalogue. Every reward is shown, live or not: a teacher asking why a
 // student cannot see a voucher needs to see the voucher and its window.
@@ -21,7 +25,8 @@ export function RewardsRoute() {
 
   const rewards = useQuery({
     queryKey: qk.rewards(query),
-    queryFn: () => api<{ rewards: Reward[] }>(`/rewards?q=${encodeURIComponent(query)}`),
+    queryFn: () => listRewards(query),
+    placeholderData: keepPreviousData,
   })
 
   return (
@@ -31,23 +36,23 @@ export function RewardsRoute() {
       <div className="flex items-baseline justify-between gap-4">
         <div>
           <h1 className="mt-6 text-xl">Rewards</h1>
-          <p className="mt-1 text-sub text-muted">
+          <p className="mt-1 text-sub text-secondary">
             {rewards.data
               ? `${rewards.data.rewards.length} ${plural(rewards.data.rewards.length, 'reward')}`
               : 'Loading rewards'}
           </p>
         </div>
         {canReward ? (
-          <button
-            type="button"
+          <Button
+            size="sm"
+            className="shrink-0"
             onClick={() => {
               setCreating(true)
               setEditing(null)
             }}
-            className="h-9 shrink-0 rounded-md bg-tealdeep px-4 text-sub font-medium text-surface"
           >
             New reward
-          </button>
+          </Button>
         ) : null}
       </div>
 
@@ -62,16 +67,9 @@ export function RewardsRoute() {
         />
       ) : null}
 
-      <label className="mt-6 block">
-        <span className="sr-only">Search rewards</span>
-        <input
-          type="search"
-          placeholder="Search rewards"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          className="h-10 w-full max-w-[24rem] rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep"
-        />
-      </label>
+      <div className="mt-6 max-w-search">
+        <SearchField label="Search rewards" value={query} onQueryChange={setQuery} placeholder="Search rewards" />
+      </div>
 
       <div className="mt-6 border-t border-line">
         {queryGate(rewards, 'rewards', { pending: <SkeletonRows /> })}
@@ -81,14 +79,14 @@ export function RewardsRoute() {
             {query ? (
               <>
                 <p className="text-base text-ink">No reward matches “{query}”.</p>
-                <button type="button" onClick={() => setQuery('')} className="mt-2 text-sub text-tealdeep">
+                <button type="button" onClick={() => setQuery('')} className={`mt-2 -mx-2 px-2 ${textLinkClass}`}>
                   Clear the search
                 </button>
               </>
             ) : (
               <>
                 <p className="text-base text-ink">No rewards yet.</p>
-                <p className="mt-1 text-sub text-muted">Rewards appear here once a coordinator adds one.</p>
+                <p className="mt-1 text-sub text-secondary">Rewards appear here once a coordinator adds one.</p>
               </>
             )}
           </div>
@@ -137,10 +135,7 @@ function SubTab({ to, active, children }: { to: string; active: boolean; childre
     <Link
       to={to}
       aria-current={active ? 'page' : undefined}
-      className={[
-        'inline-flex h-8 items-center rounded-md px-3 text-sub transition-colors duration-140',
-        active ? 'bg-tealsoft text-tealdeep' : 'text-muted hover:text-ink',
-      ].join(' ')}
+      className={chipClass(active)}
     >
       {children}
     </Link>
@@ -166,23 +161,23 @@ function RewardRow({ reward, onEdit }: { reward: Reward; onEdit?: () => void }) 
       </div>
 
       <div className="min-w-0 flex-1">
-        <p className={['truncate text-md font-medium', ended ? 'text-muted' : 'text-ink'].join(' ')}>
+        <p className={['truncate text-md font-medium', ended ? 'text-secondary' : 'text-ink'].join(' ')}>
           {reward.name}
         </p>
-        <p className="mt-0.5 text-sub text-muted">
+        <p className="mt-0.5 text-sub text-secondary">
           {formatDate(reward.starts_on)} to {formatDate(reward.ends_on)}
         </p>
       </div>
 
-      <p className="shrink-0 text-sub text-muted">
+      <p className="shrink-0 text-sub text-secondary">
         <span className="num text-ink">{reward.points}</span> points
       </p>
 
-      <p className="shrink-0 text-sub text-muted">
+      <p className="shrink-0 text-sub text-secondary">
         <span className="num text-ink">{reward.redeemed}</span> redeemed
       </p>
 
-      <p className="flex w-[7rem] shrink-0 items-center justify-end gap-1.5 text-sub text-muted">
+      <p className="flex w-[7rem] shrink-0 items-center justify-end gap-1.5 text-sub text-secondary">
         {reward.state === 'live' ? (
           <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-teal" />
         ) : null}
@@ -190,13 +185,9 @@ function RewardRow({ reward, onEdit }: { reward: Reward; onEdit?: () => void }) 
       </p>
 
       {onEdit ? (
-        <button
-          type="button"
-          onClick={onEdit}
-          className="shrink-0 text-sub text-muted hover:text-ink"
-        >
+        <Button variant="secondary" size="xs" className="shrink-0" onClick={onEdit}>
           Edit
-        </button>
+        </Button>
       ) : null}
     </li>
   )
@@ -252,11 +243,9 @@ function RewardForm({
   const [endsOn, setEndsOn] = useState(reward?.ends_on ?? '')
   const [ordering, setOrdering] = useState(reward ? String(reward.ordering) : String(nextOrdering))
   const [active, setActive] = useState(reward?.is_active ?? true)
-  const [error, setError] = useState<string | null>(null)
-  const [fields, setFields] = useState<Record<string, string>>({})
 
-  const save = useMutation({
-    mutationFn: () => {
+  const { error, fields, submit, pending } = useEntityForm({
+    submit: async () => {
       const body = {
         name,
         description,
@@ -267,31 +256,19 @@ function RewardForm({
         is_active: active,
         ordering: Number(ordering),
       }
-      return reward ? put(`/rewards/${reward.reward_id}`, body) : post('/rewards', body)
+      return reward ? updateReward(reward.reward_id, body) : createReward(body)
     },
+    fallback: 'The reward could not be saved. Try again.',
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['rewards'] })
+      void queryClient.invalidateQueries({ queryKey: qk.rewardsPrefix() })
       onDone()
-    },
-    onError: (err) => {
-      if (err instanceof ProblemError) {
-        setFields(err.fields)
-        setError(err.problem.detail)
-        return
-      }
-      setError('The reward could not be saved. Try again.')
     },
   })
 
   return (
     <form
       className="mt-6 rounded-lg border border-line bg-surface p-6"
-      onSubmit={(event) => {
-        event.preventDefault()
-        setError(null)
-        setFields({})
-        save.mutate()
-      }}
+      onSubmit={submit}
     >
       <h2 className="text-md font-semibold text-ink">{reward ? 'Edit reward' : 'New reward'}</h2>
 
@@ -322,11 +299,12 @@ function RewardForm({
         </div>
 
         <div className="md:col-span-2">
-          <Field label="Image URL" helper="Optional. Link to the reward image." error={fields.image_url}>
-            {(id, invalid) => (
-              <TextInput id={id} invalid={invalid} value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} />
-            )}
-          </Field>
+          <ImageUploadField
+            label="Reward image"
+            value={imageUrl}
+            onChange={setImageUrl}
+            helper="Upload a PNG or JPEG, or paste a link."
+          />
         </div>
 
         <Field label="Points" helper="What a student pays to redeem this reward." error={fields.points}>
@@ -374,7 +352,7 @@ function RewardForm({
 
       <div className="mt-6 space-y-4">
         <FormError message={error} />
-        <FormActions submitLabel={reward ? 'Save reward' : 'Create reward'} busy={save.isPending} onCancel={onDone} />
+        <FormActions submitLabel={reward ? 'Save reward' : 'Create reward'} busy={pending} onCancel={onDone} />
       </div>
     </form>
   )

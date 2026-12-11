@@ -1,0 +1,539 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// Diff and apply for mig2-staged bundles (doc 09 phases 3 and 6).
+//
+// Classification precedence per staged row: quarantined (a key or reference
+// check fails) > conflict (live row changed after the sync watermark and
+// differs) > changed > new. Unchanged rows are total minus the four counts.
+// Apply re-checks the same guards inside each statement, so a row counted
+// quarantined or conflict in the dry run is also skipped by Apply — the
+// report and the write cannot disagree about which rows move (INV-1/INV-3:
+// hash verification happens before staging, in the service).
+//
+// Entities without updated_at (sessions, enrollments, course_campaigns,
+// checkins, ledger) cannot be watermark-classified: sessions report
+// changed and apply as upserts (the dry run is the review), the rest are
+// insert-only by their nature. Ledger rows are never updated (append-only).
+
+// EntityDiff is one entity's dry-run classification.
+type EntityDiff struct {
+	Entity      string
+	Total       int64
+	New         int64
+	Changed     int64
+	Conflict    int64
+	Quarantined int64
+}
+
+// QuarantineRef is one quarantined staged row for the report.
+type QuarantineRef struct {
+	Entity string
+	Key    string
+	Reason string
+}
+
+// ApplyEntityResult is one entity's apply outcome.
+type ApplyEntityResult struct {
+	Entity  string
+	Applied int64
+	Err     string
+}
+
+type diffQueries struct {
+	entity    string
+	quar      string // boolean predicate over staged alias s (upload $1)
+	newQ      string
+	changedQ  string
+	conflictQ string
+}
+
+// liveOrStaged fragment helpers (staged = same upload).
+func diffQueriesFor() []diffQueries {
+	return []diffQueries{
+		{entity: "roles",
+			quar:      `exists (select 1 from roles l where l.id = s.id::bigint and l.name <> s.name)`,
+			newQ:      `not exists (select 1 from roles l where l.name = s.name)`,
+			changedQ:  `exists (select 1 from roles l where l.name = s.name and l.permissions is distinct from s.permissions::text[])`,
+			conflictQ: `exists (select 1 from roles l where l.name = s.name and l.permissions is distinct from s.permissions::text[] and $2::timestamptz is not null and l.updated_at > $2::timestamptz)`},
+		{entity: "users",
+			quar: `exists (select 1 from users l where l.email = s.email::citext and l.id <> s.id::uuid)
+			   or (not exists (select 1 from roles l where l.id = s.role_id::bigint)
+			       and not exists (select 1 from mig2.stg_roles r where r.upload_id = $1 and r.id = s.role_id))`,
+			newQ:      `not exists (select 1 from users l where l.id = s.id::uuid)`,
+			changedQ:  `exists (select 1 from users l where l.id = s.id::uuid and (l.email is distinct from s.email::citext or l.full_name <> s.full_name or l.password_hash <> s.password_hash or l.role_id <> s.role_id::bigint or l.is_active <> s.is_active::boolean))`,
+			conflictQ: `exists (select 1 from users l where l.id = s.id::uuid and (l.email is distinct from s.email::citext or l.full_name <> s.full_name or l.password_hash <> s.password_hash or l.role_id <> s.role_id::bigint or l.is_active <> s.is_active::boolean) and $2::timestamptz is not null and l.updated_at > $2::timestamptz)`},
+		{entity: "campaigns",
+			quar:      `s.code <> '' and exists (select 1 from campaigns l where l.code = s.code and l.id <> s.id::bigint)`,
+			newQ:      `not exists (select 1 from campaigns l where l.id = s.id::bigint)`,
+			changedQ:  `exists (select 1 from campaigns l where l.id = s.id::bigint and (coalesce(l.code,'') <> s.code or l.name <> s.name or l.kind <> s.kind or l.points <> s.points::int or l.limit_per_student is distinct from nullif(s.limit_per_student,'')::int or l.is_active <> s.is_active::boolean))`,
+			conflictQ: `exists (select 1 from campaigns l where l.id = s.id::bigint and (coalesce(l.code,'') <> s.code or l.name <> s.name or l.kind <> s.kind or l.points <> s.points::int or l.limit_per_student is distinct from nullif(s.limit_per_student,'')::int or l.is_active <> s.is_active::boolean) and $2::timestamptz is not null and l.updated_at > $2::timestamptz)`},
+		{entity: "students",
+			quar: `s.wcode !~ '^W[0-9]{6}$'
+			   or (s.phone <> '' and s.phone !~ '^[0-9]{10}$')
+			   or (s.parent_phone <> '' and s.parent_phone !~ '^[0-9]{10}$')
+			   or exists (select 1 from students l where l.wcode = s.wcode and l.id <> s.id::uuid)`,
+			newQ:      `not exists (select 1 from students l where l.id = s.id::uuid)`,
+			changedQ:  `exists (select 1 from students l where l.id = s.id::uuid and (l.wcode <> s.wcode or l.first_name_en <> s.first_name_en or l.last_name_en <> s.last_name_en or l.nickname is distinct from nullif(s.nickname,'') or l.school is distinct from nullif(s.school,'') or l.phone is distinct from nullif(s.phone,'') or l.parent_phone is distinct from nullif(s.parent_phone,'') or l.avatar_url is distinct from nullif(s.avatar_url,'') or l.is_active <> s.is_active::boolean or l.terminated_at is distinct from nullif(s.terminated_at,'')::timestamptz or l.expires_at is distinct from nullif(s.expires_at,'')::timestamptz))`,
+			conflictQ: `exists (select 1 from students l where l.id = s.id::uuid and (l.wcode <> s.wcode or l.first_name_en <> s.first_name_en or l.last_name_en <> s.last_name_en or l.nickname is distinct from nullif(s.nickname,'') or l.school is distinct from nullif(s.school,'') or l.phone is distinct from nullif(s.phone,'') or l.parent_phone is distinct from nullif(s.parent_phone,'') or l.avatar_url is distinct from nullif(s.avatar_url,'') or l.is_active <> s.is_active::boolean or l.terminated_at is distinct from nullif(s.terminated_at,'')::timestamptz or l.expires_at is distinct from nullif(s.expires_at,'')::timestamptz) and $2::timestamptz is not null and l.updated_at > $2::timestamptz)`},
+		{entity: "courses",
+			quar: `s.teacher_id <> '' and not exists (select 1 from users l where l.id = s.teacher_id::uuid)
+			   and not exists (select 1 from mig2.stg_users u where u.upload_id = $1 and u.id = s.teacher_id)`,
+			newQ:      `not exists (select 1 from courses l where l.id = s.id::bigint)`,
+			changedQ:  `exists (select 1 from courses l where l.id = s.id::bigint and (l.name <> s.name or l.detail is distinct from nullif(s.detail,'') or l.image_url is distinct from nullif(s.image_url,'') or l.teacher_id is distinct from nullif(s.teacher_id,'')::uuid or l.starts_on::text <> s.starts_on or l.ends_on::text <> s.ends_on or l.is_active <> s.is_active::boolean or l.limit_participation_points is distinct from nullif(s.limit_participation_points,'')::int))`,
+			conflictQ: `exists (select 1 from courses l where l.id = s.id::bigint and (l.name <> s.name or l.detail is distinct from nullif(s.detail,'') or l.image_url is distinct from nullif(s.image_url,'') or l.teacher_id is distinct from nullif(s.teacher_id,'')::uuid or l.starts_on::text <> s.starts_on or l.ends_on::text <> s.ends_on or l.is_active <> s.is_active::boolean or l.limit_participation_points is distinct from nullif(s.limit_participation_points,'')::int) and $2::timestamptz is not null and l.updated_at > $2::timestamptz)`},
+		{entity: "course_campaigns",
+			quar: `(not exists (select 1 from courses l where l.id = s.course_id::bigint) and not exists (select 1 from mig2.stg_courses c where c.upload_id = $1 and c.id = s.course_id))
+			   or (not exists (select 1 from campaigns l where l.id = s.campaign_id::bigint) and not exists (select 1 from mig2.stg_campaigns c where c.upload_id = $1 and c.id = s.campaign_id))`,
+			newQ: `not exists (select 1 from course_campaigns l where l.course_id = s.course_id::bigint and l.campaign_id = s.campaign_id::bigint and l.purpose = s.purpose)`},
+		{entity: "enrollments",
+			quar: `(not exists (select 1 from courses l where l.id = s.course_id::bigint) and not exists (select 1 from mig2.stg_courses c where c.upload_id = $1 and c.id = s.course_id))
+			   or (not exists (select 1 from students l where l.id = s.student_id::uuid) and not exists (select 1 from mig2.stg_students st where st.upload_id = $1 and st.id = s.student_id))`,
+			newQ: `not exists (select 1 from enrollments l where l.course_id = s.course_id::bigint and l.student_id = s.student_id::uuid)`},
+		{entity: "rewards",
+			quar:      `false`,
+			newQ:      `not exists (select 1 from rewards l where l.id = s.id::bigint)`,
+			changedQ:  `exists (select 1 from rewards l where l.id = s.id::bigint and (l.name <> s.name or l.description is distinct from nullif(s.description,'') or l.image_url is distinct from nullif(s.image_url,'') or l.points <> s.points::int or l.starts_on::text <> s.starts_on or l.ends_on::text <> s.ends_on or l.is_active <> s.is_active::boolean or l.ordering <> s.ordering::int))`,
+			conflictQ: `exists (select 1 from rewards l where l.id = s.id::bigint and (l.name <> s.name or l.description is distinct from nullif(s.description,'') or l.image_url is distinct from nullif(s.image_url,'') or l.points <> s.points::int or l.starts_on::text <> s.starts_on or l.ends_on::text <> s.ends_on or l.is_active <> s.is_active::boolean or l.ordering <> s.ordering::int) and $2::timestamptz is not null and l.updated_at > $2::timestamptz)`},
+		{entity: "sessions",
+			quar: `exists (select 1 from attendance_sessions l where l.course_id = s.course_id::bigint and l.seq = s.seq::smallint and l.id <> s.id::bigint)
+			   or (not exists (select 1 from courses l where l.id = s.course_id::bigint) and not exists (select 1 from mig2.stg_courses c where c.upload_id = $1 and c.id = s.course_id))
+			   or (not exists (select 1 from campaigns l where l.id = s.campaign_id::bigint) and not exists (select 1 from mig2.stg_campaigns c where c.upload_id = $1 and c.id = s.campaign_id))`,
+			newQ:     `not exists (select 1 from attendance_sessions l where l.id = s.id::bigint)`,
+			changedQ: `exists (select 1 from attendance_sessions l where l.id = s.id::bigint and (l.course_id <> s.course_id::bigint or l.campaign_id <> s.campaign_id::bigint or l.seq <> s.seq::smallint or l.name <> s.name or l.starts_at is distinct from nullif(s.starts_at,'')::timestamptz or l.ends_at is distinct from nullif(s.ends_at,'')::timestamptz or l.status <> s.status))`},
+		{entity: "checkins",
+			quar: `(not exists (select 1 from attendance_sessions l where l.id = s.session_id::bigint) and not exists (select 1 from mig2.stg_sessions se where se.upload_id = $1 and se.id = s.session_id))
+			   or (not exists (select 1 from students l where l.id = s.student_id::uuid) and not exists (select 1 from mig2.stg_students st where st.upload_id = $1 and st.id = s.student_id))`,
+			newQ: `not exists (select 1 from checkins l where l.session_id = s.session_id::bigint and l.student_id = s.student_id::uuid)`},
+		ledgerDiff(),
+		{entity: "redemptions",
+			quar: `(not exists (select 1 from students l where l.id = s.student_id::uuid) and not exists (select 1 from mig2.stg_students st where st.upload_id = $1 and st.id = s.student_id))
+			   or (not exists (select 1 from rewards l where l.id = s.reward_id::bigint) and not exists (select 1 from mig2.stg_rewards r where r.upload_id = $1 and r.id = s.reward_id))`,
+			newQ:      `not exists (select 1 from redemptions l where l.id = s.id::bigint)`,
+			changedQ:  `exists (select 1 from redemptions l where l.id = s.id::bigint and l.status = 'awaiting' and (l.student_id <> s.student_id::uuid or l.reward_id <> s.reward_id::bigint or l.points <> s.points::int or l.status <> s.status or l.reason is distinct from nullif(s.reason,'') or l.resolved_at is distinct from nullif(s.resolved_at,'')::timestamptz or l.resolved_by is distinct from nullif(s.resolved_by,'')::uuid))`,
+			conflictQ: `exists (select 1 from redemptions l where l.id = s.id::bigint and l.status <> 'awaiting' and (l.student_id <> s.student_id::uuid or l.reward_id <> s.reward_id::bigint or l.points <> s.points::int or l.status <> s.status or l.reason is distinct from nullif(s.reason,'') or l.resolved_at is distinct from nullif(s.resolved_at,'')::timestamptz or l.resolved_by is distinct from nullif(s.resolved_by,'')::uuid))`},
+	}
+}
+
+func ledgerDiff() diffQueries {
+	tuple := `l.student_id = s.student_id::uuid and l.points = s.points::int and l.origin = s.origin
+		and l.campaign_id is not distinct from nullif(s.campaign_id,'')::bigint
+		and l.course_id is not distinct from nullif(s.course_id,'')::bigint
+		and l.session_id is not distinct from nullif(s.session_id,'')::bigint
+		and l.reward_id is not distinct from nullif(s.reward_id,'')::bigint
+		and l.redemption_id is not distinct from nullif(s.redemption_id,'')::bigint
+		and l.description = s.description
+		and l.campaign_limit is not distinct from nullif(s.campaign_limit,'')::int
+		and l.corrects_entry_id is not distinct from nullif(s.corrects_entry_id,'')::bigint
+		and l.actor_id is not distinct from nullif(s.actor_id,'')::uuid
+		and l.created_at = s.created_at::timestamptz`
+	quar := `(not exists (select 1 from students l where l.id = s.student_id::uuid) and not exists (select 1 from mig2.stg_students st where st.upload_id = $1 and st.id = s.student_id))
+		or (s.campaign_id <> '' and not exists (select 1 from campaigns l where l.id = s.campaign_id::bigint) and not exists (select 1 from mig2.stg_campaigns c where c.upload_id = $1 and c.id = s.campaign_id))
+		or (s.course_id <> '' and not exists (select 1 from courses l where l.id = s.course_id::bigint) and not exists (select 1 from mig2.stg_courses c where c.upload_id = $1 and c.id = s.course_id))
+		or (s.session_id <> '' and not exists (select 1 from attendance_sessions l where l.id = s.session_id::bigint) and not exists (select 1 from mig2.stg_sessions se where se.upload_id = $1 and se.id = s.session_id))
+		or (s.reward_id <> '' and not exists (select 1 from rewards l where l.id = s.reward_id::bigint) and not exists (select 1 from mig2.stg_rewards r where r.upload_id = $1 and r.id = s.reward_id))
+		or (s.campaign_limit = '1' and s.origin = 'campaign' and s.corrects_entry_id = '' and exists (select 1 from points_ledger l where l.origin = 'campaign' and l.campaign_limit = 1 and l.corrects_entry_id is null and l.student_id = s.student_id::uuid and l.campaign_id = nullif(s.campaign_id,'')::bigint and l.id::text <> s.id))
+		or (s.campaign_limit = '1' and s.origin = 'campaign' and s.corrects_entry_id = '' and exists (select 1 from mig2.stg_ledger o where o.upload_id = $1 and o.campaign_limit = '1' and o.origin = 'campaign' and o.corrects_entry_id = '' and o.student_id = s.student_id and o.campaign_id = s.campaign_id and o.id::bigint < s.id::bigint))`
+	return diffQueries{
+		entity: "ledger",
+		quar:   quar,
+		newQ: `not exists (select 1 from points_ledger l where l.id::text = s.id)
+		   and not exists (select 1 from points_ledger l where ` + tuple + `)`,
+		changedQ: `exists (select 1 from points_ledger l where l.id::text = s.id and not (` + tuple + `))`,
+	}
+}
+
+func (s *Store) countWhere(ctx context.Context, table, pred string, uploadID uuid.UUID, watermark *time.Time) (int64, error) {
+	var n int64
+	q := "select count(*) from mig2." + table + " s where s.upload_id = $1 and (" + pred + ")"
+	args := []any{uploadID}
+	if strings.Contains(pred, "$2") {
+		args = append(args, watermark)
+	}
+	err := s.pool.QueryRow(ctx, q, args...).Scan(&n)
+	return n, err
+}
+
+// DiffBundle classifies one staged upload against the live database.
+func (s *Store) DiffBundle(ctx context.Context, uploadID uuid.UUID, watermark *time.Time) ([]EntityDiff, error) {
+	out := make([]EntityDiff, 0, len(BundleSpecs))
+	for _, sp := range BundleSpecs {
+		var dq *diffQueries
+		for i := range allDiffQueries {
+			if allDiffQueries[i].entity == sp.Entity {
+				dq = &allDiffQueries[i]
+				break
+			}
+		}
+		if dq == nil {
+			return nil, fmt.Errorf("diff: no queries for entity %s", sp.Entity)
+		}
+		d := EntityDiff{Entity: sp.Entity}
+		var err error
+		if d.Total, err = s.countWhere(ctx, sp.Table, "true", uploadID, watermark); err != nil {
+			return nil, fmt.Errorf("diff %s total: %w", sp.Entity, err)
+		}
+		notQuar := "not (" + dq.quar + ")"
+		if d.Quarantined, err = s.countWhere(ctx, sp.Table, dq.quar, uploadID, watermark); err != nil {
+			return nil, fmt.Errorf("diff %s quarantined: %w", sp.Entity, err)
+		}
+		if dq.newQ != "" {
+			if d.New, err = s.countWhere(ctx, sp.Table, notQuar+" and ("+dq.newQ+")", uploadID, watermark); err != nil {
+				return nil, fmt.Errorf("diff %s new: %w", sp.Entity, err)
+			}
+		}
+		if dq.changedQ != "" {
+			if d.Changed, err = s.countWhere(ctx, sp.Table, notQuar+" and ("+dq.changedQ+")", uploadID, watermark); err != nil {
+				return nil, fmt.Errorf("diff %s changed: %w", sp.Entity, err)
+			}
+		}
+		if dq.conflictQ != "" {
+			if d.Conflict, err = s.countWhere(ctx, sp.Table, notQuar+" and ("+dq.conflictQ+")", uploadID, watermark); err != nil {
+				return nil, fmt.Errorf("diff %s conflict: %w", sp.Entity, err)
+			}
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+var allDiffQueries = diffQueriesFor()
+
+// QuarantineSamples lists some quarantined staged rows per entity for the
+// report. Reasons are coarse per entity (key collision vs unresolved
+// reference); the counts are exact.
+func (s *Store) QuarantineSamples(ctx context.Context, uploadID uuid.UUID, watermark *time.Time, limit int) ([]QuarantineRef, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	keys := map[string]string{
+		"roles":            "s.name",
+		"users":            "s.email",
+		"campaigns":        "coalesce(nullif(s.code,''), s.id)",
+		"students":         "s.wcode",
+		"courses":          "s.id",
+		"course_campaigns": "s.course_id || ':' || s.campaign_id || ':' || s.purpose",
+		"enrollments":      "s.course_id || ':' || s.student_id",
+		"rewards":          "s.id",
+		"sessions":         "s.id",
+		"checkins":         "s.session_id || ':' || s.student_id",
+		"ledger":           "s.id",
+		"redemptions":      "s.id",
+	}
+	reasons := map[string]string{
+		"roles":            "id/name collision with a different live row",
+		"users":            "email collision or unresolved role",
+		"campaigns":        "code collision with a different live row",
+		"students":         "bad W-code, bad phone, or W-code collision",
+		"courses":          "unresolved teacher",
+		"course_campaigns": "unresolved course or campaign",
+		"enrollments":      "unresolved course or student",
+		"rewards":          "quarantined row",
+		"sessions":         "sequence collision or unresolved course/campaign",
+		"checkins":         "unresolved session or student",
+		"ledger":           "unresolved reference or limit-1 duplicate",
+		"redemptions":      "unresolved student or reward",
+	}
+	out := []QuarantineRef{}
+	for _, sp := range BundleSpecs {
+		var dq *diffQueries
+		for i := range allDiffQueries {
+			if allDiffQueries[i].entity == sp.Entity {
+				dq = &allDiffQueries[i]
+				break
+			}
+		}
+		if dq == nil || dq.quar == "false" {
+			continue
+		}
+		qargs := []any{uploadID}
+		if strings.Contains(dq.quar, "$2") {
+			qargs = append(qargs, watermark)
+		}
+		qargs = append(qargs, limit)
+		q := "select " + keys[sp.Entity] + " from mig2." + sp.Table + " s where s.upload_id = $1 and (" + dq.quar + ") limit $" + strconv.Itoa(len(qargs))
+		rows, err := s.pool.Query(ctx, q, qargs...)
+		if err != nil {
+			return nil, fmt.Errorf("quarantine %s: %w", sp.Entity, err)
+		}
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out = append(out, QuarantineRef{Entity: sp.Entity, Key: key, Reason: reasons[sp.Entity]})
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// --- apply -------------------------------------------------------------------
+
+type applyStmt struct {
+	entity  string
+	sql     string
+	extra   []string // same-tx follow-ups (audit cols, corrections, balances)
+	safe    bool     // included in sync-apply (doc 09 phase 6)
+	orEmpty bool     // entity may have zero staged rows; still fine to run
+}
+
+// applyStmts is the upsert program in FK order. $1 = upload_id, $2 = watermark
+// (nullable). Guards mirror the diff quarantine predicates with live-only FK
+// checks (earlier entities have committed by the time later ones run), and
+// the DO UPDATE WHERE clauses enforce the watermark (INV-1) inside the
+// statement, so a conflict row cannot move even if counted wrong upstream.
+func applyStmts() []applyStmt {
+	wm := `($2::timestamptz is null or %s.updated_at <= $2::timestamptz)`
+	return []applyStmt{
+		{entity: "roles", safe: false, sql: `
+			insert into roles (id, name, permissions, created_at, updated_at)
+			select s.id::bigint, s.name, s.permissions::text[],
+			       coalesce(nullif(s.created_at,'')::timestamptz, now()),
+			       coalesce(nullif(s.updated_at,'')::timestamptz, now())
+			from mig2.stg_roles s
+			where s.upload_id = $1
+			  and not exists (select 1 from roles l where l.id = s.id::bigint and l.name <> s.name)
+			on conflict (name) do update set permissions = excluded.permissions, updated_at = excluded.updated_at
+			where ` + fmt.Sprintf(wm, "roles")},
+		{entity: "users", safe: false, sql: `
+			insert into users (id, email, full_name, password_hash, role_id, is_active, created_at, updated_at)
+			select s.id::uuid, s.email::citext, s.full_name, s.password_hash, s.role_id::bigint, s.is_active::boolean,
+			       coalesce(nullif(s.created_at,'')::timestamptz, now()),
+			       coalesce(nullif(s.updated_at,'')::timestamptz, now())
+			from mig2.stg_users s
+			where s.upload_id = $1
+			  and not exists (select 1 from users l where l.email = s.email::citext and l.id <> s.id::uuid)
+			  and exists (select 1 from roles l where l.id = s.role_id::bigint)
+			on conflict (id) do update set email = excluded.email, full_name = excluded.full_name,
+			       password_hash = excluded.password_hash, role_id = excluded.role_id,
+			       is_active = excluded.is_active, updated_at = excluded.updated_at
+			where ` + fmt.Sprintf(wm, "users"),
+			extra: []string{`
+			update users u set created_by = nullif(s.created_by,'')::uuid, updated_by = nullif(s.updated_by,'')::uuid
+			from mig2.stg_users s
+			where s.upload_id = $1 and u.id = s.id::uuid
+			  and (s.created_by = '' or exists (select 1 from users x where x.id = s.created_by::uuid))
+			  and (s.updated_by = '' or exists (select 1 from users x where x.id = s.updated_by::uuid))`}},
+		{entity: "campaigns", safe: true, sql: `
+			insert into campaigns (id, code, name, kind, points, limit_per_student, is_active, created_at, updated_at)
+			select s.id::bigint, nullif(s.code,''), s.name, s.kind, s.points::int, nullif(s.limit_per_student,'')::int,
+			       s.is_active::boolean,
+			       coalesce(nullif(s.created_at,'')::timestamptz, now()),
+			       coalesce(nullif(s.updated_at,'')::timestamptz, now())
+			from mig2.stg_campaigns s
+			where s.upload_id = $1
+			  and not (s.code <> '' and exists (select 1 from campaigns l where l.code = s.code and l.id <> s.id::bigint))
+			on conflict (id) do update set code = excluded.code, name = excluded.name, kind = excluded.kind,
+			       points = excluded.points, limit_per_student = excluded.limit_per_student,
+			       is_active = excluded.is_active, updated_at = excluded.updated_at
+			where ` + fmt.Sprintf(wm, "campaigns")},
+		{entity: "students", safe: true, sql: `
+			insert into students (id, wcode, first_name_en, last_name_en, nickname, school, phone, parent_phone,
+			       avatar_url, is_active, terminated_at, expires_at, created_at, updated_at)
+			select s.id::uuid, s.wcode, s.first_name_en, s.last_name_en, nullif(s.nickname,''), nullif(s.school,''),
+			       nullif(s.phone,''), nullif(s.parent_phone,''), nullif(s.avatar_url,''), s.is_active::boolean,
+			       nullif(s.terminated_at,'')::timestamptz, nullif(s.expires_at,'')::timestamptz,
+			       coalesce(nullif(s.created_at,'')::timestamptz, now()),
+			       coalesce(nullif(s.updated_at,'')::timestamptz, now())
+			from mig2.stg_students s
+			where s.upload_id = $1
+			  and s.wcode ~ '^W[0-9]{6}$'
+			  and (s.phone = '' or s.phone ~ '^[0-9]{10}$')
+			  and (s.parent_phone = '' or s.parent_phone ~ '^[0-9]{10}$')
+			  and not exists (select 1 from students l where l.wcode = s.wcode and l.id <> s.id::uuid)
+			on conflict (id) do update set wcode = excluded.wcode, first_name_en = excluded.first_name_en,
+			       last_name_en = excluded.last_name_en, nickname = excluded.nickname, school = excluded.school,
+			       phone = excluded.phone, parent_phone = excluded.parent_phone, avatar_url = excluded.avatar_url,
+			       is_active = excluded.is_active, terminated_at = excluded.terminated_at,
+			       expires_at = excluded.expires_at, updated_at = excluded.updated_at
+			where ` + fmt.Sprintf(wm, "students")},
+		{entity: "courses", safe: true, sql: `
+			insert into courses (id, name, detail, image_url, teacher_id, starts_on, ends_on, is_active,
+			       limit_participation_points, created_at, created_by, updated_at, updated_by)
+			select s.id::bigint, s.name, nullif(s.detail,''), nullif(s.image_url,''), nullif(s.teacher_id,'')::uuid,
+			       s.starts_on::date, s.ends_on::date, s.is_active::boolean,
+			       nullif(s.limit_participation_points,'')::int,
+			       coalesce(nullif(s.created_at,'')::timestamptz, now()), nullif(s.created_by,'')::uuid,
+			       coalesce(nullif(s.updated_at,'')::timestamptz, now()), nullif(s.updated_by,'')::uuid
+			from mig2.stg_courses s
+			where s.upload_id = $1
+			  and (s.teacher_id = '' or exists (select 1 from users l where l.id = s.teacher_id::uuid))
+			  and (s.created_by = '' or exists (select 1 from users l where l.id = s.created_by::uuid))
+			  and (s.updated_by = '' or exists (select 1 from users l where l.id = s.updated_by::uuid))
+			on conflict (id) do update set name = excluded.name, detail = excluded.detail, image_url = excluded.image_url,
+			       teacher_id = excluded.teacher_id, starts_on = excluded.starts_on, ends_on = excluded.ends_on,
+			       is_active = excluded.is_active, limit_participation_points = excluded.limit_participation_points,
+			       updated_at = excluded.updated_at, created_by = excluded.created_by, updated_by = excluded.updated_by
+			where ` + fmt.Sprintf(wm, "courses")},
+		{entity: "course_campaigns", safe: true, sql: `
+			insert into course_campaigns (course_id, campaign_id, purpose)
+			select s.course_id::bigint, s.campaign_id::bigint, s.purpose
+			from mig2.stg_course_campaigns s
+			where s.upload_id = $1
+			  and exists (select 1 from courses l where l.id = s.course_id::bigint)
+			  and exists (select 1 from campaigns l where l.id = s.campaign_id::bigint)
+			on conflict do nothing`},
+		{entity: "enrollments", safe: true, sql: `
+			insert into enrollments (course_id, student_id, enrolled_at, enrolled_by)
+			select s.course_id::bigint, s.student_id::uuid,
+			       coalesce(nullif(s.enrolled_at,'')::timestamptz, now()), nullif(s.enrolled_by,'')::uuid
+			from mig2.stg_enrollments s
+			where s.upload_id = $1
+			  and exists (select 1 from courses l where l.id = s.course_id::bigint)
+			  and exists (select 1 from students l where l.id = s.student_id::uuid)
+			  and (s.enrolled_by = '' or exists (select 1 from users l where l.id = s.enrolled_by::uuid))
+			on conflict do nothing`},
+		{entity: "rewards", safe: false, sql: `
+			insert into rewards (id, name, description, image_url, points, starts_on, ends_on, is_active, ordering, created_at, updated_at)
+			select s.id::bigint, s.name, nullif(s.description,''), nullif(s.image_url,''), s.points::int,
+			       s.starts_on::date, s.ends_on::date, s.is_active::boolean, s.ordering::int,
+			       coalesce(nullif(s.created_at,'')::timestamptz, now()),
+			       coalesce(nullif(s.updated_at,'')::timestamptz, now())
+			from mig2.stg_rewards s
+			where s.upload_id = $1
+			on conflict (id) do update set name = excluded.name, description = excluded.description,
+			       image_url = excluded.image_url, points = excluded.points, starts_on = excluded.starts_on,
+			       ends_on = excluded.ends_on, is_active = excluded.is_active, ordering = excluded.ordering,
+			       updated_at = excluded.updated_at
+			where ` + fmt.Sprintf(wm, "rewards")},
+		{entity: "sessions", safe: true, sql: `
+			insert into attendance_sessions (id, course_id, campaign_id, seq, name, starts_at, ends_at, status, closed_at, closed_by, created_at)
+			select s.id::bigint, s.course_id::bigint, s.campaign_id::bigint, s.seq::smallint, s.name,
+			       nullif(s.starts_at,'')::timestamptz, nullif(s.ends_at,'')::timestamptz, s.status,
+			       nullif(s.closed_at,'')::timestamptz, nullif(s.closed_by,'')::uuid,
+			       coalesce(nullif(s.created_at,'')::timestamptz, now())
+			from mig2.stg_sessions s
+			where s.upload_id = $1
+			  and exists (select 1 from courses l where l.id = s.course_id::bigint)
+			  and exists (select 1 from campaigns l where l.id = s.campaign_id::bigint)
+			  and (s.closed_by = '' or exists (select 1 from users l where l.id = s.closed_by::uuid))
+			  and not exists (select 1 from attendance_sessions l where l.course_id = s.course_id::bigint and l.seq = s.seq::smallint and l.id <> s.id::bigint)
+			on conflict (id) do update set course_id = excluded.course_id, campaign_id = excluded.campaign_id,
+			       seq = excluded.seq, name = excluded.name, starts_at = excluded.starts_at, ends_at = excluded.ends_at,
+			       status = excluded.status, closed_at = excluded.closed_at, closed_by = excluded.closed_by`},
+		{entity: "checkins", safe: true, sql: `
+			insert into checkins (session_id, student_id, checked_in_at, source, qr_rotation, actor_id, note)
+			select s.session_id::bigint, s.student_id::uuid,
+			       coalesce(nullif(s.checked_in_at,'')::timestamptz, now()), s.source,
+			       nullif(s.qr_rotation,'')::smallint, nullif(s.actor_id,'')::uuid, nullif(s.note,'')
+			from mig2.stg_checkins s
+			where s.upload_id = $1
+			  and exists (select 1 from attendance_sessions l where l.id = s.session_id::bigint)
+			  and exists (select 1 from students l where l.id = s.student_id::uuid)
+			  and (s.actor_id = '' or exists (select 1 from users l where l.id = s.actor_id::uuid))
+			on conflict (session_id, student_id) do nothing`},
+		{entity: "ledger", safe: false, sql: `
+			insert into points_ledger (id, student_id, points, origin, campaign_id, course_id, session_id,
+			       reward_id, redemption_id, description, campaign_limit, actor_id, created_at)
+			select s.id::bigint, s.student_id::uuid, s.points::int, s.origin,
+			       nullif(s.campaign_id,'')::bigint, nullif(s.course_id,'')::bigint, nullif(s.session_id,'')::bigint,
+			       nullif(s.reward_id,'')::bigint, nullif(s.redemption_id,'')::bigint, s.description,
+			       nullif(s.campaign_limit,'')::int, nullif(s.actor_id,'')::uuid, s.created_at::timestamptz
+			from mig2.stg_ledger s
+			where s.upload_id = $1
+			  and s.points::int <> 0
+			  and exists (select 1 from students l where l.id = s.student_id::uuid)
+			  and (s.campaign_id = '' or exists (select 1 from campaigns l where l.id = s.campaign_id::bigint))
+			  and (s.course_id = '' or exists (select 1 from courses l where l.id = s.course_id::bigint))
+			  and (s.session_id = '' or exists (select 1 from attendance_sessions l where l.id = s.session_id::bigint))
+			  and (s.reward_id = '' or exists (select 1 from rewards l where l.id = s.reward_id::bigint))
+			  and (s.actor_id = '' or exists (select 1 from users l where l.id = s.actor_id::uuid))
+			  and not (s.campaign_limit = '1' and s.origin = 'campaign' and s.corrects_entry_id = ''
+			       and exists (select 1 from points_ledger l where l.origin = 'campaign' and l.campaign_limit = 1
+			           and l.corrects_entry_id is null and l.student_id = s.student_id::uuid
+			           and l.campaign_id = nullif(s.campaign_id,'')::bigint))
+			on conflict (id) do nothing`,
+			extra: []string{`
+			update points_ledger p set corrects_entry_id = nullif(s.corrects_entry_id,'')::bigint
+			from mig2.stg_ledger s
+			where s.upload_id = $1 and p.id = s.id::bigint and s.corrects_entry_id <> ''
+			  and exists (select 1 from points_ledger x where x.id = s.corrects_entry_id::bigint)`, `
+			update point_balances b set balance = coalesce((select sum(points) from points_ledger where student_id = b.student_id), 0),
+			       updated_at = now()
+			where b.student_id in (select distinct student_id::uuid from mig2.stg_ledger where upload_id = $1)`}},
+		{entity: "redemptions", safe: false, sql: `
+			insert into redemptions (id, student_id, reward_id, points, status, reason, created_at, resolved_at, resolved_by)
+			select s.id::bigint, s.student_id::uuid, s.reward_id::bigint, s.points::int, s.status,
+			       nullif(s.reason,''), s.created_at::timestamptz, nullif(s.resolved_at,'')::timestamptz,
+			       nullif(s.resolved_by,'')::uuid
+			from mig2.stg_redemptions s
+			where s.upload_id = $1
+			  and exists (select 1 from students l where l.id = s.student_id::uuid)
+			  and exists (select 1 from rewards l where l.id = s.reward_id::bigint)
+			  and (s.resolved_by = '' or exists (select 1 from users l where l.id = s.resolved_by::uuid))
+			on conflict (id) do update set student_id = excluded.student_id, reward_id = excluded.reward_id,
+			       points = excluded.points, status = excluded.status, reason = excluded.reason,
+			       resolved_at = excluded.resolved_at, resolved_by = excluded.resolved_by
+			where redemptions.status = 'awaiting' or redemptions.status = excluded.status`},
+	}
+}
+
+// ApplyBundle runs the apply program for one staged upload, one transaction
+// per entity (a failure in one entity is reported and does not roll back the
+// entities before it — the same partial-success contract as imports).
+// safeOnly restricts to the sync-apply entity set (doc 09 phase 6).
+func (s *Store) ApplyBundle(ctx context.Context, uploadID uuid.UUID, watermark *time.Time, safeOnly bool) ([]ApplyEntityResult, error) {
+	out := []ApplyEntityResult{}
+	for _, st := range applyStmts() {
+		if safeOnly && !st.safe {
+			continue
+		}
+		res := ApplyEntityResult{Entity: st.entity}
+		err := s.InTx(ctx, func(tx pgx.Tx) error {
+			exec := func(sql string) (pgconn.CommandTag, error) {
+				args := []any{uploadID}
+				if strings.Contains(sql, "$2") {
+					args = append(args, watermark)
+				}
+				return tx.Exec(ctx, sql, args...)
+			}
+			tag, err := exec(st.sql)
+			if err != nil {
+				return err
+			}
+			res.Applied = tag.RowsAffected()
+			for _, ex := range st.extra {
+				if _, err := exec(ex); err != nil {
+					return err
+				}
+			}
+			// Sequences past preserved ids touched by this entity.
+			return nil
+		})
+		if err != nil {
+			res.Err = err.Error()
+			res.Applied = 0
+		}
+		out = append(out, res)
+	}
+	// Advance serials past any preserved ids the successful entities landed.
+	_ = s.InTx(ctx, func(tx pgx.Tx) error {
+		for _, t := range []string{"roles", "campaigns", "courses", "rewards", "attendance_sessions", "redemptions", "points_ledger"} {
+			q := fmt.Sprintf("SELECT setval(pg_get_serial_sequence('%s','id'), (SELECT max(id) FROM %s))", t, t)
+			if _, err := tx.Exec(ctx, q); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return out, nil
+}

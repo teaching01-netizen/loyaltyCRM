@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { MotionConfig } from 'motion/react'
 import { describe, expect, it, vi, afterEach } from 'vitest'
-import { BalanceNumber, StudentTabs } from './student'
+import { BalanceNumber, StudentShell, StudentTabs } from './student'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -35,8 +35,67 @@ describe('chrome', () => {
         <StudentTabs />
       </MemoryRouter>,
     )
-    expect(screen.getByRole('link', { name: /กระเป๋า/ })).toHaveAttribute('aria-current', 'page')
-    expect(screen.getByRole('link', { name: /คลาส/ })).not.toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('link', { name: /Bag/ })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('link', { name: /Classes/ })).not.toHaveAttribute('aria-current', 'page')
+  })
+
+  it('keeps the tab bar outside the page transition wrapper', () => {
+    render(
+      <MemoryRouter initialEntries={['/student']}>
+        <StudentShell tabs footer={<StudentTabs />}>
+          <h1>Home</h1>
+        </StudentShell>
+      </MemoryRouter>,
+    )
+    const nav = screen.getByRole('navigation', { name: 'Student menu' })
+    // Direct child of main, sibling of the keyed motion wrapper: inside
+    // the wrapper every navigation re-animates the bar with the page,
+    // which reads as the whole screen shifting on tap.
+    expect(nav.parentElement?.tagName).toBe('MAIN')
+  })
+
+  it('does not animate the page wrapper on navigation', () => {
+    const { container } = render(
+      <MemoryRouter initialEntries={['/student']}>
+        <StudentShell tabs footer={<StudentTabs />}>
+          <h1>Home</h1>
+        </StudentShell>
+      </MemoryRouter>,
+    )
+    // The keyed motion wrapper is the only element between main and the
+    // page: it must carry no inline animation style (no transform/opacity
+    // tween), or every tab tap visibly slides the whole screen.
+    const wrapper = container.querySelector('main > div')
+    expect(wrapper).not.toBeNull()
+    expect(wrapper).not.toHaveAttribute('style')
+  })
+
+  it('lights the classes tab on /student itself', () => {
+    render(
+      <MemoryRouter initialEntries={['/student']}>
+        <StudentTabs />
+      </MemoryRouter>,
+    )
+    const classes = screen.getByRole('link', { name: /Classes/ })
+    expect(classes).toHaveClass('font-medium')
+    // The gliding pill is one measured span on the list, marked active via
+    // the link it sits under (jsdom has no layout, so width may be 0).
+    expect(classes.querySelector('[data-tab-active="true"]')).not.toBeNull()
+    expect(document.querySelector('nav[aria-label="Student menu"] span.bg-surface')).not.toBeNull()
+    expect(screen.getByRole('link', { name: /Rewards/ })).not.toHaveClass('font-medium')
+  })
+
+  it('badges Bag with the awaiting count and dots Rewards', () => {
+    render(
+      <MemoryRouter initialEntries={['/student']}>
+        <StudentTabs bagCount={2} rewardsAccent />
+      </MemoryRouter>,
+    )
+    const bag = screen.getByRole('link', { name: /Bag/ })
+    expect(bag.textContent).toContain('2')
+    expect(bag).toHaveAccessibleName(/awaiting pickup/)
+    const rewards = screen.getByRole('link', { name: /Rewards/ })
+    expect(rewards.querySelector('span.bg-tealdeep')).not.toBeNull()
   })
 
   it('keeps the classes tab lit on a course detail push screen', () => {
@@ -45,7 +104,7 @@ describe('chrome', () => {
         <StudentTabs />
       </MemoryRouter>,
     )
-    expect(screen.getByRole('link', { name: /คลาส/ })).toHaveClass('font-medium')
-    expect(screen.getByRole('link', { name: /รางวัล/ })).not.toHaveClass('font-medium')
+    expect(screen.getByRole('link', { name: /Classes/ })).toHaveClass('font-medium')
+    expect(screen.getByRole('link', { name: /Rewards/ })).not.toHaveClass('font-medium')
   })
 })

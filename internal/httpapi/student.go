@@ -7,7 +7,7 @@ import (
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
-	"github.com/warwick/checkin/internal/store"
+	"github.com/warwick/checkin/internal/service"
 )
 
 const studentCookie = "student_sid"
@@ -54,6 +54,42 @@ func clearStudentCookie(w http.ResponseWriter, secure bool) {
 	})
 }
 
+// setStudentCSRFCookie writes the student session's double-submit CSRF
+// cookie: readable by the web client (which echoes it in X-CSRF-Token on
+// student unsafe methods), with the same attributes as the staff door's
+// but a DISTINCT name (student_csrf) — sharing the staff door's "csrf"
+// name let student flows clobber the staff token in the same browser.
+// A zero expires leaves a session cookie; the middleware refreshes it on
+// every authenticated student request.
+func setStudentCSRFCookie(w http.ResponseWriter, token string, expires time.Time, secure bool) {
+	c := &http.Cookie{
+		Name:     studentCSRFCookie,
+		Value:    token,
+		Path:     "/",
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	}
+	if !expires.IsZero() {
+		c.Expires = expires
+		c.MaxAge = int(time.Until(expires).Seconds())
+		if c.MaxAge < 0 {
+			c.MaxAge = 0
+		}
+	}
+	http.SetCookie(w, c)
+}
+
+func clearStudentCSRFCookie(w http.ResponseWriter, secure bool) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     studentCSRFCookie,
+		Value:    "",
+		Path:     "/",
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+}
+
 // requireStudent resolves the student cookie. It is separate from the staff
 // session middleware on purpose: a student capability reaches no staff route, and
 // a staff session reaches no student route.
@@ -65,22 +101,39 @@ func (s *Server) requireStudent(next http.Handler) http.Handler {
 			return
 		}
 
-		student, session, err := s.students.Authenticate(r.Context(), cookie.Value)
+		resolved, err := s.capability.Resolve(r.Context(), cookie.Value)
 		if err != nil {
 			writeProblem(w, r, err)
 			return
 		}
 
-		// A login is renewed on use, at most once an hour. Re-issuing the cookie
-		// with the new expiry is what carries it past a browser's 400-day cap;
-		// a scan is never renewed, so its 30 minutes stay fixed.
-		if session.Kind == store.SessionLogin {
-			if expiry, renewed, rerr := s.students.RenewDue(r.Context(), session); rerr == nil && renewed {
-				setStudentCookie(w, cookie.Value, expiry, s.cfg.Env != "dev")
+		// Double-submit CSRF for student mutations, mirroring the staff
+		// door. The cookie is refreshed before the check, so a browser that
+		// lost it recovers on the next response -- including a 403 here.
+		secure := s.cfg.Env != "dev"
+		var csrfExpiry time.Time
+		if resolved.RenewedExpiry != nil {
+			csrfExpiry = *resolved.RenewedExpiry
+		}
+		setStudentCSRFCookie(w, resolved.CSRFToken, csrfExpiry, secure)
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		default:
+			if !service.CheckCSRF(resolved.CSRFToken, r.Header.Get("X-CSRF-Token")) {
+				writeProblem(w, r, errs.Forbidden("That request was missing its security token. Reload the page and try again."))
+				return
 			}
 		}
 
-		ctx := context.WithValue(r.Context(), ctxKeyStudent("student"), student)
+		// A login is renewed on use, at most once an hour, decided inside
+		// Resolve. Re-issuing the cookie with the new expiry is what carries
+		// it past a browser's 400-day cap; a scan is never renewed, so its
+		// thirty minutes stay fixed.
+		if resolved.RenewedExpiry != nil {
+			setStudentCookie(w, cookie.Value, *resolved.RenewedExpiry, s.cfg.Env != "dev")
+		}
+
+		ctx := context.WithValue(r.Context(), ctxKeyStudent("student"), resolved.Student)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -108,7 +161,7 @@ func (s *Server) handleIdentify(w http.ResponseWriter, r *http.Request) {
 		reuse = cookie.Value
 	}
 
-	identified, err := s.students.Identify(r.Context(), token, in.WCode,
+	identified, err := s.capability.IssueScan(r.Context(), token, in.WCode,
 		clientIP(r, s.cfg.TrustProxy), r.UserAgent(), reuse)
 	if err != nil {
 		writeProblem(w, r, err)
@@ -116,6 +169,7 @@ func (s *Server) handleIdentify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	setStudentCookie(w, identified.Token, identified.ExpiresAt, s.cfg.Env != "dev")
+	setStudentCSRFCookie(w, identified.CSRFToken, identified.ExpiresAt, s.cfg.Env != "dev")
 	writeJSON(w, http.StatusOK, toStudentRow(identified.Student))
 }
 
@@ -127,7 +181,12 @@ func (s *Server) handleStudentRewards(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	catalogue, err := s.students.Rewards(r.Context(), paramOrNotFound(r, "token"), student)
+	session := s.capability.ScanSession(r.Context(), paramOrNotFound(r, "token"))
+	var sessionID int64
+	if session != nil {
+		sessionID = session.ID
+	}
+	catalogue, err := s.students.Rewards(r.Context(), student, sessionID)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -157,7 +216,7 @@ func (s *Server) handleStudentRedeem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out, err := s.students.Redeem(r.Context(), student, in.RewardID)
+	out, err := s.ledger.Redeem(r.Context(), student.ID, in.RewardID)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -199,14 +258,14 @@ func (s *Server) handleStudentMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	profile, err := s.students.Me(r.Context(), student,
-		paramOrNotFound(r, "token"), r.URL.Query().Get("month"))
+	session := s.capability.ScanSession(r.Context(), paramOrNotFound(r, "token"))
+	profile, err := s.students.Me(r.Context(), student, r.URL.Query().Get("month"), session)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toProfile(profile))
+	writeJSON(w, http.StatusOK, toProfile(profile, s.cfg.CollectionPlace, s.cfg.CollectionHours))
 }
 
 // handleStudentBag is the same profile without a class token: the bag and the
@@ -218,13 +277,13 @@ func (s *Server) handleStudentBag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	profile, err := s.students.Me(r.Context(), student, "", r.URL.Query().Get("month"))
+	profile, err := s.students.Me(r.Context(), student, r.URL.Query().Get("month"), nil)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toProfile(profile))
+	writeJSON(w, http.StatusOK, toProfile(profile, s.cfg.CollectionPlace, s.cfg.CollectionHours))
 }
 
 // handleStudentCatalogue is the rewards list from the student's own home, where
@@ -237,7 +296,7 @@ func (s *Server) handleStudentCatalogue(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	catalogue, err := s.students.Rewards(r.Context(), "", student)
+	catalogue, err := s.students.Rewards(r.Context(), student, 0)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -248,9 +307,10 @@ func (s *Server) handleStudentCatalogue(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleStudentSignOut(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(studentCookie); err == nil {
-		_ = s.students.SignOut(r.Context(), cookie.Value)
+		_ = s.capability.SignOut(r.Context(), cookie.Value)
 	}
 	clearStudentCookie(w, s.cfg.Env != "dev")
+	clearStudentCSRFCookie(w, s.cfg.Env != "dev")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -297,7 +357,7 @@ func (s *Server) handleStudentLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	identified, err := s.students.Login(r.Context(), in.WCode, in.Phone,
+	identified, err := s.capability.IssueLogin(r.Context(), in.WCode, in.Phone,
 		clientIP(r, s.cfg.TrustProxy), r.UserAgent())
 	if err != nil {
 		writeProblem(w, r, err)
@@ -305,6 +365,7 @@ func (s *Server) handleStudentLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	setStudentCookie(w, identified.Token, identified.ExpiresAt, s.cfg.Env != "dev")
+	setStudentCSRFCookie(w, identified.CSRFToken, identified.ExpiresAt, s.cfg.Env != "dev")
 	writeJSON(w, http.StatusOK, toStudentRow(identified.Student))
 }
 

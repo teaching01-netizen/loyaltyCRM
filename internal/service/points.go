@@ -2,12 +2,12 @@ package service
 
 import (
 	"context"
-	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/store"
@@ -16,26 +16,187 @@ import (
 // Points is the ledger: a student's history and the two manual origins.
 type Points struct {
 	points    *store.Points
+	presets   *store.Presets
 	campaigns *store.Admin
 	students  *store.Students
 	db        *store.Store
+	ledger    *Ledger
 	now       func() time.Time
 	loc       *time.Location
 }
 
 // NewPoints wires the ledger service.
-func NewPoints(db *store.Store, loc *time.Location) *Points {
+func NewPoints(db *store.Store, loc *time.Location, ledger *Ledger) *Points {
 	return &Points{
 		points:   store.NewPoints(db.Pool()),
+		presets:  store.NewPresets(db.Pool()),
 		students: store.NewStudents(db.Pool()),
 		db:       db,
+		ledger:   ledger,
 		now:      time.Now,
 		loc:      loc,
 	}
 }
 
-// Ledger is one student's month, with the month control the client renders.
-type Ledger struct {
+// MovementFilter is the global movement screen's validated filter.
+type MovementFilter struct {
+	StudentQuery string
+	CampaignID   *int64
+	CourseID     *int64
+	From         *time.Time
+	To           *time.Time
+	Adjusted     *bool
+	AfterID      *int64
+	Limit        int
+}
+
+// Movement returns ledger entries across all students, newest first.
+// MovementView is one ledger entry as the movement screen shows it. The
+// service owns this shape; the store row it maps from stays in the store.
+type MovementView struct {
+	domain.LedgerEntry
+	WCode    string
+	FullName string
+	Adjusted bool
+}
+
+func (p *Points) Movement(ctx context.Context, f MovementFilter) ([]MovementView, error) {
+	if f.CampaignID != nil && *f.CampaignID <= 0 {
+		return nil, errs.FieldValidation("campaign_id", "That campaign id is not valid.")
+	}
+	if f.CourseID != nil && *f.CourseID <= 0 {
+		return nil, errs.FieldValidation("course_id", "That course id is not valid.")
+	}
+	if f.From != nil && f.To != nil && !f.To.After(*f.From) {
+		return nil, errs.FieldValidation("to", "The end of the range is before its start.")
+	}
+	rows, err := p.points.Movement(ctx, store.MovementFilter{
+		StudentQuery: strings.TrimSpace(f.StudentQuery),
+		CampaignID:   f.CampaignID,
+		CourseID:     f.CourseID,
+		From:         f.From,
+		To:           f.To,
+		Adjusted:     f.Adjusted,
+		AfterID:      f.AfterID,
+		Limit:        f.Limit,
+	})
+	if err != nil {
+		return nil, errs.Internal(err)
+	}
+	out := make([]MovementView, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, MovementView{
+			LedgerEntry: r.LedgerEntry,
+			WCode:       r.WCode,
+			FullName:    r.FullName,
+			Adjusted:    r.Adjusted,
+		})
+	}
+	return out, nil
+}
+
+// Balances returns students with their current balance for the balances list.
+func (p *Points) Balances(ctx context.Context, query string, limit int) ([]domain.Student, error) {
+	rows, err := p.points.Balances(ctx, strings.TrimSpace(query), limit)
+	if err != nil {
+		return nil, errs.Internal(err)
+	}
+	return rows, nil
+}
+
+// PresetView is one adjustment preset as the points screen shows it.
+type PresetView struct {
+	ID        int64
+	Reason    string
+	Points    int32
+	IsActive  bool
+	CreatedAt time.Time
+}
+
+func presetView(r store.AdjustmentPreset) PresetView {
+	return PresetView{
+		ID: r.ID, Reason: r.Reason, Points: r.Points, IsActive: r.IsActive, CreatedAt: r.CreatedAt,
+	}
+}
+
+// Presets lists the adjustment preset catalogue.
+func (p *Points) Presets(ctx context.Context) ([]PresetView, error) {
+	rows, err := p.presets.List(ctx)
+	if err != nil {
+		return nil, errs.Internal(err)
+	}
+	out := make([]PresetView, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, presetView(r))
+	}
+	return out, nil
+}
+
+// CreatePreset adds a named reason + signed points staff can apply in one tap.
+func (p *Points) CreatePreset(ctx context.Context, reason string, points int32, actor domain.User) (PresetView, error) {
+	reason = strings.TrimSpace(reason)
+	if len(reason) < 3 {
+		return PresetView{}, errs.FieldValidation("reason", "Add a reason. It becomes the ledger description.")
+	}
+	if points == 0 || points > domain.MaxAwardPoints || points < -domain.MaxAwardPoints {
+		return PresetView{}, errs.FieldValidation("points", "A preset is a non-zero amount within one adjustment.")
+	}
+	var row store.AdjustmentPreset
+	err := p.db.InTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		row, err = p.presets.Create(ctx, tx, reason, points, actor.ID)
+		if err != nil {
+			return err
+		}
+		return note(ctx, tx, &actor.ID, ActPresetCreate, "adjustment_preset",
+			strconv.FormatInt(row.ID, 10), nil,
+			map[string]any{"reason": reason, "points": points})
+	})
+	if err != nil {
+		return PresetView{}, errs.Internal(err)
+	}
+	return presetView(row), nil
+}
+
+// DeletePreset removes a preset and writes its audit row in one transaction.
+// Entries already written from it stay.
+func (p *Points) DeletePreset(ctx context.Context, id int64, actor domain.User) error {
+	err := p.db.InTx(ctx, func(tx pgx.Tx) error {
+		if err := p.presets.Delete(ctx, tx, id); err != nil {
+			return err
+		}
+		return note(ctx, tx, &actor.ID, ActPresetDelete, "adjustment_preset",
+			strconv.FormatInt(id, 10), map[string]any{"deleted": true}, nil)
+	})
+	if err != nil {
+		if err == store.ErrNoRows {
+			return errs.NotFound("preset")
+		}
+		return errs.Internal(err)
+	}
+	return nil
+}
+
+// AdjustByPreset applies a preset to one student through the same ledger
+// write as a free-form adjustment: the row carries the preset's reason and
+// amount, audited like any other correction.
+func (p *Points) AdjustByPreset(ctx context.Context, studentID uuid.UUID, presetID int64, actor domain.User) (int32, error) {
+	preset, err := p.presets.ByID(ctx, presetID)
+	if err != nil {
+		if store.IsNotFound(err) {
+			return 0, errs.NotFound("preset")
+		}
+		return 0, errs.Internal(err)
+	}
+	res, err := p.ledger.Adjust(ctx, studentID, preset.Points, preset.Reason, actor)
+	if err != nil {
+		return 0, err
+	}
+	return res.Balance, nil
+}
+
+// LedgerView is one student's month, with the month control the client renders.
+type LedgerView struct {
 	Student domain.Student
 	Month   string
 	Months  []string
@@ -46,13 +207,13 @@ type Ledger struct {
 // StudentLedger returns one month of movements. The month range is computed in
 // Bangkok time and passed as two instants, so the boundary is identical for
 // every client.
-func (p *Points) StudentLedger(ctx context.Context, studentID uuid.UUID, month string) (Ledger, error) {
+func (p *Points) StudentLedger(ctx context.Context, studentID uuid.UUID, month string) (LedgerView, error) {
 	student, err := p.students.ByID(ctx, studentID)
 	if err != nil {
 		if store.IsNotFound(err) {
-			return Ledger{}, errs.NotFound("student")
+			return LedgerView{}, errs.NotFound("student")
 		}
-		return Ledger{}, errs.Internal(err)
+		return LedgerView{}, errs.Internal(err)
 	}
 
 	now := p.now().In(p.loc)
@@ -62,13 +223,13 @@ func (p *Points) StudentLedger(ctx context.Context, studentID uuid.UUID, month s
 
 	parsed, ok := domain.ParseMonth(month)
 	if !ok {
-		return Ledger{}, errs.FieldValidation("month", "That month is not valid.")
+		return LedgerView{}, errs.FieldValidation("month", "That month is not valid.")
 	}
 
 	from, to := domain.MonthRange(parsed.Year(), parsed.Month(), p.loc)
 	entries, err := p.points.LedgerMonth(ctx, studentID, from, to)
 	if err != nil {
-		return Ledger{}, errs.Internal(err)
+		return LedgerView{}, errs.Internal(err)
 	}
 
 	var total int32
@@ -76,66 +237,13 @@ func (p *Points) StudentLedger(ctx context.Context, studentID uuid.UUID, month s
 		total += e.Points
 	}
 
-	return Ledger{
+	return LedgerView{
 		Student: student,
 		Month:   month,
 		Months:  domain.RecentMonths(now, 6),
 		Entries: entries,
 		Total:   total,
 	}, nil
-}
-
-// Adjust writes a manual correction with a required reason. This is the third
-// origin, and the only one a human types.
-func (p *Points) Adjust(ctx context.Context, studentID uuid.UUID, pts int32, reason string, actor domain.User) (int32, error) {
-	if pts == 0 {
-		return 0, errs.FieldValidation("points", "Points cannot be zero.")
-	}
-	if pts > domain.MaxAwardPoints || pts < -domain.MaxAwardPoints {
-		return 0, errs.FieldValidation("points", "That is more than a single adjustment allows.")
-	}
-	if len(reason) < 3 {
-		return 0, errs.FieldValidation("reason", "Add a reason. It is part of the audit trail.")
-	}
-
-	var balance int32
-	err := p.db.InTx(ctx, func(tx pgx.Tx) error {
-		current, err := p.points.Balance(ctx, studentID)
-		if err != nil {
-			if store.IsNotFound(err) {
-				return errs.NotFound("student")
-			}
-			return err
-		}
-		// A negative adjustment may not take a student below zero. The database
-		// also refuses it; this check exists so the message is a sentence.
-		if current+pts < 0 {
-			return errs.FieldValidation("points",
-				fmt.Sprintf("That would take the balance below zero. The student has %d.", current))
-		}
-
-		actorID := actor.ID
-		if _, err := p.points.AppendEntry(ctx, tx, domain.LedgerEntry{
-			StudentID:   studentID,
-			Points:      pts,
-			Origin:      domain.OriginAdjustment,
-			Description: reason,
-			ActorID:     &actorID,
-		}); err != nil {
-			return err
-		}
-
-		newBalance, err := p.points.AddToBalance(ctx, tx, studentID, pts)
-		if err != nil {
-			return err
-		}
-		balance = newBalance
-		return nil
-	})
-	if err != nil {
-		return 0, errs.As(err)
-	}
-	return balance, nil
 }
 
 // Reconcile reports how many balance rows disagree with the ledger. It must be

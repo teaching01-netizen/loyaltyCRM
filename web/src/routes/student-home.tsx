@@ -1,332 +1,257 @@
-import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { post } from '../shared/api/client'
-import { formatPoints } from '../shared/format'
-import type { StudentClass } from '../shared/api/types'
+import { Link } from 'react-router-dom'
+
+import { formatPoints, plural } from '../shared/format'
+import type { StudentClass, StudentHomeCourse, StudentReward } from '../shared/api/types'
 import { useQueryClient } from '@tanstack/react-query'
+import { ProgressBar } from '../shared/ui/student'
 import {
   prefetchStudentCatalogue,
   prefetchStudentCourse,
-  useStudentData,
+  useStudentHomeInterest,
+  useStudentPocket,
   useStudentTabPrefetch,
-  type StudentSurface,
 } from '../shared/student-data'
-import { QrScanner } from '../shared/ui/qr-scanner'
-import {
-  Avatar,
-  CalendarSpot,
-  CameraIcon,
-  CheckBadge,
-  LivePill,
-  PrimaryButton,
-  BalanceNumber,
-  Skeleton,
-} from '../shared/ui/student'
+import { PocketGate } from '../shared/student-panels'
+import { BalanceNumber, CalendarSpot } from '../shared/ui/student'
 
-// The signed-in student's own page. It exists for the visit a student makes at
-// home, so the one loud thing is the class they can walk into now. With
-// several courses enrolled, Home is layered (multi-course spec D1/D2/D7):
-// a Today section first — live check-in cards, today's finished classes,
-// today's still-waiting classes — then the remaining sessions grouped by
-// course. A session renders in exactly one place; Today wins. Grouping is
-// client-side only: eligibility and check-in stay server-decided, and the
-// payload order (live first, then starts_at) is preserved within groups.
-const HOME_SURFACE: StudentSurface = {
-  base: '/student',
-  profilePath: '/student/bag',
-  signedIn: true,
-  catalogue: false,
-  bag: false,
-  homePoll: true,
-}
-
-const COURSE_PREVIEW = 3
-
+// Signed-in student Home, minimal course-first (v3 spec, 2026-12-11): one
+// alphabetical list of the student's courses, each row a name, its
+// numbered class cells, and "Class N of M". There is deliberately no
+// live state here: status arrives by 20s poll, the teacher's QR shows
+// for seconds, and class dates often do not exist in the data — the
+// sequence is the only truth, and the single teal ring marks the next
+// class in it. Scanning lives in the frame top bar (always the same
+// place) and on the course page. Balance lives in the slim points card
+// above the list; detail belongs to the course page, one tap away.
 export function StudentHomeRoute() {
-  const navigate = useNavigate()
-  const { home } = useStudentData(HOME_SURFACE)
+  useStudentHomeInterest()
+  const { home, catalogue, balance, nearestReward, perClassPoints } = useStudentPocket()
   const queryClient = useQueryClient()
-  // Once this snapshot lands, warm rewards+bag in idle time so the other
-  // two tabs answer instantly (see student-data.ts).
   useStudentTabPrefetch(home.data !== undefined)
-  const [expandedCourses, setExpandedCourses] = useState<ReadonlySet<number>>(new Set())
 
-  if (home.isPending) {
-    return (
-      <div>
-        <div className="flex items-center gap-3 pt-2">
-          <Skeleton className="h-11 w-11 rounded-full" />
-          <div className="flex-1 space-y-2">
-            <Skeleton className="h-5 w-32" />
-            <Skeleton className="h-4 w-20" />
-          </div>
-        </div>
-        <Skeleton className="mt-8 h-32 w-full rounded-2xl" />
-        <Skeleton className="mt-4 h-24 w-full rounded-2xl" />
-        <p lang="th" className="mt-6 text-base text-muted">
-          กำลังโหลด
-        </p>
-      </div>
-    )
-  }
+  const homeData = home.data
+  const name = homeData?.student.nickname || homeData?.student.full_name || ''
+  const classes = homeData?.classes ?? []
+  const courses = homeData?.courses ?? deriveCourses(classes)
 
-  if (home.isError || !home.data) return null
+  const ordered = [...courses].sort(byName)
 
-  const name = home.data.student.nickname || home.data.student.full_name
-  const classes = home.data.classes
+  // Points card state (one rule, mirroring the Rewards page): redeemable
+  // now beats distance-to-next; distance names classes within five, else
+  // points; at zero the first class's value is the encouraging fact.
+  const redeemable = (catalogue.data?.rewards ?? []).filter((r) => !r.redeemed && r.points <= balance)
+  const pointsLine = pointsStatusLine(balance, redeemable, nearestReward, perClassPoints)
+  const pointsLabel =
+    formatPoints(balance) + ' points.' + (pointsLine ? ' ' + pointsLine + '.' : '') + ' View rewards.'
 
-  const liveNow = classes.filter((row) => row.status === 'live' && !row.checked_in)
-  const doneToday = classes.filter(
-    (row) =>
-      row.checked_in &&
-      (row.status === 'live' ||
-        (row.status === 'scheduled' && row.starts_at !== undefined && isLocalToday(row.starts_at))),
-  )
-  const todayWaiting = classes.filter(
-    (row) =>
-      !row.checked_in &&
-      row.status === 'scheduled' &&
-      row.starts_at !== undefined &&
-      isLocalToday(row.starts_at),
-  )
-  const todayIds = new Set(
-    [...liveNow, ...doneToday, ...todayWaiting].map((row) => row.session_id),
-  )
-  const future = classes.filter((row) => !todayIds.has(row.session_id))
-
-  const groups: { courseId: number; courseName: string; rows: StudentClass[] }[] = []
-  for (const row of future) {
-    let group = groups.find((g) => g.courseId === row.course_id)
-    if (!group) {
-      group = { courseId: row.course_id, courseName: row.course_name, rows: [] }
-      groups.push(group)
-    }
-    group.rows.push(row)
-  }
-
-  const card = (row: StudentClass) => <ClassCard key={row.session_id} row={row} />
-
-  const toggleCourse = (courseId: number) =>
-    setExpandedCourses((prev) => {
-      const next = new Set(prev)
-      if (next.has(courseId)) next.delete(courseId)
-      else next.add(courseId)
-      return next
-    })
+  const hour = new Date().getHours()
+  const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
+  const todayLabel = new Date().toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
 
   return (
+    <PocketGate needs={['home']} loading="Loading" failed="Home couldn't load">
     <div>
-      <header className="flex items-center gap-3 pt-2">
-        <Avatar name={name} />
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-xl font-semibold tracking-tight text-ink">{name}</h1>
-          <p className="num mt-0.5 text-sub text-muted">{home.data.student.wcode}</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            void post('/student/logout').then(() => navigate('/student/login', { replace: true }))
-          }}
-          className="flex min-h-[44px] shrink-0 items-center rounded-md px-2 text-base text-muted transition-colors hover:text-ink"
-        >
-          <span lang="th">ออก</span>
-        </button>
+      <header className="pt-1">
+        <h1 className="truncate text-xl font-semibold tracking-tight text-ink">{greeting}{name ? ', ' + name : ''}</h1>
+        <p className="mt-1 text-md text-secondary">{todayLabel}</p>
       </header>
 
-      <section aria-label="คะแนน" className="mt-7 rounded-2xl border border-line bg-surface px-5 py-5 shadow-[0_1px_3px_rgb(0_0_0/0.05)]">
-        <div className="flex items-end justify-between gap-4">
-          <div>
-            <p lang="th" className="text-sub font-medium text-muted">
-              คะแนนที่มี
-            </p>
-            <p className="mt-1 text-[44px] font-semibold leading-none tracking-tight text-ink">
-              <BalanceNumber value={home.data.student.balance} />
-              <span lang="th" className="ml-2 font-sans text-base font-normal text-muted">
-                คะแนน
-              </span>
-            </p>
-          </div>
-          <Link
-            to="/student/rewards"
-            onPointerDown={() => prefetchStudentCatalogue(queryClient)}
-            className="flex h-10 shrink-0 items-center rounded-lg border border-line px-3.5 text-base font-medium text-ink transition-colors hover:border-muted"
-          >
-            <span lang="th">แลกรางวัล</span>
-          </Link>
-        </div>
-      </section>
+      <Link
+        to="/student/rewards"
+        onPointerDown={() => prefetchStudentCatalogue(queryClient)}
+        aria-label={pointsLabel}
+        className="group mt-5 block rounded-2xl border border-line bg-surface p-4 shadow-card transition-colors active:bg-subtle"
+      >
+        <span className="flex items-center justify-between gap-3">
+          <span className="text-2xl font-semibold leading-none tracking-tight text-ink">
+            <BalanceNumber value={balance} />
+            <span className="ml-2 align-baseline font-sans text-md font-normal text-secondary">points</span>
+          </span>
+          <span aria-hidden="true" className="shrink-0 text-secondary transition-transform duration-140 ease-spring group-active:translate-x-0.5">›</span>
+        </span>
+        {redeemable.length === 0 && nearestReward && balance > 0 ? (
+          <span className="mt-3 block">
+            <ProgressBar value={balance} max={nearestReward.points} label={nearestReward.name} />
+          </span>
+        ) : null}
+        <span className={'mt-1.5 block text-md ' + (redeemable.length > 0 ? 'font-medium text-ink' : 'text-secondary')}>
+          {pointsLine}
+        </span>
+      </Link>
 
-      {classes.length === 0 ? (
+      {courses.length === 0 ? (
         <div className="mt-10 flex flex-col items-center px-4 py-10 text-center">
           <CalendarSpot className="h-24 w-auto" />
-          <p lang="th" className="mt-4 text-md font-medium text-ink">
-            วันนี้ยังไม่มีคลาส
-          </p>
-          <p lang="th" className="mt-1.5 text-base text-muted">
-            คลาสที่ครูเปิดอยู่จะขึ้นที่นี่
-          </p>
+          <p className="mt-4 text-lg font-medium text-ink">No classes yet</p>
+          <p className="mt-1.5 text-md text-secondary">Your courses will appear here</p>
         </div>
-      ) : null}
-
-      {todayIds.size > 0 ? (
-        <section aria-label="วันนี้" className={groups.length === 0 ? 'mt-8 pb-6' : 'mt-8'}>
-          <h2 lang="th" className="text-sub font-semibold uppercase tracking-wide text-muted">
-            วันนี้
-          </h2>
+      ) : (
+        <section aria-labelledby="your-classes-heading" className="mt-8 pb-6">
+          <h2 id="your-classes-heading" className="text-md font-semibold text-secondary">Your classes</h2>
           <ul className="mt-3 space-y-3">
-            {liveNow.map(card)}
-            {doneToday.map(card)}
-            {todayWaiting.map(card)}
+            {ordered.map((course) => (
+              <li key={course.course_id}>
+                <CourseRow course={course} />
+              </li>
+            ))}
           </ul>
         </section>
-      ) : classes.length > 0 ? (
-        <p lang="th" className="mt-8 text-sub text-muted">
-          วันนี้ไม่มีคลาส
-        </p>
-      ) : null}
+      )}
 
-      {groups.map((group, gi) => {
-        const open = expandedCourses.has(group.courseId)
-        const visible = open ? group.rows : group.rows.slice(0, COURSE_PREVIEW)
-        return (
-          <section
-            key={group.courseId}
-            aria-label={group.courseName}
-            className={gi === groups.length - 1 ? 'mt-8 pb-6' : 'mt-8'}
-          >
-            <div className="flex items-center justify-between gap-3">
-              <h2 lang="th" className="min-w-0 truncate text-sub font-semibold uppercase tracking-wide text-muted">
-                {group.courseName}
-              </h2>
-              <Link
-                to={`/student/courses/${group.courseId}`}
-                onPointerDown={() => prefetchStudentCourse(queryClient, group.courseId)}
-                aria-label={`ดูรายละเอียด ${group.courseName}`}
-                className="flex min-h-[44px] shrink-0 items-center text-sub font-medium text-muted transition-colors hover:text-ink"
-              >
-                <span lang="th">รายละเอียดคอร์ส</span>
-              </Link>
-            </div>
-            <ul className="mt-3 overflow-hidden rounded-2xl border border-line bg-surface">
-              {visible.map((row, i) => (
-                <li key={row.session_id} className={i > 0 ? 'border-t border-line' : ''}>
-                  <div className="flex items-center gap-3 px-4 py-3.5">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-base text-body">{row.session_name}</p>
-                      {row.starts_at || row.checked_in ? (
-                        <p lang="th" className="mt-0.5 truncate text-sub text-muted">
-                          {row.starts_at ? formatThaiDateTime(row.starts_at) : ''}
-                          {row.starts_at && row.checked_in ? ' · ' : ''}
-                          {row.checked_in ? 'เช็คอินแล้ว' : ''}
-                        </p>
-                      ) : null}
-                    </div>
-                    <span className="num shrink-0 text-sub text-muted">{row.points} คะแนน</span>
-                  </div>
-                </li>
-              ))}
-            </ul>
-            {group.rows.length > COURSE_PREVIEW ? (
-              <button
-                type="button"
-                aria-expanded={open}
-                onClick={() => toggleCourse(group.courseId)}
-                className="mt-2 min-h-[44px] px-1 text-base font-medium text-muted transition-colors hover:text-ink"
-              >
-                <span lang="th">{open ? 'แสดงน้อยลง' : 'ดูทั้งหมดในคอร์สนี้'}</span>
-              </button>
-            ) : null}
-          </section>
-        )
-      })}
     </div>
+    </PocketGate>
   )
 }
 
-function isLocalToday(value: string): boolean {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return false
-  const now = new Date()
+// CourseRow is one quiet line per course: name, its class-sequence dots,
+// and where it sits in that sequence. The whole row opens the course.
+function CourseRow({ course }: { course: StudentHomeCourse }) {
+  const queryClient = useQueryClient()
+  const finished = course.next === null
   return (
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate()
+    <Link
+      to={'/student/courses/' + course.course_id}
+      onPointerDown={() => prefetchStudentCourse(queryClient, course.course_id)}
+      aria-label={'View details for ' + course.course_name}
+      className="group block min-h-touch rounded-2xl border border-line bg-surface px-4 py-3.5 shadow-card transition-colors active:bg-subtle"
+    >
+      <span className="flex items-center gap-3">
+        <span className={`min-w-0 flex-1 truncate text-lg font-medium ${finished ? 'text-secondary' : 'text-ink'}`}>
+          {course.course_name}
+        </span>
+        <span className="shrink-0 whitespace-nowrap text-md text-secondary">{classLabel(course)}</span>
+        <span aria-hidden="true" className="shrink-0 text-secondary transition-transform duration-140 ease-spring group-active:translate-x-0.5">›</span>
+      </span>
+      <span className="mt-1.5 block">
+        <AttendanceDots course={course} />
+      </span>
+    </Link>
   )
 }
-
-function formatThaiTime(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })
-}
-
-function formatThaiDateTime(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  const day = new Intl.DateTimeFormat('th-TH', {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-  }).format(date)
-  return day + ' · ' + formatThaiTime(value)
-}
-
-function ClassCard({ row }: { row: StudentClass }) {
-  const navigate = useNavigate()
-  const [scanning, setScanning] = useState(false)
+// AttendanceDots: one numbered cell per countable class, in sequence.
+// The number IS the explanation — it matches the "Class N of M" label
+// beside it. Filled ink = attended, ✕ = missed, hollow number = still
+// to come, and the single teal ring = your next class (live or upcoming
+// — Home does not distinguish them: live status is stale by the time a
+// 20s poll lands, and the QR moment is the teacher's, not the app's).
+// Above twenty classes a slim bar carries the counts instead.
+// Decorative by role: the label carries the meaning in words.
+function AttendanceDots({ course }: { course: StudentHomeCourse }) {
+  const states = course.attendance ?? []
+  if (states.length === 0) return null
+  if (states.length > 20) {
+    return (
+      <span className="w-16 shrink-0 sm:w-24">
+        <ProgressBar value={course.attended} max={course.held} label={'Attended in ' + course.course_name} />
+      </span>
+    )
+  }
+  const nextIdx = states.findIndex((s) => s.state === 'live' || s.state === 'upcoming')
   return (
-    <li className="rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_3px_rgb(0_0_0/0.05)]">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="line-clamp-2 text-md font-semibold text-ink">{row.course_name}</p>
-          <p lang="th" className="mt-1 text-sub text-muted">
-            {row.session_name}
-            {row.starts_at ? ' · ' + formatThaiTime(row.starts_at) : ''}
-          </p>
-        </div>
-        {row.status === 'live' ? <LivePill /> : null}
-      </div>
-
-      <div className="mt-3 flex items-center justify-between">
-        <p className="text-sub text-muted">
-          <span lang="th">รับ</span> <span className="num font-medium text-ink">{row.points}</span>{' '}
-          <span lang="th">คะแนน</span>
-        </p>
-        {row.checked_in ? (
-          <p className="num text-sub text-muted">
-            {row.points_earned > 0 ? '+' + formatPoints(row.points_earned) : ''}
-          </p>
-        ) : null}
-      </div>
-
-      <div className="mt-4">
-        {row.checked_in ? (
-          <div className="flex items-center gap-2.5 rounded-xl bg-subtle px-4 py-3">
-            <CheckBadge size={28} />
-            <span lang="th" className="text-base font-medium text-ink">
-              เช็คอินแล้ว
-            </span>
-          </div>
-        ) : row.status === 'live' ? (
-          <PrimaryButton type="button" onClick={() => setScanning(true)}>
-            <CameraIcon />
-            <span lang="th">สแกนเพื่อเช็คอิน</span>
-          </PrimaryButton>
-        ) : (
-          <p lang="th" className="rounded-xl bg-subtle px-4 py-3 text-center text-base text-muted">
-            ยังไม่เปิด
-          </p>
-        )}
-      </div>
-
-      <QrScanner
-        open={scanning}
-        onClose={() => setScanning(false)}
-        onScanned={(token) => {
-          setScanning(false)
-          navigate(`/checkin/${encodeURIComponent(token)}`)
-        }}
-      />
-    </li>
+    <span aria-hidden="true" className="flex shrink-0 flex-wrap items-center gap-1">
+      {states.map((dot, i) => (
+        <span
+          key={dot.seq}
+          data-attendance-dot={dot.state}
+          className={[
+            'flex h-[22px] w-[22px] items-center justify-center rounded-full border text-[10px] font-semibold leading-none',
+            dot.state === 'attended' ? 'border-ink bg-ink text-surface' : '',
+            dot.state === 'missed' ? 'border-line bg-surface text-muted' : '',
+            i === nextIdx ? 'border-tealdeep bg-surface text-tealdeep' : '',
+            dot.state === 'upcoming' && i !== nextIdx ? 'border-line bg-surface text-muted' : '',
+          ].join(' ')}
+        >
+          {dot.state === 'missed' ? '✕' : dot.seq}
+        </span>
+      ))}
+    </span>
   )
 }
+// classLabel is the sequence position in words: "Class 3 of 10", or
+// "Finished" when nothing is left to come. A start time joins the label
+// only when the data has one for today — detail, never structure.
+function classLabel(course: StudentHomeCourse): string {
+  const states = course.attendance ?? []
+  if (states.length > 0) {
+    const idx = states.findIndex((s) => s.state === 'upcoming' || s.state === 'live')
+    if (idx === -1) return 'Finished'
+    const base = 'Class ' + (idx + 1) + ' of ' + states.length
+    return base
+  }
+  if (!course.next) return 'Finished'
+  if (course.next.checked_in) return 'Checked in'
+  return course.next.session_name
+}
+
+function byName(a: StudentHomeCourse, b: StudentHomeCourse): number {
+  return a.course_name.localeCompare(b.course_name)
+}
+
+// pointsStatusLine is the one sentence under the balance: what can be
+// redeemed now, else how far the nearest reward is (in classes within
+// five, else points), else the honest fallback.
+function pointsStatusLine(
+  balance: number,
+  redeemable: { name: string }[],
+  nearest: StudentReward | null,
+  perClass: number,
+): string {
+  if (redeemable.length === 1) return 'You can redeem ' + redeemable[0]!.name
+  if (redeemable.length > 1) return redeemable.length + ' ' + plural(redeemable.length, 'reward') + ' you can redeem'
+  if (balance === 0 && perClass > 0) return 'First class earns ' + formatPoints(perClass) + ' points'
+  if (nearest) {
+    const remaining = nearest.points - balance
+    if (perClass > 0) {
+      const classesAway = Math.ceil(remaining / perClass)
+      if (classesAway <= 5) return classesAway + ' ' + plural(classesAway, 'class', 'classes') + ' to ' + nearest.name
+    }
+    return formatPoints(remaining) + ' more points to ' + nearest.name
+  }
+  return 'View rewards'
+}
+
+// Fallback for a cached Home payload from before the server sent course
+// summaries: derive the minimum from classes rows (no dot states — the
+// client cannot see past sessions, so it invents none).
+function deriveCourses(classes: StudentClass[]): StudentHomeCourse[] {
+  const byId = new Map<number, StudentHomeCourse>()
+  for (const row of classes) {
+    let course = byId.get(row.course_id)
+    if (!course) {
+      course = {
+        course_id: row.course_id,
+        course_name: row.course_name,
+        teacher_name: '',
+        starts_on: '',
+        ends_on: '',
+        attended: 0,
+        held: 0,
+        upcoming: 0,
+        points_earned: 0,
+        attendance: [],
+        next: null,
+      }
+      byId.set(row.course_id, course)
+    }
+    if (row.checked_in) course.attended++
+    course.points_earned += row.points_earned
+    const cand = {
+      session_id: row.session_id,
+      seq: undefined,
+      session_name: row.session_name,
+      starts_at: row.starts_at,
+      points: row.points,
+      status: row.status,
+      checked_in: row.checked_in,
+    }
+    if (
+      course.next === null ||
+      (cand.starts_at !== undefined &&
+        (course.next.starts_at === undefined || new Date(cand.starts_at).getTime() < new Date(course.next.starts_at).getTime()))
+    ) {
+      course.next = cand
+    }
+  }
+  return [...byId.values()]
+}
+

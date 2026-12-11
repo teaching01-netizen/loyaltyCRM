@@ -59,7 +59,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("database url: %w", err)
 	}
-	poolCfg.MaxConns = 10
+	poolCfg.MaxConns = cfg.PoolMaxConns
 	poolCfg.MinConns = 1
 	poolCfg.MaxConnLifetime = time.Hour
 	poolCfg.MaxConnIdleTime = 15 * time.Minute
@@ -78,6 +78,15 @@ func run() error {
 	}
 
 	db := store.New(pool)
+
+	// Sync jobs a dead process left running become failed at boot (doc 09,
+	// the mig 0013 pattern): history must never show a stuck 'running'.
+	if n, err := db.FailStaleRunningSyncJobs(ctx); err != nil {
+		log.Warn("reconcile sync jobs", "err", err)
+	} else if n > 0 {
+		log.Warn("reconciled interrupted sync jobs", "count", n)
+	}
+
 	hub := realtime.NewHub()
 	defer hub.CloseAll()
 
@@ -85,23 +94,43 @@ func run() error {
 
 	// One Attendance service, shared: a student's check-in by login and a scan
 	// by code must run the same rules, so they cannot grant different things.
-	attend := service.NewAttendance(db, hub, gen, cfg.QRRotations, 480)
+	// One ledger write module for the whole process: every writer of points
+	// goes through this instance, so the balance lock, the audit discipline
+	// and the published events cannot drift between services.
+	ledger := service.NewLedger(db, service.HubPublisher(hub))
+	// One Capability module for the whole process: every student door proves
+	// identity through it, so resolution, renewal and revocation cannot drift
+	// between routes. A scan is a fixed 30-minute capability. A login is
+	// remembered on the phone: 180 days of idle time, renewed on use once an
+	// hour at most, capped at five years.
+	capability := service.NewCapability(db, gen, store.NewAttendance(db.Pool()),
+		30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, time.Now)
+	attend := service.NewAttendance(db, hub, gen, cfg.QRRotations, 480, ledger, capability)
+	adminSvc := service.NewAdmin(db, ledger)
 
 	deps := httpapi.Deps{
-		Config:  cfg,
-		Log:     log,
-		DB:      db,
-		Auth:    service.NewAuth(store.NewUsers(pool), cfg.SessionIdleTTL, cfg.SessionMaxTTL),
-		Attend:  attend,
-		Points:  service.NewPoints(db, cfg.BangkokLocation),
-		Rewards: service.NewRewards(db),
-		Catalog: service.NewCatalog(db),
-		// A scan is a fixed 30-minute capability. A login is remembered on the
-		// phone: 180 days of idle time, renewed on use, capped at five years.
-		Students: service.NewStudent(db, gen, attend, 30*time.Minute,
-			180*24*time.Hour, 5*365*24*time.Hour),
-		Audit:   service.NewAudit(db),
-		Admin:   service.NewAdmin(db),
+		Config:     cfg,
+		Log:        log,
+		DB:         db,
+		Auth:       service.NewAuth(store.NewUsers(pool), cfg.SessionIdleTTL, cfg.SessionMaxTTL),
+		Attend:     attend,
+		Points:     service.NewPoints(db, cfg.BangkokLocation, ledger),
+		Rewards:    service.NewRewards(db, ledger),
+		Catalog:    service.NewCatalog(db),
+		Students:   service.NewStudent(db, ledger, time.Now),
+		Capability: capability,
+		Ledger:     ledger,
+		Audit:      service.NewAudit(db),
+		Admin:      adminSvc,
+		Media:      service.NewMediaService(db),
+		Importer:   service.NewImporter(db, adminSvc, ledger),
+		Migration: service.NewMigration(db, service.MigrationConfig{
+			OldSiteBaseURL: cfg.OldSiteBaseURL, OldSiteUsername: cfg.OldSiteUsername,
+			OldSitePassword: cfg.OldSitePassword, DataDir: cfg.DataDir, Bangkok: cfg.BangkokLocation,
+			HarvestWorkers: cfg.HarvestWorkers, HarvestRPS: cfg.HarvestRPS,
+			MediaWorkers: cfg.MediaWorkers, CacheTTLHours: cfg.CacheTTLHours,
+			MediaBaseURL: cfg.MediaBaseURL, FullSyncTargetDatabaseURL: cfg.FullSyncTargetDatabaseURL,
+		}),
 		Hub:     hub,
 		QR:      gen,
 		Started: started,
@@ -147,6 +176,13 @@ func run() error {
 					log.Warn("purge student sessions", "err", err)
 				} else if n > 0 {
 					log.Info("purged student sessions", "count", n)
+				}
+				// Uploads nobody referenced (abandoned forms) older than a
+				// week are garbage; referenced images are never touched.
+				if n, err := store.NewMediaStore(pool).DeleteOrphans(ctx, time.Now().Add(-7*24*time.Hour)); err != nil {
+					log.Warn("purge orphan media", "err", err)
+				} else if n > 0 {
+					log.Info("purged orphan media", "count", n)
 				}
 			}
 		}

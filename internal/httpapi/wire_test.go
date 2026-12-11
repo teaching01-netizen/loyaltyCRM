@@ -1,11 +1,14 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"os"
 	"reflect"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/warwick/checkin/internal/service"
 )
 
 // clientTypes is the payload the wire sends and the type the client declares
@@ -54,11 +57,29 @@ var clientTypes = []clientType{
 	{sessionRow{}, "MySession"},
 	{ledgerRow{}, "LedgerEntry"},
 	{bulkFailure{}, "BulkFailure"},
+	{staffRow{}, "StaffRow"},
+	{movementRow{}, "MovementEntry"},
+	{presetRow{}, "AdjustmentPreset"},
+	{mediaResponse{}, "MediaUpload"},
+	{service.ImportResult{}, "ImportResult"},
+	{migrationEntityCount{}, "MigrationEntityCount"},
+	{migrationQuarantineRow{}, "MigrationQuarantine"},
+	{migrationReportBody{}, "MigrationReport"},
+	{migrationUploadResponse{}, "MigrationUpload"},
+	{migrationApplyEntity{}, "MigrationApplyEntity"},
+	{migrationApplyResponse{}, "MigrationApply"},
+	{syncJobResponse{}, "SyncJob"},
+	{migrationJobRow{}, "MigrationJob"},
+	{migrationJobsResponse{}, "MigrationJobs"},
+	{harvestStatsBody{}, "HarvestStats"},
 }
 
-// TestClientKeysExistOnTheWire checks one direction only, the one that breaks a
-// screen: every key the client reads must be a key the server writes. The other
-// direction is allowed, because a payload may carry an id the client ignores.
+// TestClientKeysExistOnTheWire checks both directions: every key the client
+// reads must be a key the server writes (the direction that breaks a screen
+// with undefined values), and every key the server writes must be a key the
+// client declares (the direction that lets the client's model of a payload
+// silently fall behind the wire). A Go field the client genuinely ignores
+// must be declared on the client type, so the ignore is visible in review.
 func TestClientKeysExistOnTheWire(t *testing.T) {
 	source, err := os.ReadFile("../../web/src/shared/api/types.ts")
 	if err != nil {
@@ -76,6 +97,11 @@ func TestClientKeysExistOnTheWire(t *testing.T) {
 		for key := range want {
 			if !got[key] {
 				t.Errorf("%T sends no %q, but the client's %s reads it", c.payload, key, c.name)
+			}
+		}
+		for key := range got {
+			if !want[key] {
+				t.Errorf("%T sends %q, but the client's %s does not declare it", c.payload, key, c.name)
 			}
 		}
 	}
@@ -146,4 +172,35 @@ func parseClientTypes(t *testing.T, source string) map[string]map[string]bool {
 		out[m[1]] = keys
 	}
 	return out
+}
+
+func TestCatalogueWirePerClassPoints(t *testing.T) {
+	raw, err := json.Marshal(toCatalogue(service.Catalogue{
+		Balance:        5,
+		PerClassPoints: 10,
+		Rewards:        []service.CatalogueReward{{ID: 1, Name: "Reward", Points: 10}},
+	}))
+	if err != nil {
+		t.Fatalf("marshal catalogue: %v", err)
+	}
+	if !strings.Contains(string(raw), `"per_class_points":10`) {
+		t.Fatalf("catalogue wire: got %s, want per_class_points 10", raw)
+	}
+}
+
+func TestProfileWireCollectionWords(t *testing.T) {
+	raw, err := json.Marshal(toProfile(service.Profile{}, "the front office", "9:00-17:00"))
+	if err != nil {
+		t.Fatalf("marshal profile: %v", err)
+	}
+	if !strings.Contains(string(raw), `"collection_place":"the front office"`) || !strings.Contains(string(raw), `"collection_hours":"9:00-17:00"`) {
+		t.Fatalf("profile wire: got %s, want collection words", raw)
+	}
+	raw, err = json.Marshal(toProfile(service.Profile{}, "", ""))
+	if err != nil {
+		t.Fatalf("marshal empty profile: %v", err)
+	}
+	if strings.Contains(string(raw), "collection_") {
+		t.Fatalf("unset collection config must be omitted, got %s", raw)
+	}
 }

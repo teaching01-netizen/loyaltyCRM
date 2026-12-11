@@ -15,7 +15,7 @@ One meeting of a course, carrying both its course and its attendance campaign. A
 _Avoid_: class session and sign-in session used interchangeably
 
 **Campaign**:
-A points rule — kind and amount and per-student limit — that appears only as a property of a class, never as a screen of its own.
+A points rule — kind and amount and per-student limit — that appears only as a property of a class, never as a screen of its own. For a class award the per-student limit counts awards within that one Session; for a campaign award it counts across every Session carrying the Campaign.
 _Avoid_: promotion, offer
 
 ### Points
@@ -25,7 +25,7 @@ One signed, append-only row moving a student's points, of an origin: class, scan
 _Avoid_: transaction, balance edit
 
 **Correction**:
-A new ledger entry that reverses an earlier entry, linked to it. History is never rewritten.
+A new ledger entry that reverses an earlier entry, linked to it. History is never rewritten. A Correction reverses Balance but does not reopen Eligibility: the corrected award still counts toward both caps.
 _Avoid_: undo-as-delete, edit
 
 **Balance**:

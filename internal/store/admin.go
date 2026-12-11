@@ -129,9 +129,11 @@ func (r *Admin) SetCourseActive(ctx context.Context, q Querier, id int64, active
 	return nil
 }
 
-// Enroll adds students to a course. It reports how many were new.
-func (r *Admin) Enroll(ctx context.Context, q Querier, courseID int64, studentIDs []uuid.UUID, actorID uuid.UUID) (int, error) {
-	var added int
+// Enroll adds students to a course and returns the ids that were new.
+// The caller needs the new ids, not just the count, because an enrolment
+// campaign pays the students who actually joined in this call.
+func (r *Admin) Enroll(ctx context.Context, q Querier, courseID int64, studentIDs []uuid.UUID, actorID uuid.UUID) ([]uuid.UUID, error) {
+	added := make([]uuid.UUID, 0, len(studentIDs))
 	for _, sid := range studentIDs {
 		tag, err := q.Exec(ctx, `
 			insert into enrollments (course_id, student_id, enrolled_by)
@@ -141,14 +143,16 @@ func (r *Admin) Enroll(ctx context.Context, q Querier, courseID int64, studentID
 		if err != nil {
 			return added, err
 		}
-		added += int(tag.RowsAffected())
+		if tag.RowsAffected() > 0 {
+			added = append(added, sid)
+		}
 	}
 	return added, nil
 }
 
 // Unenroll removes one student from a course.
-func (r *Admin) Unenroll(ctx context.Context, q Querier, courseID int64, studentID uuid.UUID) (bool, error) {
-	tag, err := q.Exec(ctx, `
+func (r *Admin) Unenroll(ctx context.Context, courseID int64, studentID uuid.UUID) (bool, error) {
+	tag, err := r.db.Exec(ctx, `
 		delete from enrollments where course_id = $1 and student_id = $2`,
 		courseID, studentID)
 	if err != nil {
@@ -160,10 +164,7 @@ func (r *Admin) Unenroll(ctx context.Context, q Querier, courseID int64, student
 // EnrolledStudents lists a course roster for the enrolment screen.
 func (r *Admin) EnrolledStudents(ctx context.Context, courseID int64) ([]domain.Student, error) {
 	rows, err := r.db.Query(ctx, `
-		select s.id, s.wcode, s.first_name_en, s.last_name_en,
-		       coalesce(s.nickname, ''), s.full_name, coalesce(s.school, ''),
-		       coalesce(s.phone, ''), coalesce(s.parent_phone, ''),
-		       coalesce(s.avatar_url, ''), s.is_active, s.expires_at,
+		select `+studentColumns+`,
 		       coalesce(b.balance, 0)
 		from enrollments e
 		join students s on s.id = e.student_id
@@ -231,7 +232,7 @@ func (r *Admin) UpdateCampaign(ctx context.Context, q Querier, id int64, in Camp
 // Campaigns lists every rule, for the admin table and the course form.
 func (r *Admin) Campaigns(ctx context.Context, kind string) ([]domain.Campaign, error) {
 	rows, err := r.db.Query(ctx, `
-		select id, coalesce(code, ''), name, kind, points, limit_per_student, is_active
+		select `+campaignColumns+`
 		from campaigns
 		where ($1 = '' or kind = $1)
 		order by kind, name`, kind)
@@ -250,27 +251,6 @@ func (r *Admin) Campaigns(ctx context.Context, kind string) ([]domain.Campaign, 
 		}
 		c.Kind = domain.CampaignKind(k)
 		out = append(out, c)
-	}
-	return out, rows.Err()
-}
-
-// CampaignsForCourse returns the rules linked to one course, by purpose.
-func (r *Admin) CampaignsForCourse(ctx context.Context, courseID int64) (map[string]int64, error) {
-	rows, err := r.db.Query(ctx, `
-		select campaign_id, purpose from course_campaigns where course_id = $1`, courseID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := make(map[string]int64, 3)
-	for rows.Next() {
-		var id int64
-		var purpose string
-		if err := rows.Scan(&id, &purpose); err != nil {
-			return nil, err
-		}
-		out[purpose] = id
 	}
 	return out, rows.Err()
 }
@@ -401,223 +381,66 @@ type RewardInput struct {
 	Ordering    int32
 }
 
-// CourseCampaignsForEdit returns the campaign ids a course form should preselect.
-func (r *Admin) CourseCampaignsForEdit(ctx context.Context, courseID int64) (map[string]int64, error) {
-	return r.CampaignsForCourse(ctx, courseID)
+// CourseCampaignLinks is the full link set for the course form: the single
+// enrolment and attendance campaigns, plus every "other" campaign. The map
+// shape cannot carry the others, which is why this exists beside it.
+type CourseCampaignLinks struct {
+	EnrollmentID *int64
+	AttendanceID *int64
+	OtherIDs     []int64
 }
 
-// formatClassName keeps the generated names identical to the seed's.
-func formatClassName(base string, seq int) string {
-	return base + " " + itoa(seq)
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var digits [8]byte
-	i := len(digits)
-	for n > 0 {
-		i--
-		digits[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(digits[i:])
-}
-
-// ---------------------------------------------------------------------------
-// Staff
-// ---------------------------------------------------------------------------
-
-// StaffRow is one staff account with its role and permission set.
-type StaffRow struct {
-	ID          uuid.UUID
-	Email       string
-	FullName    string
-	RoleID      int64
-	RoleName    string
-	Permissions []string
-	IsActive    bool
-	CreatedAt   time.Time
-}
-
-// Staff lists every account.
-func (r *Admin) Staff(ctx context.Context) ([]StaffRow, error) {
+// CourseCampaignLinksFor returns the links of one course.
+func (r *Admin) CourseCampaignLinksFor(ctx context.Context, courseID int64) (CourseCampaignLinks, error) {
 	rows, err := r.db.Query(ctx, `
-		select u.id, u.email, u.full_name, r.id, r.name, r.permissions, u.is_active, u.created_at
-		from users u join roles r on r.id = u.role_id
-		order by u.is_active desc, u.full_name`)
+		select campaign_id, purpose from course_campaigns where course_id = $1
+		order by campaign_id`, courseID)
+	if err != nil {
+		return CourseCampaignLinks{}, err
+	}
+	defer rows.Close()
+
+	out := CourseCampaignLinks{OtherIDs: []int64{}}
+	for rows.Next() {
+		var id int64
+		var purpose string
+		if err := rows.Scan(&id, &purpose); err != nil {
+			return CourseCampaignLinks{}, err
+		}
+		switch purpose {
+		case "enrollment":
+			v := id
+			out.EnrollmentID = &v
+		case "attendance":
+			v := id
+			out.AttendanceID = &v
+		case "other":
+			out.OtherIDs = append(out.OtherIDs, id)
+		}
+	}
+	return out, rows.Err()
+}
+
+// CampaignCourseIDs returns the courses a campaign is attached to through
+// "other" links. A specify-course campaign awards only students enrolled in
+// one of these courses.
+func (r *Admin) CampaignCourseIDs(ctx context.Context, q Querier, campaignID int64) ([]int64, error) {
+	rows, err := q.Query(ctx, `
+		select course_id from course_campaigns
+		where campaign_id = $1 and purpose = 'other'
+		order by course_id`, campaignID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	out := make([]StaffRow, 0, 16)
+	out := make([]int64, 0, 4)
 	for rows.Next() {
-		var s StaffRow
-		if err := rows.Scan(&s.ID, &s.Email, &s.FullName, &s.RoleID, &s.RoleName,
-			&s.Permissions, &s.IsActive, &s.CreatedAt); err != nil {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		out = append(out, s)
+		out = append(out, id)
 	}
 	return out, rows.Err()
-}
-
-// CreateStaff inserts an account with a hashed password.
-func (r *Admin) CreateStaff(ctx context.Context, q Querier, email, fullName, hash string, roleID int64, actorID uuid.UUID) (uuid.UUID, error) {
-	var id uuid.UUID
-	err := q.QueryRow(ctx, `
-		insert into users (email, full_name, password_hash, role_id, created_by)
-		values ($1, $2, $3, $4, $5)
-		returning id`, email, fullName, hash, roleID, actorID).Scan(&id)
-	return id, err
-}
-
-// SetStaffActive enables or disables an account and drops its sessions when it
-// is disabled, so a deactivation takes effect on the next request.
-func (r *Admin) SetStaffActive(ctx context.Context, q Querier, id uuid.UUID, active bool) error {
-	tag, err := q.Exec(ctx, `
-		update users set is_active = $2, updated_at = now() where id = $1`, id, active)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNoRows
-	}
-	if !active {
-		if _, err := q.Exec(ctx, `delete from auth_sessions where user_id = $1`, id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// SetStaffRole changes an account's role.
-func (r *Admin) SetStaffRole(ctx context.Context, q Querier, id uuid.UUID, roleID int64) error {
-	tag, err := q.Exec(ctx, `
-		update users set role_id = $2, updated_at = now() where id = $1`, id, roleID)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNoRows
-	}
-	return nil
-}
-
-// Roles lists the assignable roles.
-func (r *Admin) Roles(ctx context.Context) ([]domain.Role, error) {
-	rows, err := r.db.Query(ctx, `select id, name, permissions from roles order by id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := make([]domain.Role, 0, 4)
-	for rows.Next() {
-		var role domain.Role
-		var perms []string
-		if err := rows.Scan(&role.ID, &role.Name, &perms); err != nil {
-			return nil, err
-		}
-		role.Permissions = make([]domain.Permission, len(perms))
-		for i, p := range perms {
-			role.Permissions[i] = domain.Permission(p)
-		}
-		out = append(out, role)
-	}
-	return out, rows.Err()
-}
-
-// CampaignByID loads one campaign, which a campaign award needs before it can
-// check the limit or the kind.
-func (r *Admin) CampaignByID(ctx context.Context, id int64) (domain.Campaign, error) {
-	var c domain.Campaign
-	var kind string
-	err := r.db.QueryRow(ctx, `
-		select id, coalesce(code, ''), name, kind, points, limit_per_student, is_active
-		from campaigns where id = $1`, id).
-		Scan(&c.ID, &c.Code, &c.Name, &kind, &c.Points, &c.LimitPerStudent, &c.IsActive)
-	if err != nil {
-		return domain.Campaign{}, err
-	}
-	c.Kind = domain.CampaignKind(kind)
-	return c, nil
-}
-
-// SetRolePermissions replaces a role's ten flags, which is the act the Warwick
-// Role & Permission screen performed.
-func (r *Admin) SetRolePermissions(ctx context.Context, q Querier, id int64, permissions []string) error {
-	tag, err := q.Exec(ctx, `
-		update roles set permissions = $2, updated_at = now() where id = $1`, id, permissions)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNoRows
-	}
-	return nil
-}
-
-// RoleByID loads one role with its flags.
-func (r *Admin) RoleByID(ctx context.Context, id int64) (domain.Role, error) {
-	var role domain.Role
-	var perms []string
-	err := r.db.QueryRow(ctx, `
-		select id, name, permissions from roles where id = $1`, id).
-		Scan(&role.ID, &role.Name, &perms)
-	if err != nil {
-		return domain.Role{}, err
-	}
-	role.Permissions = make([]domain.Permission, len(perms))
-	for i, p := range perms {
-		role.Permissions[i] = domain.Permission(p)
-	}
-	return role, nil
-}
-
-// StaffSessions lists the live sessions of one account, which the plan's session
-// list needs so a person can see where they are signed in.
-func (r *Admin) StaffSessions(ctx context.Context, userID uuid.UUID) ([]SessionRow, error) {
-	rows, err := r.db.Query(ctx, `
-		select id, ip::text, coalesce(user_agent, ''), created_at, last_seen_at, expires_at
-		from auth_sessions
-		where user_id = $1 and expires_at > now()
-		order by last_seen_at desc`, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []SessionRow
-	for rows.Next() {
-		var s SessionRow
-		if err := rows.Scan(&s.ID, &s.IP, &s.UserAgent, &s.CreatedAt, &s.LastSeenAt, &s.ExpiresAt); err != nil {
-			return nil, err
-		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
-}
-
-// SessionRow is one signed-in browser.
-type SessionRow struct {
-	ID         string
-	IP         string
-	UserAgent  string
-	CreatedAt  time.Time
-	LastSeenAt time.Time
-	ExpiresAt  time.Time
-}
-
-// RevokeSession ends one session other than the caller's own, so a person can
-// sign out a browser they no longer have.
-func (r *Admin) RevokeSession(ctx context.Context, q Querier, userID uuid.UUID, sessionID string) (bool, error) {
-	tag, err := q.Exec(ctx, `
-		delete from auth_sessions where id = $1 and user_id = $2`, sessionID, userID)
-	if err != nil {
-		return false, err
-	}
-	return tag.RowsAffected() > 0, nil
 }

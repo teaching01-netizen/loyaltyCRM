@@ -24,6 +24,12 @@ func openSession(limit *int32, campaign Campaign) Session {
 	}
 }
 
+func closedSession(limit *int32, campaign Campaign) Session {
+	s := openSession(limit, campaign)
+	s.Status = StatusClosed
+	return s
+}
+
 func TestEvaluateAward(t *testing.T) {
 	once := Campaign{ID: 67, Name: "Class Attendance 3", Kind: KindAttendance, Points: 10, LimitPerStudent: int32ptr(1)}
 	unlimited := Campaign{ID: 68, Name: "Bonus", Kind: KindNormal, Points: 20}
@@ -36,47 +42,47 @@ func TestEvaluateAward(t *testing.T) {
 	}{
 		{
 			name:   "first award in an open class",
-			req:    AwardRequest{Session: openSession(nil, once), Points: 10, SessionIsOpen: true},
+			req:    AwardRequest{Session: openSession(nil, once), Points: 10},
 			wantOK: true,
 		},
 		{
 			name:     "class closed",
-			req:      AwardRequest{Session: openSession(nil, once), Points: 10, SessionIsOpen: false},
+			req:      AwardRequest{Session: closedSession(nil, once), Points: 10},
 			wantCode: "SESSION_CLOSED",
 		},
 		{
 			name:     "zero points",
-			req:      AwardRequest{Session: openSession(nil, once), Points: 0, SessionIsOpen: true},
+			req:      AwardRequest{Session: openSession(nil, once), Points: 0},
 			wantCode: "VALIDATION",
 		},
 		{
 			name:     "over the single award ceiling",
-			req:      AwardRequest{Session: openSession(nil, once), Points: MaxAwardPoints + 1, SessionIsOpen: true},
+			req:      AwardRequest{Session: openSession(nil, once), Points: MaxAwardPoints + 1},
 			wantCode: "VALIDATION",
 		},
 		{
 			name:     "campaign limit of one already used",
-			req:      AwardRequest{Session: openSession(nil, once), Points: 10, SessionIsOpen: true, AlreadyAwardedFromCampaign: 1},
+			req:      AwardRequest{Session: openSession(nil, once), Points: 10, AlreadyAwardedFromCampaign: 1},
 			wantCode: "ALREADY_AWARDED",
 		},
 		{
 			name:   "campaign with no limit, already awarded twice",
-			req:    AwardRequest{Session: openSession(nil, unlimited), Points: 20, SessionIsOpen: true, AlreadyAwardedFromCampaign: 2},
+			req:    AwardRequest{Session: openSession(nil, unlimited), Points: 20, AlreadyAwardedFromCampaign: 2},
 			wantOK: true,
 		},
 		{
 			name:     "per-class cap would be exceeded",
-			req:      AwardRequest{Session: openSession(int32ptr(10), unlimited), Points: 10, SessionIsOpen: true, AlreadyAwardedThisSession: 5},
+			req:      AwardRequest{Session: openSession(int32ptr(10), unlimited), Points: 10, AlreadyAwardedThisSession: 5},
 			wantCode: "LIMIT_REACHED",
 		},
 		{
 			name:   "per-class cap reached exactly",
-			req:    AwardRequest{Session: openSession(int32ptr(10), unlimited), Points: 10, SessionIsOpen: true, AlreadyAwardedThisSession: 0},
+			req:    AwardRequest{Session: openSession(int32ptr(10), unlimited), Points: 10, AlreadyAwardedThisSession: 0},
 			wantOK: true,
 		},
 		{
 			name:     "per-class cap exceeded by one",
-			req:      AwardRequest{Session: openSession(int32ptr(20), unlimited), Points: 15, SessionIsOpen: true, AlreadyAwardedThisSession: 10},
+			req:      AwardRequest{Session: openSession(int32ptr(20), unlimited), Points: 15, AlreadyAwardedThisSession: 10},
 			wantCode: "LIMIT_REACHED",
 		},
 	}
@@ -192,30 +198,27 @@ func TestAwardEligibilityAgreesWithEvaluate(t *testing.T) {
 	cases := []struct {
 		name       string
 		session    Session
-		open       bool
 		thisClass  int32
 		campaigned int32
 	}{
-		{"fresh", Session{Campaign: Campaign{}}, true, 0, 0},
-		{"campaign limit reached", Session{Campaign: Campaign{LimitPerStudent: &limitOne}}, true, 0, 1},
-		{"campaign limit spare", Session{Campaign: Campaign{LimitPerStudent: &limitFive}}, true, 0, 1},
-		{"class cap reached", Session{LimitParticipationPoints: &limitFive}, true, 5, 0},
-		{"class cap spare", Session{LimitParticipationPoints: &limitFive}, true, 4, 0},
-		{"closed", Session{Campaign: Campaign{}}, false, 0, 0},
+		{"fresh", Session{Status: StatusLive, Campaign: Campaign{}}, 0, 0},
+		{"campaign limit reached", Session{Status: StatusLive, Campaign: Campaign{LimitPerStudent: &limitOne}}, 0, 1},
+		{"campaign limit spare", Session{Status: StatusLive, Campaign: Campaign{LimitPerStudent: &limitFive}}, 0, 1},
+		{"class cap reached", Session{Status: StatusLive, LimitParticipationPoints: &limitFive}, 5, 0},
+		{"class cap spare", Session{Status: StatusLive, LimitParticipationPoints: &limitFive}, 4, 0},
+		{"closed", Session{Campaign: Campaign{}}, 0, 0},
 	}
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			row := AwardEligibility(EligibilityRequest{
 				Session:                    c.session,
-				SessionIsOpen:              c.open,
 				AlreadyAwardedThisSession:  c.thisClass,
 				AlreadyAwardedFromCampaign: c.campaigned,
 			})
 			award := EvaluateAward(AwardRequest{
 				Session:                    c.session,
 				Points:                     1,
-				SessionIsOpen:              c.open,
 				AlreadyAwardedThisSession:  c.thisClass,
 				AlreadyAwardedFromCampaign: c.campaigned,
 			})
@@ -228,8 +231,7 @@ func TestAwardEligibilityAgreesWithEvaluate(t *testing.T) {
 	// The case the roster query used to get wrong: the campaign limit is one,
 	// the student has it, and the row said "award me" anyway.
 	reached := AwardEligibility(EligibilityRequest{
-		Session:                    Session{Campaign: Campaign{LimitPerStudent: &limitOne}},
-		SessionIsOpen:              true,
+		Session:                    Session{Status: StatusLive, Campaign: Campaign{LimitPerStudent: &limitOne}},
 		AlreadyAwardedFromCampaign: 1,
 	})
 	if reached.Allowed || reached.Code != "ALREADY_AWARDED" {

@@ -18,6 +18,10 @@ bin/
 .env
 .env.local
 
+# Raw harvest lake from the old site: contains student/staff PII. Never commit.
+harvest-lake/
+migration-lake/
+
 # Editor and OS
 .DS_Store
 .idea/
