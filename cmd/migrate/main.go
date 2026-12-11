@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strconv"
 
@@ -17,11 +18,12 @@ import (
 	_ "github.com/joho/godotenv/autoload"
 
 	"github.com/warwick/checkin/db"
+	"github.com/warwick/checkin/internal/cmdutil"
 )
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintf(os.Stderr, "migrate: %v\n", err)
+		slog.Error("migrate failed", "err", err)
 		os.Exit(1)
 	}
 }
@@ -32,10 +34,11 @@ func run() error {
 		command = os.Args[1]
 	}
 
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		return errors.New("DATABASE_URL is required")
+	appCfg, err := cmdutil.LoadConfig()
+	if err != nil {
+		return err
 	}
+	dsn := appCfg.DatabaseURL
 
 	source, err := iofs.New(db.Migrations, "migrations")
 	if err != nil {
@@ -92,7 +95,7 @@ func run() error {
 		if err := m.Force(n); err != nil {
 			return fmt.Errorf("force: %w", err)
 		}
-		fmt.Printf("forced version %d\n", n)
+		slog.Info("forced version", "version", n)
 		return nil
 	case "up":
 		err = m.Up()
@@ -103,7 +106,7 @@ func run() error {
 		if verr != nil && !errors.Is(verr, migrate.ErrNilVersion) {
 			return verr
 		}
-		fmt.Printf("version %d dirty %v\n", v, dirty)
+		slog.Info("version", "version", v, "dirty", dirty)
 		return nil
 	default:
 		return fmt.Errorf("unknown command %q: up, down, force <n> or version", command)
@@ -118,6 +121,6 @@ func run() error {
 	if err != nil && !errors.Is(err, migrate.ErrNilVersion) {
 		return err
 	}
-	fmt.Printf("migrated to version %d dirty %v\n", v, dirty)
+	slog.Info("migrated", "version", v, "dirty", dirty)
 	return nil
 }

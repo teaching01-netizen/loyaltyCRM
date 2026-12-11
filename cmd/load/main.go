@@ -22,16 +22,16 @@ import (
 	"crypto/rand"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/warwick/checkin/internal/cmdutil"
 	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
 )
@@ -83,72 +83,79 @@ func readCSV(path string) (*csvRows, error) {
 }
 
 func main() {
+	if err := run(); err != nil {
+		slog.Error("load failed", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	derived := flag.String("derived", "harvest-lake/derived", "input CSV directory")
 	dryRun := flag.Bool("dry-run", false, "stage and count, then roll back")
 	keep := flag.Bool("keep-staging", false, "keep schema mig after commit")
 	mediaDir := flag.String("media", "harvest-lake/media", "media lake directory (manifest.jsonl + {id}.bin)")
 	flag.Parse()
 
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		log.Fatal("DATABASE_URL is required")
+	cfg, err := cmdutil.LoadConfig()
+	if err != nil {
+		return err
 	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := cmdutil.OpenPool(ctx, cfg)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	defer pool.Close()
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	defer tx.Rollback(ctx) // no-op after Commit
 
 	// Precondition: target empty except seeded roles (shared with the
 	// full-sync worker, doc 10 R1).
 	if err := store.CheckFreshTarget(ctx, tx); err != nil {
-		log.Fatal(err)
+		return err
 	}
 
 	if _, err := tx.Exec(ctx, store.StagingDDL); err != nil {
-		log.Fatalf("staging DDL: %v", err)
+		return fmt.Errorf("staging DDL: %w", err)
 	}
 
 	staged, err := store.StageDerivedCSV(ctx, tx, *derived)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	for _, sp := range store.DerivedSpecs {
-		fmt.Printf("staged %-28s %d rows\n", sp.File, staged[sp.File])
+		slog.Info("staged", "file", sp.File, "rows", staged[sp.File])
 	}
 
 	creds, err := store.AssignTempPasswords(ctx, tx, tempPassword, service.HashPassword)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 
 	loaded, err := store.InsertFreshStaged(ctx, tx)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	for _, st := range store.FreshInserts() {
-		fmt.Printf("loaded %-20s %d rows\n", st.Name, loaded[st.Name])
+		slog.Info("loaded", "name", st.Name, "rows", loaded[st.Name])
 	}
 
 	mediaLoaded, mediaSkipped, err := store.LoadMediaDir(ctx, tx, *mediaDir)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	if _, statErr := os.Stat(filepath.Join(*mediaDir, "manifest.jsonl")); statErr == nil {
-		fmt.Printf("media loaded=%d skipped=%d\n", mediaLoaded, mediaSkipped)
+		slog.Info("media loaded", "loaded", mediaLoaded, "skipped", mediaSkipped)
 	} else {
-		fmt.Printf("media: no manifest at %s (skipping)\n", *mediaDir)
+		slog.Info("media: no manifest (skipping)", "dir", *mediaDir)
 	}
 
 	if err := store.ResetSequences(ctx, tx); err != nil {
-		log.Fatal(err)
+		return err
 	}
 
 	// Gates (shared with the full-sync worker, doc 10 R1). The CLI keeps
@@ -156,29 +163,29 @@ func main() {
 	// printed. The ledger/balance sum check is a hard gate for rebuilds.
 	gates, _, gerr := store.CheckFullSyncGates(ctx, tx)
 	if gerr != nil {
-		log.Fatal(gerr)
+		return gerr
 	}
 	balanceVariance := gates.BalanceVarianceVsOld
-	fmt.Printf("gate balances: negative=%d variance_vs_old_current=%d (expected ~99 drift)\n", gates.NegativeBalances, balanceVariance)
+	slog.Info("gate balances", "negative", gates.NegativeBalances, "variance_vs_old_current", balanceVariance, "expected", "~99 drift")
 	if gates.NegativeBalances > 0 {
-		log.Fatal("negative balances after recompute; rolling back")
+		return errors.New("negative balances after recompute; rolling back")
 	}
 
 	if !*keep {
 		if _, err := tx.Exec(ctx, "DROP SCHEMA mig CASCADE"); err != nil {
-			log.Fatal(err)
+			return err
 		}
 	}
 
 	if *dryRun {
 		if err := tx.Rollback(ctx); err != nil {
-			log.Fatal(err)
+			return err
 		}
-		fmt.Println("DRY-RUN rolled back; target untouched")
-		return
+		slog.Info("DRY-RUN rolled back; target untouched")
+		return nil
 	}
 	if err := tx.Commit(ctx); err != nil {
-		log.Fatal(err)
+		return err
 	}
 
 	// Operator channel for temp passwords: 0600 file in the gitignored lake.
@@ -186,13 +193,14 @@ func main() {
 	var sb strings.Builder
 	sb.WriteString("# Legacy migration: temporary staff passwords (rotate on first use). Generated " + time.Now().UTC().Format(time.RFC3339) + "\n")
 	for _, c := range creds {
-		fmt.Fprintf(&sb, "%s\t%s\t%s\n", c.Email, c.Password, c.ID)
+		sb.WriteString(c.Email + "\t" + c.Password + "\t" + c.ID + "\n")
 	}
 	if err := os.WriteFile(pwPath, []byte(sb.String()), 0o600); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	manifest := map[string]any{"loaded_at": time.Now().UTC().Format(time.RFC3339), "staged": staged, "staff_credentials": len(creds), "balance_variance_vs_old": balanceVariance}
 	mb, _ := json.MarshalIndent(manifest, "", "  ")
 	_ = os.WriteFile(filepath.Join(*derived, "load-manifest.json"), mb, 0o600)
-	fmt.Printf("COMMIT done. staff temp passwords -> %s (0600, gitignored)\n", pwPath)
+	slog.Info("COMMIT done", "staff_temp_passwords_file", pwPath, "mode", "0600, gitignored")
+	return nil
 }

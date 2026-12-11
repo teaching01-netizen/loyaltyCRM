@@ -9,14 +9,12 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 
-	"github.com/warwick/checkin/internal/config"
+	"github.com/warwick/checkin/internal/cmdutil"
 	"github.com/warwick/checkin/internal/httpapi"
 	"github.com/warwick/checkin/internal/qr"
 	"github.com/warwick/checkin/internal/realtime"
@@ -26,7 +24,7 @@ import (
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintf(os.Stderr, "api: %v\n", err)
+		slog.Error("api failed", "err", err)
 		os.Exit(1)
 	}
 }
@@ -37,7 +35,7 @@ func run() error {
 	// .env is a developer convenience; the environment always wins.
 	_ = godotenv.Load(".env")
 
-	cfg, err := config.Load()
+	cfg, err := cmdutil.LoadConfig()
 	if err != nil {
 		return err
 	}
@@ -52,9 +50,11 @@ func run() error {
 	}
 	slog.SetDefault(log)
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := cmdutil.SignalContext()
 	defer stop()
 
+	// The api keeps its tuned pool config; cmdutil.OpenPool (pool defaults)
+	// is for the one-shot tools that previously used pgxpool.New.
 	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("database url: %w", err)
@@ -109,7 +109,7 @@ func run() error {
 	adminSvc := service.NewAdmin(db, ledger)
 
 	deps := httpapi.Deps{
-		Config:     cfg,
+		Config:     &cfg,
 		Log:        log,
 		DB:         db,
 		Auth:       service.NewAuth(store.NewUsers(pool), cfg.SessionIdleTTL, cfg.SessionMaxTTL),

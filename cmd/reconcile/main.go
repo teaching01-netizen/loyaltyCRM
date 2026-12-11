@@ -6,18 +6,18 @@ package main
 import (
 	"context"
 	"flag"
-	"fmt"
+	"log/slog"
 	"os"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/joho/godotenv/autoload"
 
+	"github.com/warwick/checkin/internal/cmdutil"
 	"github.com/warwick/checkin/internal/store"
 )
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintf(os.Stderr, "reconcile: %v\n", err)
+		slog.Error("reconcile failed", "err", err)
 		os.Exit(1)
 	}
 }
@@ -26,13 +26,13 @@ func run() error {
 	fix := flag.Bool("fix", false, "rebuild the disagreeing balances from the ledger")
 	flag.Parse()
 
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		return fmt.Errorf("DATABASE_URL is required")
+	cfg, err := cmdutil.LoadConfig()
+	if err != nil {
+		return err
 	}
 
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := cmdutil.OpenPool(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -46,16 +46,16 @@ func run() error {
 	}
 
 	if len(drift) == 0 {
-		fmt.Println("no drift: every balance equals its ledger")
+		slog.Info("no drift: every balance equals its ledger")
 		return nil
 	}
 
 	for _, d := range drift {
-		fmt.Printf("%s cached %d ledger %d\n", d.WCode, d.Cached, d.Ledger)
+		slog.Info("drift", "wcode", d.WCode, "cached", d.Cached, "ledger", d.Ledger)
 	}
 
 	if !*fix {
-		fmt.Printf("%d students disagree. Run with -fix to rebuild them.\n", len(drift))
+		slog.Info("students disagree", "count", len(drift), "hint", "run with -fix to rebuild them")
 		return nil
 	}
 
@@ -63,6 +63,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("rebuilt %d balances from the ledger\n", n)
+	slog.Info("rebuilt balances", "count", n)
 	return nil
 }
