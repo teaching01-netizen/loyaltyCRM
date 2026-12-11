@@ -49,10 +49,10 @@ func TestMigrationFullSyncGates(t *testing.T) {
 		OldSiteBaseURL: "http://127.0.0.1:1", OldSiteUsername: "a@test.local",
 		OldSitePassword: "secret", Bangkok: loc,
 	}, nil)
-	srv := New(Deps{
+	srv := &Server{
 		Config: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: db, Auth: auth,
 		Migration: mig, Started: time.Now(),
-	})
+	}
 	router := srv.Router()
 	signIn := func(email, pw string) (string, string) {
 		sess, err := auth.SignIn(ctx, email, pw, "127.0.0.1", "fs-test")

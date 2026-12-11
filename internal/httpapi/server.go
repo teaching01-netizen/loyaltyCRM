@@ -16,7 +16,6 @@ import (
 	"github.com/warwick/checkin/internal/config"
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
-	"github.com/warwick/checkin/internal/qr"
 	"github.com/warwick/checkin/internal/realtime"
 	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/webui"
@@ -38,41 +37,6 @@ const (
 // store, handlers only ever ping.
 type dbPinger interface {
 	Ping(ctx context.Context) error
-}
-
-// AdminService is the admin write surface the handlers call, defined
-// here (the consumer) rather than taken as the concrete service type:
-// the facade in service satisfies it, and the handlers below read only
-// these methods.
-type AdminService interface {
-	CreateCourse(ctx context.Context, d service.CourseDraft, actor domain.User) (int64, error)
-	UpdateCourse(ctx context.Context, id int64, d service.CourseDraft, actor domain.User) error
-	SetCourseActive(ctx context.Context, id int64, active bool, actor domain.User) error
-	Enroll(ctx context.Context, courseID int64, studentIDs []uuid.UUID, actor domain.User) (service.EnrollResult, error)
-	Unenroll(ctx context.Context, courseID int64, studentID uuid.UUID, actor domain.User) error
-	EnrolledStudents(ctx context.Context, courseID int64) ([]domain.Student, error)
-	CreateCampaign(ctx context.Context, d service.CampaignDraft, actor domain.User) (int64, error)
-	UpdateCampaign(ctx context.Context, id int64, d service.CampaignDraft, actor domain.User) error
-	Campaigns(ctx context.Context, kind string) ([]domain.Campaign, error)
-	Teachers(ctx context.Context) ([]service.TeacherOption, error)
-	CourseCampaigns(ctx context.Context, courseID int64) (service.CourseCampaignLinks, error)
-	CreateStudent(ctx context.Context, d service.StudentDraft, actor domain.User) (uuid.UUID, error)
-	UpdateStudent(ctx context.Context, id uuid.UUID, d service.StudentDraft, actor domain.User) error
-	Terminate(ctx context.Context, id uuid.UUID, actor domain.User) error
-	Reactivate(ctx context.Context, id uuid.UUID, actor domain.User) error
-	CreateReward(ctx context.Context, d service.RewardDraft, actor domain.User) (int64, error)
-	UpdateReward(ctx context.Context, id int64, d service.RewardDraft, actor domain.User) error
-	Staff(ctx context.Context) ([]service.StaffView, error)
-	Roles(ctx context.Context) ([]domain.Role, error)
-	CreateStaff(ctx context.Context, email, fullName, password string, roleID int64, actor domain.User) (uuid.UUID, error)
-	SetStaffActive(ctx context.Context, id uuid.UUID, active bool, actor domain.User) error
-	SetStaffRole(ctx context.Context, id uuid.UUID, roleID int64, actor domain.User) error
-	SetRolePermissions(ctx context.Context, id int64, permissions []domain.Permission, actor domain.User) (domain.Role, error)
-	CreateRole(ctx context.Context, name string, permissions []domain.Permission, actor domain.User) (domain.Role, error)
-	DeleteRole(ctx context.Context, id int64, actor domain.User) error
-	ResetStaffPassword(ctx context.Context, id uuid.UUID, password string, actor domain.User) error
-	MySessions(ctx context.Context, userID uuid.UUID) ([]service.SessionView, error)
-	RevokeSession(ctx context.Context, userID uuid.UUID, sessionID string) (bool, error)
 }
 
 // MigrationService is the migration surface the handlers call, defined
@@ -277,58 +241,6 @@ type Server struct {
 	Importer      importerSvc
 	Migration     MigrationService
 	Hub           hubSvc
-}
-
-// Deps is what main assembles.
-type Deps struct {
-	Config     *config.Config
-	Log        *slog.Logger
-	DB         dbPinger
-	Auth       *service.Auth
-	Attend     *service.Attendance
-	Points     *service.Points
-	Rewards    *service.Rewards
-	Catalog    *service.Catalog
-	Admin      AdminService
-	Hub        *realtime.Hub
-	QR         *qr.Generator
-	Students   *service.Student
-	Capability *service.Capability
-	Ledger     *service.Ledger
-	Audit      *service.Audit
-	Media      *service.MediaService
-	Importer   *service.Importer
-	Migration  MigrationService
-	Started    time.Time
-}
-
-// New builds the server.
-func New(d Deps) *Server {
-	return &Server{
-		Config:        d.Config,
-		Log:           d.Log,
-		DB:            d.DB,
-		Started:       d.Started,
-		Auth:          d.Auth,
-		Room:          d.Attend.Room,
-		CheckIn:       d.Attend.CheckIn,
-		Absences:      d.Attend.Absences,
-		Points:        d.Points,
-		Rewards:       d.Rewards,
-		Catalog:       d.Catalog,
-		AdminCourses:  d.Admin,
-		AdminStudents: d.Admin,
-		AdminRewards:  d.Admin,
-		AdminStaff:    d.Admin,
-		Students:      d.Students,
-		Capability:    d.Capability,
-		Ledger:        d.Ledger,
-		Audit:         d.Audit,
-		Media:         d.Media,
-		Importer:      d.Importer,
-		Migration:     d.Migration,
-		Hub:           d.Hub,
-	}
 }
 
 // Router assembles the middleware chain and mounts the route tables.

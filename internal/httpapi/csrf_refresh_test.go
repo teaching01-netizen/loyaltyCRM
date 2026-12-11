@@ -42,11 +42,11 @@ func TestStaffCSRFCookieRefreshesFromSession(t *testing.T) {
 	cfg := &config.Config{Env: "dev", BangkokLocation: loc, SessionIdleTTL: time.Hour, SessionMaxTTL: 24 * time.Hour}
 	db := store.New(pool)
 	auth := service.NewAuth(store.NewUsers(pool), cfg.SessionIdleTTL, cfg.SessionMaxTTL)
-	srv := New(Deps{
+	srv := &Server{
 		Config: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: db, Auth: auth,
 		Migration: legacy.New(db, service.MigrationConfig{Bangkok: loc}, nil),
 		Started:   time.Now(),
-	})
+	}
 	router := srv.Router()
 	sess, err := auth.SignIn(ctx, email, "test-password-123", "127.0.0.1", "csrf-test")
 	if err != nil {

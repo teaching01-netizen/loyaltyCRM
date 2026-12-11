@@ -62,7 +62,7 @@ func TestStudentMutationRequiresCSRFToken(t *testing.T) {
 		db.Attendance(), 30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, time.Now)
 	ledger := service.NewLedger(db, db.Points(), db.Attendance(), db.Courses(), db.Rewards(), db.Admin(), db.Students(), db.Attendance(), service.NewEligibility(db.Points(), db.Attendance()), nil)
 	pointsSvc := service.NewPoints(db, db.Points(), db.Presets(), db.Students(), bangkok, ledger)
-	srv := New(Deps{
+	srv := &Server{
 		Config:     cfg,
 		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 		DB:         db,
@@ -70,7 +70,7 @@ func TestStudentMutationRequiresCSRFToken(t *testing.T) {
 		Students:   service.NewStudent(db.Students(), db.Rewards(), db.Attendance(), pointsSvc, db.Courses(), ledger, time.Now),
 		Ledger:     ledger,
 		Started:    time.Now(),
-	})
+	}
 	router := srv.Router()
 
 	do := func(csrf string) *httptest.ResponseRecorder {

@@ -16,12 +16,12 @@ import (
 )
 
 // testRouter builds a router whose handlers are never called: mounting only
-// registers them, so the nil services in Deps are enough. A handler that needed
+// registers them, so the nil services in Server are enough. A handler that needed
 // one to be constructed would fail here, which is the point.
 func testRouter(t *testing.T) chi.Routes {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
-	handler := New(Deps{Config: &config.Config{}, Log: log}).Router()
+	handler := (&Server{Config: &config.Config{}, Log: log}).Router()
 	routes, ok := handler.(chi.Routes)
 	if !ok {
 		t.Fatalf("router is %T, not chi.Routes", handler)
@@ -246,7 +246,7 @@ func TestStaffRoutesWithoutPermissionAreAllowlisted(t *testing.T) {
 // naming the methods that path does accept, derived from the route table.
 func TestMethodNotAllowedSetsAllowHeader(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
-	router := New(Deps{Config: &config.Config{}, Log: log}).Router()
+	router := (&Server{Config: &config.Config{}, Log: log}).Router()
 	cases := []struct {
 		method, path, wantAllow string
 	}{

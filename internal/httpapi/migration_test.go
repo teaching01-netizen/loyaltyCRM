@@ -48,11 +48,11 @@ func TestMigrationExportPermissionAndHeaders(t *testing.T) {
 	cfg := &config.Config{Env: "dev", BangkokLocation: loc, SessionIdleTTL: time.Hour, SessionMaxTTL: 24 * time.Hour}
 	db := store.New(pool)
 	auth := service.NewAuth(store.NewUsers(pool), cfg.SessionIdleTTL, cfg.SessionMaxTTL)
-	srv := New(Deps{
+	srv := &Server{
 		Config: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: db, Auth: auth,
 		Migration: legacy.New(db, service.MigrationConfig{Bangkok: loc}, nil),
 		Started:   time.Now(),
-	})
+	}
 	router := srv.Router()
 
 	signIn := func(email, pw string) (sid, csrf string) {
