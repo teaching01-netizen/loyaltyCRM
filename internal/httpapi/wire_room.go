@@ -10,28 +10,6 @@ import (
 
 // --- Room -----------------------------------------------------------------
 
-type qrResponse struct {
-	Rotation           int16     `json:"rotation"`
-	SVG                string    `json:"svg"`
-	Token              string    `json:"token"`
-	IssuedAt           time.Time `json:"issued_at"`
-	ExpiresAt          time.Time `json:"expires_at"`
-	RotationsRemaining int       `json:"rotations_remaining"`
-	CycleExhausted     bool      `json:"cycle_exhausted"`
-}
-
-func toQR(payload service.QRPayload) qrResponse {
-	return qrResponse{
-		Rotation:           payload.Rotation,
-		SVG:                payload.SVG,
-		Token:              payload.Token,
-		IssuedAt:           payload.IssuedAt,
-		ExpiresAt:          payload.ExpiresAt,
-		RotationsRemaining: payload.RotationsRemaining,
-		CycleExhausted:     payload.CycleExhausted,
-	}
-}
-
 type rosterResponse struct {
 	StudentID     uuid.UUID  `json:"student_id"`
 	WCode         string     `json:"wcode"`
@@ -48,9 +26,9 @@ type rosterResponse struct {
 }
 
 type roomResponse struct {
-	Session sessionResponse  `json:"session"`
-	QR      qrResponse       `json:"qr"`
-	Roster  []rosterResponse `json:"roster"`
+	Session sessionResponse   `json:"session"`
+	QR      service.QRPayload `json:"qr"`
+	Roster  []rosterResponse  `json:"roster"`
 }
 
 func toRoom(room service.RoomView) roomResponse {
@@ -71,7 +49,7 @@ func toRoom(room service.RoomView) roomResponse {
 			CanAward:      e.CanAward,
 		})
 	}
-	return roomResponse{Session: toSession(room.Session), QR: toQR(room.QR), Roster: roster}
+	return roomResponse{Session: toSession(room.Session), QR: room.QR, Roster: roster}
 }
 
 // --- Absences -------------------------------------------------------------

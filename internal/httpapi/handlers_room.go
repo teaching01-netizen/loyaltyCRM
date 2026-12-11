@@ -75,7 +75,7 @@ func (s *Server) handleRotateQR(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toQR(payload))
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleRestartQR(w http.ResponseWriter, r *http.Request) {
@@ -91,7 +91,7 @@ func (s *Server) handleRestartQR(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toQR(payload))
+	writeJSON(w, http.StatusOK, payload)
 }
 
 // handleStream is the SSE endpoint. It never returns a problem body: once the

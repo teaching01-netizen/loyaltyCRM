@@ -70,16 +70,16 @@ func TestWireGoldenZeroValues(t *testing.T) {
 		{"courseCampaignsResponse", courseCampaignsResponse{}, `{"other_campaign_ids":null}`},
 		{"courseListResponse", courseListResponse{}, `{"courses":null,"total":0,"truncated":false}`},
 		{"courseDetailResponse", courseDetailResponse{}, `{"course_id":0,"name":"","detail":"","image_url":"","cycle_start":"","cycle_end":"","cycle_state":"","teacher":"","enrolled":0,"limit_participation_points":null,"sessions":null}`},
-		{"migrationEntityCount", migrationEntityCount{}, `{"entity":"","total":0,"new_count":0,"changed_count":0,"conflict_count":0,"quarantined_count":0}`},
-		{"migrationQuarantineRow", migrationQuarantineRow{}, `{"entity":"","key":"","reason":""}`},
-		{"harvestStatsBody", harvestStatsBody{}, `{"requests":0,"retries":0,"cache_hits":0,"details_fetched":0,"media_fetched":0,"media_cache_hits":0,"deleted_keys":0,"elapsed_seconds":0}`},
-		{"migrationReportBody", migrationReportBody{}, `{"entities":null,"quarantine":null}`},
-		{"migrationUploadResponse", migrationUploadResponse{}, `{"upload_id":"","entities":null,"quarantine":null}`},
-		{"migrationApplyEntity", migrationApplyEntity{}, `{"entity":"","applied":0,"failed":false}`},
-		{"migrationApplyResponse", migrationApplyResponse{}, `{"batch_id":0,"entities":null,"failures":null}`},
+		{"service.EntityDiffView", service.EntityDiffView{}, `{"entity":"","total":0,"new_count":0,"changed_count":0,"conflict_count":0,"quarantined_count":0}`},
+		{"service.QuarantineView", service.QuarantineView{}, `{"entity":"","key":"","reason":""}`},
+		{"service.HarvestStatsView", service.HarvestStatsView{}, `{"requests":0,"retries":0,"cache_hits":0,"details_fetched":0,"media_fetched":0,"media_cache_hits":0,"deleted_keys":0,"elapsed_seconds":0}`},
+		{"service.SyncReportView", service.SyncReportView{}, `{"entities":null,"quarantine":null}`},
+		{"service.UploadReportView", service.UploadReportView{}, `{"upload_id":"","entities":null,"quarantine":null}`},
+		{"service.ApplyEntityView", service.ApplyEntityView{}, `{"entity":"","applied":0,"failed":false}`},
+		{"service.ApplyResultView", service.ApplyResultView{}, `{"batch_id":0,"entities":null,"failures":null}`},
 		{"syncStartResponse", syncStartResponse{}, `{"job_id":0,"status":""}`},
 		{"syncJobResponse", syncJobResponse{}, `{"job_id":0,"kind":"","status":"","stage":"","started_at":` + gt0 + `,"finished_at":null,"error":"","report":null}`},
-		{"migrationJobRow", migrationJobRow{}, `{"kind":"","id":0,"status":"","actor_name":"","at":` + gt0 + `,"summary":""}`},
+		{"service.JobHistoryView", service.JobHistoryView{}, `{"kind":"","id":0,"status":"","actor_name":"","at":` + gt0 + `,"summary":""}`},
 		{"migrationJobsResponse", migrationJobsResponse{}, `{"jobs":null,"sync_configured":false,"rebuild_configured":false}`},
 		{"awardResponse", awardResponse{}, `{"student_id":` + gz + `,"points":0,"balance":0}`},
 		{"balanceResponse", balanceResponse{}, `{"balance":0}`},
@@ -104,7 +104,7 @@ func TestWireGoldenZeroValues(t *testing.T) {
 		{"createdReward", createdReward{}, `{"reward_id":0}`},
 		{"createdStaff", createdStaff{}, `{"user_id":` + gz + `}`},
 		{"enrolledResponse", enrolledResponse{}, `{"added":0,"awarded":0,"award_failures":null}`},
-		{"qrResponse", qrResponse{}, qrZero},
+		{"service.QRPayload", service.QRPayload{}, qrZero},
 		{"rosterResponse", rosterResponse{}, `{"student_id":` + gz + `,"wcode":"","full_name":"","checked_in":false,"points_awarded":0,"can_award":false}`},
 		{"roomResponse", roomResponse{}, `{"session":` + sessionZero + `,"qr":` + qrZero + `,"roster":null}`},
 		{"absenceRow", absenceRow{}, `{"student_id":` + gz + `,"wcode":"","full_name":""}`},
@@ -134,14 +134,6 @@ func TestWireGoldenZeroValues(t *testing.T) {
 		{"checkInStudent", checkInStudent{}, `{"wcode":"","full_name":""}`},
 		{"mediaResponse", mediaResponse{}, `{"id":` + gz + `,"url":"","content_type":"","byte_size":0}`},
 		{"problem", problem{}, `{"type":"","title":"","status":0,"code":"","detail":""}`},
-		{"service.QRPayload", service.QRPayload{}, qrZero},
-		{"service.EntityDiffView", service.EntityDiffView{}, `{"entity":"","total":0,"new_count":0,"changed_count":0,"conflict_count":0,"quarantined_count":0}`},
-		{"service.QuarantineView", service.QuarantineView{}, `{"entity":"","key":"","reason":""}`},
-		{"service.HarvestStatsView", service.HarvestStatsView{}, `{"requests":0,"retries":0,"cache_hits":0,"details_fetched":0,"media_fetched":0,"media_cache_hits":0,"deleted_keys":0,"elapsed_seconds":0}`},
-		{"service.SyncReportView", service.SyncReportView{}, `{"entities":null,"quarantine":null}`},
-		{"service.UploadReportView", service.UploadReportView{}, `{"upload_id":"","entities":null,"quarantine":null}`},
-		{"service.ApplyEntityView", service.ApplyEntityView{}, `{"entity":"","applied":0,"failed":false}`},
-		{"service.ApplyResultView", service.ApplyResultView{}, `{"batch_id":0,"entities":null,"failures":null}`},
 	}
 
 	for _, c := range cases {
@@ -206,12 +198,12 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 	sess := sessionResponse{SessionID: 11, CourseID: 12, Seq: 2, Name: "S", Status: domain.StatusLive, StartsAt: timep(t1), EndsAt: timep(t2), Enrolled: 30, CheckedIn: 10, Campaign: camp, LimitPoints: i32p(5)}
 	course := courseResponse{CourseID: 1, Name: "Math", Detail: "D", ImageURL: "/i.png", CycleStart: "2026-01-01", CycleEnd: "2026-03-01", CycleState: domain.CycleInCycle, Enrolled: 20, IsActive: true, Teacher: "T", TeacherID: &uid, LiveSession: i64p(9), NextSession: i64p(10), LimitPoints: i32p(4)}
 	teacher := teacherRow{UserID: uid, FullName: "Teach"}
-	entCount := migrationEntityCount{Entity: "students", Total: 10, New: 1, Changed: 2, Conflict: 3, Quarantined: 4}
-	quar := migrationQuarantineRow{Entity: "students", Key: "k1", Reason: "bad"}
-	harvest := harvestStatsBody{Requests: 1, Retries: 2, CacheHits: 3, DetailsFetched: 4, MediaFetched: 5, MediaCacheHits: 6, DeletedKeys: 7, ElapsedSeconds: 8}
-	report := migrationReportBody{Entities: []migrationEntityCount{entCount}, Quarantine: []migrationQuarantineRow{quar}, Summary: "sum", Harvest: &harvest}
-	applyEnt := migrationApplyEntity{Entity: "students", Applied: 12, Failed: true}
-	jobRow := migrationJobRow{Kind: "sync", ID: 8, Status: "completed", ActorName: "Act", At: t1, Summary: "sum"}
+	entCount := service.EntityDiffView{Entity: "students", Total: 10, New: 1, Changed: 2, Conflict: 3, Quarantined: 4}
+	quar := service.QuarantineView{Entity: "students", Key: "k1", Reason: "bad"}
+	harvest := service.HarvestStatsView{Requests: 1, Retries: 2, CacheHits: 3, DetailsFetched: 4, MediaFetched: 5, MediaCacheHits: 6, DeletedKeys: 7, ElapsedSeconds: 8}
+	report := service.SyncReportView{Entities: []service.EntityDiffView{entCount}, Quarantine: []service.QuarantineView{quar}, Summary: "sum", Harvest: &harvest}
+	applyEnt := service.ApplyEntityView{Entity: "students", Applied: 12, Failed: true}
+	jobRow := service.JobHistoryView{Kind: "sync", ID: 8, Status: "completed", ActorName: "Act", At: t1, Summary: "sum"}
 	ledgerOne := ledgerRow{EntryID: 1, StudentID: uid, Points: 5, Origin: domain.OriginClass, CampaignID: i64p(7), CampaignName: "Camp", CourseID: i64p(2), CourseName: "Math", SessionID: i64p(3), RewardID: i64p(4), RedemptionID: i64p(5), RewardName: "R", Description: "desc", CorrectsEntryID: i64p(6), ActorID: &uid, ActorName: "Act", At: t1}
 	movementOne := movementRow{EntryID: 1, StudentID: uid, WCode: "W1", FullName: "Stu", Points: 5, Origin: "class", CampaignID: i64p(7), CampaignName: "Camp", CourseID: i64p(2), CourseName: "Math", Description: "d", Adjusted: true, ActorName: "Act", CreatedAt: t1}
 	preset := presetRow{PresetID: 1, Reason: "r", Points: 5, IsActive: true, CreatedAt: "2026-01-02"}
@@ -220,7 +212,7 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 	redReward := redemptionReward{RewardID: 1, Name: "R", ImageURL: "/r.png"}
 	redemption := redemptionRow{RedemptionID: 1, At: t1, Student: redStudent, Reward: redReward, Points: 100, Status: domain.RedemptionAwaiting, AgeHours: 5, Reason: "why"}
 	bulk := bulkFailure{ID: "x1", Code: "not_found", Detail: "gone"}
-	qr := qrResponse{Rotation: 3, SVG: "svg-body", Token: "tok", IssuedAt: t1, ExpiresAt: t2, RotationsRemaining: 4, CycleExhausted: true}
+	qr := service.QRPayload{Rotation: 3, SVG: "svg-body", Token: "tok", IssuedAt: t1, ExpiresAt: t2, RotationsRemaining: 4, CycleExhausted: true}
 	roster := rosterResponse{StudentID: uid, WCode: "W1", FullName: "Stu", Nickname: "Nick", School: "School", AvatarURL: "/a.png", CheckedIn: true, CheckedInAt: timep(t1), Source: "qr", AddedBy: "Act", PointsAwarded: 5, CanAward: true}
 	absence := absenceRow{StudentID: uid, WCode: "W1", FullName: "Stu", School: "School", Note: "n", NoteBy: "Act", NotedAt: timep(t1)}
 	studentReward := studentRewardRow{RewardID: 1, Name: "R", Description: "D", ImageURL: "/r.png", Points: 100, EndsOn: "2026-12-31", Redeemed: true}
@@ -266,17 +258,17 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 		{"courseCampaignsResponse", courseCampaignsResponse{AttendanceCampaignID: i64p(1), EnrollmentCampaignID: i64p(2), OtherCampaignIDs: []int64{3, 4}}, `{"attendance_campaign_id":1,"enrollment_campaign_id":2,"other_campaign_ids":[3,4]}`},
 		{"courseListResponse", courseListResponse{Courses: []courseResponse{course}, Total: 1}, `{"courses":[` + courseJSON + `],"total":1,"truncated":false}`},
 		{"courseDetailResponse", courseDetailResponse{CourseID: 1, Name: "Math", Detail: "D", ImageURL: "/i.png", CycleStart: "2026-01-01", CycleEnd: "2026-03-01", CycleState: domain.CycleInCycle, Teacher: "T", TeacherID: &uid, Enrolled: 20, LimitPoints: i32p(6), Sessions: []sessionResponse{sess}}, `{"course_id":1,"name":"Math","detail":"D","image_url":"/i.png","cycle_start":"2026-01-01","cycle_end":"2026-03-01","cycle_state":"in_cycle","teacher":"T","teacher_id":` + u1 + `,"enrolled":20,"limit_participation_points":6,"sessions":[` + sessionJSON + `]}`},
-		{"migrationEntityCount", entCount, entityCountJSON},
-		{"migrationQuarantineRow", quar, quarantineJSON},
-		{"harvestStatsBody", harvest, harvestJSON},
-		{"migrationReportBody", report, reportJSON},
-		{"migrationUploadResponse", migrationUploadResponse{UploadID: "up1", Entities: []migrationEntityCount{entCount}, Quarantine: []migrationQuarantineRow{quar}}, `{"upload_id":"up1","entities":[` + entityCountJSON + `],"quarantine":[` + quarantineJSON + `]}`},
-		{"migrationApplyEntity", applyEnt, applyEntityJSON},
-		{"migrationApplyResponse", migrationApplyResponse{BatchID: 5, Entities: []migrationApplyEntity{applyEnt}, Failures: []string{"f1"}}, `{"batch_id":5,"entities":[` + applyEntityJSON + `],"failures":["f1"]}`},
+		{"service.EntityDiffView", entCount, entityCountJSON},
+		{"service.QuarantineView", quar, quarantineJSON},
+		{"service.HarvestStatsView", harvest, harvestJSON},
+		{"service.SyncReportView", report, reportJSON},
+		{"service.ApplyEntityView", applyEnt, applyEntityJSON},
+		{"service.UploadReportView", service.UploadReportView{UploadID: "up1", Entities: []service.EntityDiffView{entCount}, Quarantine: []service.QuarantineView{quar}}, `{"upload_id":"up1","entities":[` + entityCountJSON + `],"quarantine":[` + quarantineJSON + `]}`},
+		{"service.ApplyResultView", service.ApplyResultView{BatchID: 5, Entities: []service.ApplyEntityView{applyEnt}, Failures: []string{"f1"}}, `{"batch_id":5,"entities":[` + applyEntityJSON + `],"failures":["f1"]}`},
 		{"syncStartResponse", syncStartResponse{JobID: 8, Status: "running"}, `{"job_id":8,"status":"running"}`},
 		{"syncJobResponse", syncJobResponse{JobID: 8, Kind: "sync", Status: "completed", Stage: "done", StartedAt: t1, FinishedAt: timep(t2), Report: &report}, `{"job_id":8,"kind":"sync","status":"completed","stage":"done","started_at":` + ts1 + `,"finished_at":` + ts2 + `,"error":"","report":` + reportJSON + `}`},
-		{"migrationJobRow", jobRow, jobRowJSON},
-		{"migrationJobsResponse", migrationJobsResponse{Jobs: []migrationJobRow{jobRow}, SyncConfigured: true}, `{"jobs":[` + jobRowJSON + `],"sync_configured":true,"rebuild_configured":false}`},
+		{"service.JobHistoryView", jobRow, jobRowJSON},
+		{"migrationJobsResponse", migrationJobsResponse{Jobs: []service.JobHistoryView{jobRow}, SyncConfigured: true}, `{"jobs":[` + jobRowJSON + `],"sync_configured":true,"rebuild_configured":false}`},
 		{"awardResponse", awardResponse{StudentID: uid, Points: 5, Balance: 90}, `{"student_id":` + u1 + `,"points":5,"balance":90}`},
 		{"balanceResponse", balanceResponse{Balance: 90}, `{"balance":90}`},
 		{"ledgerRow", ledgerOne, ledgerJSON},
@@ -302,7 +294,7 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 		{"createdReward", createdReward{RewardID: 3}, `{"reward_id":3}`},
 		{"createdStaff", createdStaff{UserID: uid}, `{"user_id":` + u1 + `}`},
 		{"enrolledResponse", enrolledResponse{Added: 2, Awarded: 1, AwardFailures: []bulkFailure{bulk}}, `{"added":2,"awarded":1,"award_failures":[` + bulkJSON + `]}`},
-		{"qrResponse", qr, qrJSON},
+		{"service.QRPayload", qr, qrJSON},
 		{"rosterResponse", roster, rosterJSON},
 		{"roomResponse", roomResponse{Session: sess, QR: qr, Roster: []rosterResponse{roster}}, `{"session":` + sessionJSON + `,"qr":` + qrJSON + `,"roster":[` + rosterJSON + `]}`},
 		{"absenceRow", absence, absenceJSON},
@@ -336,15 +328,6 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 		{"checkInStudent", checkInStudent{WCode: "W1", FullName: "Stu"}, `{"wcode":"W1","full_name":"Stu"}`},
 		{"mediaResponse", mediaResponse{ID: uid, URL: "/m.png", ContentType: "image/png", ByteSize: 123}, `{"id":` + u1 + `,"url":"/m.png","content_type":"image/png","byte_size":123}`},
 		{"problem", problem{Type: "about:blank", Title: "Not found", Status: 404, Code: "not_found", Detail: "gone", Instance: "/x", Fields: map[string]string{"wcode": "bad"}}, `{"type":"about:blank","title":"Not found","status":404,"code":"not_found","detail":"gone","instance":"/x","fields":{"wcode":"bad"}}`},
-		{"service.QRPayload", service.QRPayload{Rotation: 3, SVG: "svg-body", Token: "tok", IssuedAt: t1, ExpiresAt: t2, RotationsRemaining: 4, CycleExhausted: true}, qrJSON},
-		{"service.EntityDiffView", service.EntityDiffView{Entity: "students", Total: 10, New: 1, Changed: 2, Conflict: 3, Quarantined: 4}, entityCountJSON},
-		{"service.QuarantineView", service.QuarantineView{Entity: "students", Key: "k1", Reason: "bad"}, quarantineJSON},
-		{"service.HarvestStatsView", service.HarvestStatsView{Requests: 1, Retries: 2, CacheHits: 3, DetailsFetched: 4, MediaFetched: 5, MediaCacheHits: 6, DeletedKeys: 7, ElapsedSeconds: 8}, harvestJSON},
-		{"service.SyncReportView", service.SyncReportView{Entities: []service.EntityDiffView{{Entity: "students", Total: 10, New: 1, Changed: 2, Conflict: 3, Quarantined: 4}}, Quarantine: []service.QuarantineView{{Entity: "students", Key: "k1", Reason: "bad"}}, Summary: "sum", Harvest: &service.HarvestStatsView{Requests: 1, Retries: 2, CacheHits: 3, DetailsFetched: 4, MediaFetched: 5, MediaCacheHits: 6, DeletedKeys: 7, ElapsedSeconds: 8}}, reportJSON},
-		{"service.UploadReportView", service.UploadReportView{UploadID: "up1", Entities: []service.EntityDiffView{{Entity: "students", Total: 10, New: 1, Changed: 2, Conflict: 3, Quarantined: 4}}, Quarantine: []service.QuarantineView{{Entity: "students", Key: "k1", Reason: "bad"}}}, `{"upload_id":"up1","entities":[` + entityCountJSON + `],"quarantine":[` + quarantineJSON + `]}`},
-		{"service.ApplyEntityView", service.ApplyEntityView{Entity: "students", Applied: 12, Failed: true}, applyEntityJSON},
-		{"service.ApplyResultView", service.ApplyResultView{BatchID: 5, Entities: []service.ApplyEntityView{{Entity: "students", Applied: 12, Failed: true}}, Failures: []string{"f1"}}, `{"batch_id":5,"entities":[` + applyEntityJSON + `],"failures":["f1"]}`},
-		{"service.JobHistoryView via migrationJobRow twin", jobRow, jobRowJSON},
 	}
 
 	for _, c := range cases {
@@ -384,8 +367,8 @@ func TestWireGoldenTransforms(t *testing.T) {
 		{"toSyncJob nil report", toSyncJob(service.SyncJobView{ID: 8, Kind: "sync", Status: "running", Stage: "syncing", StartedAt: t1}), `{"job_id":8,"kind":"sync","status":"running","stage":"syncing","started_at":"2026-01-02T03:04:05Z","finished_at":null,"error":"","report":null}`},
 		{"toSyncJob report nil slices become []", toSyncJob(service.SyncJobView{ID: 8, Kind: "sync", Status: "completed", Stage: "done", StartedAt: t1, Report: &service.SyncReportView{}}), `{"job_id":8,"kind":"sync","status":"completed","stage":"done","started_at":"2026-01-02T03:04:05Z","finished_at":null,"error":"","report":{"entities":[],"quarantine":[]}}`},
 		{"toMigrationJobs nil rows become []", toMigrationJobs(nil, true, false), `{"jobs":[],"sync_configured":true,"rebuild_configured":false}`},
-		{"toMigrationApply nil failures become []", toMigrationApply(service.ApplyResultView{BatchID: 5}), `{"batch_id":5,"entities":[],"failures":[]}`},
-		{"toMigrationUpload nil slices become []", toMigrationUpload(service.UploadReportView{UploadID: "up1"}), `{"upload_id":"up1","entities":[],"quarantine":[]}`},
+		{"apply result production-shaped (finishApply Failures guarantee)", service.ApplyResultView{BatchID: 5, Entities: []service.ApplyEntityView{}, Failures: []string{}}, `{"batch_id":5,"entities":[],"failures":[]}`},
+		{"upload report production-shaped (diffReport non-nil guarantee)", service.UploadReportView{UploadID: "up1", Entities: []service.EntityDiffView{}, Quarantine: []service.QuarantineView{}}, `{"upload_id":"up1","entities":[],"quarantine":[]}`},
 		{"toHome empty", toHome(service.Home{}), `{"student":{"student_id":"00000000-0000-0000-0000-000000000000","wcode":"","full_name":"","nickname":"","school":"","balance":0},"classes":[],"courses":[]}`},
 		{"toStudentCourseDetail nil sessions become []", toStudentCourseDetail(service.CourseDetail{}), `{"course":{"course_id":0,"course_name":"","teacher_name":"","starts_on":"0001-01-01","ends_on":"0001-01-01","detail":"","image_url":""},"progress":{"attended":0,"held":0,"points_earned":0,"upcoming":0},"sessions":[]}`},
 		{"toRewards nil become []", toRewards(nil), `{"rewards":[]}`},

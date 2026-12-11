@@ -131,10 +131,10 @@ type SyncJobView struct {
 }
 
 type JobHistoryView struct {
-	Kind      string
-	ID        int64
-	Status    string
-	ActorName string
-	At        time.Time
-	Summary   string
+	Kind      string    `json:"kind"`
+	ID        int64     `json:"id"`
+	Status    string    `json:"status"`
+	ActorName string    `json:"actor_name"`
+	At        time.Time `json:"at"`
+	Summary   string    `json:"summary"`
 }
