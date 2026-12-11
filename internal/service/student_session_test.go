@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -34,7 +35,9 @@ func (c *testClock) now() time.Time { return c.at }
 func sessionService(t *testing.T, pool *pgxpool.Pool, clock *testClock) *Student {
 	t.Helper()
 	db := store.New(pool)
-	return NewStudent(db.Students(), db.Rewards(), db.Attendance(), db.Points(), db.Courses(), testLedger(db, nil), clock.now)
+	ledger := testLedger(db, nil)
+	points := NewPoints(db, db.Points(), db.Presets(), db.Students(), timeBangkok(t), ledger)
+	return NewStudent(db.Students(), db.Rewards(), db.Attendance(), points, db.Courses(), ledger, clock.now)
 }
 
 // capabilityService wires the Capability module with the fake clock injected
@@ -590,5 +593,68 @@ func TestResolveDoesNotRenewFreshLogin(t *testing.T) {
 	}
 	if !after.Equal(before) {
 		t.Fatalf("fresh login expiry moved without renewal: %s -> %s", before, after)
+	}
+}
+
+// meTestPoints records what Me passed it and answers canned month entries.
+type meTestPoints struct {
+	gotID    uuid.UUID
+	gotMonth string
+	out      MonthEntries
+	err      error
+}
+
+func (f *meTestPoints) EntriesForMonth(_ context.Context, id uuid.UUID, month string) (MonthEntries, error) {
+	f.gotID, f.gotMonth = id, month
+	return f.out, f.err
+}
+
+type meTestRewards struct{}
+
+func (meTestRewards) MyBag(context.Context, uuid.UUID) ([]store.RedemptionRow, error) {
+	return nil, nil
+}
+
+func (meTestRewards) RewardsForStudent(context.Context, uuid.UUID, time.Time) ([]store.StudentReward, error) {
+	return nil, nil
+}
+
+// Me must not compute the month window itself: the month string goes to
+// Points verbatim, and Profile's month fields come from Points' answer.
+func TestMePassesMonthToPointsVerbatim(t *testing.T) {
+	id := uuid.New()
+	fake := &meTestPoints{out: MonthEntries{
+		Month:   "2026-04",
+		Months:  []string{"2026-04", "2026-03"},
+		Entries: []domain.LedgerEntry{{Points: 5}},
+	}}
+	svc := &Student{points: fake, rewards: meTestRewards{}}
+	profile, err := svc.Me(context.Background(), domain.Student{ID: id}, "2026-03", nil)
+	if err != nil {
+		t.Fatalf("Me: %v", err)
+	}
+	if fake.gotID != id || fake.gotMonth != "2026-03" {
+		t.Fatalf("Points got (%s, %q), want (%s, %q)", fake.gotID, fake.gotMonth, id, "2026-03")
+	}
+	if profile.Month != fake.out.Month || len(profile.Months) != 2 || profile.Months[0] != "2026-04" {
+		t.Fatalf("profile month window: got month=%q months=%v, want Points' %q", profile.Month, profile.Months, fake.out.Month)
+	}
+	if len(profile.Entries) != 1 || profile.Entries[0].Points != 5 {
+		t.Fatalf("profile entries: got %+v, want Points' one 5-point entry", profile.Entries)
+	}
+}
+
+// An invalid month must stay a field validation all the way out of Me,
+// not be re-wrapped as an internal error.
+func TestMeReturnsPointsMonthErrorUnwrapped(t *testing.T) {
+	want := errs.FieldValidation("month", "That month is not valid.")
+	svc := &Student{points: &meTestPoints{err: want}, rewards: meTestRewards{}}
+	_, err := svc.Me(context.Background(), domain.Student{ID: uuid.New()}, "bogus", nil)
+	if err != error(want) {
+		t.Fatalf("Me error: got %v, want Points' error returned as-is (%v)", err, want)
+	}
+	var e *errs.Error
+	if !errors.As(err, &e) || e.Code != errs.CodeValidation {
+		t.Fatalf("Me error code: got %v, want VALIDATION", err)
 	}
 }

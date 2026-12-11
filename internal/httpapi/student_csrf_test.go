@@ -54,15 +54,21 @@ func TestStudentMutationRequiresCSRFToken(t *testing.T) {
 
 	db := store.New(pool)
 	cfg := &config.Config{Env: "dev"}
+	bangkok, err := time.LoadLocation("Asia/Bangkok")
+	if err != nil {
+		t.Fatalf("location: %v", err)
+	}
 	capability := service.NewCapability(db.Students(), db.StudentSessions(), db.Courses(), qr.New(make([]byte, 32), 45*time.Second),
 		db.Attendance(), 30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, time.Now)
+	ledger := service.NewLedger(db, db.Points(), db.Attendance(), db.Courses(), db.Rewards(), db.Admin(), db.Students(), service.NewEligibility(db.Points(), db.Attendance()), nil)
+	pointsSvc := service.NewPoints(db, db.Points(), db.Presets(), db.Students(), bangkok, ledger)
 	srv := New(Deps{
 		Config:     cfg,
 		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 		DB:         db,
 		Capability: capability,
-		Students:   service.NewStudent(db.Students(), db.Rewards(), db.Attendance(), db.Points(), db.Courses(), service.NewLedger(db, db.Points(), db.Attendance(), db.Courses(), db.Rewards(), db.Admin(), db.Students(), service.NewEligibility(db.Points(), db.Attendance()), nil), time.Now),
-		Ledger:     service.NewLedger(db, db.Points(), db.Attendance(), db.Courses(), db.Rewards(), db.Admin(), db.Students(), service.NewEligibility(db.Points(), db.Attendance()), nil),
+		Students:   service.NewStudent(db.Students(), db.Rewards(), db.Attendance(), pointsSvc, db.Courses(), ledger, time.Now),
+		Ledger:     ledger,
 		Started:    time.Now(),
 	})
 	router := srv.Router()

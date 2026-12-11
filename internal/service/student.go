@@ -39,7 +39,7 @@ type studentAttendance interface {
 }
 
 type studentPoints interface {
-	LedgerMonth(ctx context.Context, studentID uuid.UUID, from, to time.Time) ([]domain.LedgerEntry, error)
+	EntriesForMonth(ctx context.Context, studentID uuid.UUID, month string) (MonthEntries, error)
 }
 
 type studentCourses interface {
@@ -462,28 +462,20 @@ type SessionState struct {
 // pointed at, already resolved by the Capability module (nil for the signed-in
 // bag, which belongs to the student, not to a code a teacher projected).
 func (s *Student) Me(ctx context.Context, student domain.Student, month string, session *domain.Session) (Profile, error) {
-	now := s.now()
-	if month == "" {
-		month = now.Format("2006-01")
-	}
-	parsed, ok := domain.ParseMonth(month)
-	if !ok {
-		return Profile{}, errs.FieldValidation("month", "That month is not valid.")
-	}
-
-	from, to := domain.MonthRange(parsed.Year(), parsed.Month(), now.Location())
 	// The month's entries and the bag are independent reads; fetching them
 	// concurrently halves this profile's serial latency when the database
 	// is not next door. Each error var is written by one goroutine and read
-	// after Wait, so no lock is needed.
-	var entries []domain.LedgerEntry
+	// after Wait, so no lock is needed. Points owns the month window: the
+	// month string goes through verbatim and its errors come back as-is
+	// (an invalid month stays a field validation, never a 500).
+	var monthEntries MonthEntries
 	var bagRows []store.RedemptionRow
 	var entriesErr, bagErr error
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		entries, entriesErr = s.points.LedgerMonth(ctx, student.ID, from, to)
+		monthEntries, entriesErr = s.points.EntriesForMonth(ctx, student.ID, month)
 	}()
 	go func() {
 		defer wg.Done()
@@ -491,7 +483,7 @@ func (s *Student) Me(ctx context.Context, student domain.Student, month string, 
 	}()
 	wg.Wait()
 	if entriesErr != nil {
-		return Profile{}, errs.Internal(entriesErr)
+		return Profile{}, entriesErr
 	}
 	if bagErr != nil {
 		return Profile{}, errs.Internal(bagErr)
@@ -529,9 +521,9 @@ func (s *Student) Me(ctx context.Context, student domain.Student, month string, 
 
 	return Profile{
 		Student: student,
-		Months:  domain.RecentMonths(now, 6),
-		Month:   month,
-		Entries: entries,
+		Months:  monthEntries.Months,
+		Month:   monthEntries.Month,
+		Entries: monthEntries.Entries,
 		Bag:     bag,
 		You:     you,
 	}, nil
