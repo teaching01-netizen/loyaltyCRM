@@ -57,7 +57,7 @@ var clientTypes = []clientType{
 	{sessionRow{}, "MySession"},
 	{ledgerRow{}, "LedgerEntry"},
 	{bulkFailure{}, "BulkFailure"},
-	{staffRow{}, "StaffRow"},
+	{service.StaffView{}, "StaffRow"},
 	{movementRow{}, "MovementEntry"},
 	{presetRow{}, "AdjustmentPreset"},
 	{mediaResponse{}, "MediaUpload"},

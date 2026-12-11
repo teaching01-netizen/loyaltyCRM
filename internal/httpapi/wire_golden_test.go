@@ -58,7 +58,7 @@ func TestWireGoldenZeroValues(t *testing.T) {
 		{"auditActionsResponse", auditActionsResponse{}, `{"actions":null}`},
 		{"roleResponse", roleResponse{}, `{"role_id":0,"name":"","permissions":null}`},
 		{"roleListResponse", roleListResponse{}, `{"roles":null,"all_permissions":null}`},
-		{"staffRow", staffRow{}, `{"user_id":` + gz + `,"email":"","full_name":"","role_id":0,"role":"","permissions":null,"is_active":false,"created_at":` + gt0 + `}`},
+		{"service.StaffView", service.StaffView{}, `{"user_id":` + gz + `,"email":"","full_name":"","role_id":0,"role":"","permissions":null,"is_active":false,"created_at":` + gt0 + `}`},
 		{"staffListResponse", staffListResponse{}, `{"staff":null,"roles":null}`},
 		{"sessionRow", sessionRow{}, `{"session_id":"","ip":"","user_agent":"","created_at":` + gt0 + `,"last_seen_at":` + gt0 + `,"expires_at":` + gt0 + `,"this_session":false}`},
 		{"mySessionsResponse", mySessionsResponse{}, `{"sessions":null}`},
@@ -229,7 +229,7 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 	chkPoints := service.AwardedPoints{Awarded: 5, Balance: 90, CampaignName: "Camp"}
 	stuResp := studentResponse{StudentID: uid, WCode: "W1", FullName: "Stu", FirstNameEN: "Stu", LastNameEN: "L", Nickname: "Nick", School: "School", AvatarURL: "/a.png", Phone: "111", ParentPhone: "222", IsActive: true, Balance: 90}
 	auditOne := auditRow{EntryID: 9, ActorID: &uid, ActorName: "Act", Action: "x", Entity: "user", EntityID: "e1", Before: map[string]any{"a": float64(1)}, After: map[string]any{"x": true}, At: t1}
-	staffOne := staffRow{UserID: uid, Email: "a@b.c", FullName: "A", RoleID: 3, Role: "Teacher", Permissions: []domain.Permission{"home"}, IsActive: true, CreatedAt: t1}
+	staffOne := service.StaffView{ID: uid, Email: "a@b.c", FullName: "A", RoleID: 3, RoleName: "Teacher", Permissions: []domain.Permission{"home"}, IsActive: true, CreatedAt: t1}
 	sessionRowOne := sessionRow{SessionID: "s1", IP: "127.0.0.1", UserAgent: "ua", CreatedAt: t1, LastSeenAt: t1, ExpiresAt: t2, ThisSession: true}
 
 	cases := []struct {
@@ -245,8 +245,8 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 		{"auditActionsResponse", auditActionsResponse{Actions: []string{"a", "b"}}, `{"actions":["a","b"]}`},
 		{"roleResponse", role, roleJSON},
 		{"roleListResponse", roleListResponse{Roles: []roleResponse{role}, AllPermissions: []domain.Permission{"home", "course"}}, `{"roles":[` + roleJSON + `],"all_permissions":["home","course"]}`},
-		{"staffRow", staffOne, staffJSON},
-		{"staffListResponse", staffListResponse{Staff: []staffRow{staffOne}, Roles: []roleResponse{role}}, `{"staff":[` + staffJSON + `],"roles":[` + roleJSON + `]}`},
+		{"service.StaffView", staffOne, staffJSON},
+		{"staffListResponse", staffListResponse{Staff: []service.StaffView{staffOne}, Roles: []roleResponse{role}}, `{"staff":[` + staffJSON + `],"roles":[` + roleJSON + `]}`},
 		{"sessionRow", sessionRowOne, sessionRowJSON},
 		{"mySessionsResponse", mySessionsResponse{Sessions: []sessionRow{sessionRowOne}}, `{"sessions":[` + sessionRowJSON + `]}`},
 		{"sessionResponse", sess, sessionJSON},
