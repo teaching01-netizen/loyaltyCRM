@@ -187,17 +187,11 @@ type checkInInfoResponse struct {
 	Student     *studentRow `json:"student"`
 }
 
-type checkInPoints struct {
-	Awarded      int32  `json:"awarded"`
-	Balance      int32  `json:"balance"`
-	CampaignName string `json:"campaign_name"`
-}
-
 type publicCheckInResponse struct {
-	CheckedIn bool           `json:"checked_in"`
-	Already   bool           `json:"already"`
-	Student   checkInStudent `json:"student"`
-	Points    *checkInPoints `json:"points"`
+	CheckedIn bool                   `json:"checked_in"`
+	Already   bool                   `json:"already"`
+	Student   checkInStudent         `json:"student"`
+	Points    *service.AwardedPoints `json:"points"`
 }
 
 // toPublicCheckIn is the answer to a scan. The points are the campaign's and
@@ -212,13 +206,7 @@ func toPublicCheckIn(outcome service.CheckInOutcome) publicCheckInResponse {
 			FullName: outcome.Student.DisplayName(),
 		},
 	}
-	if outcome.Points != nil {
-		out.Points = &checkInPoints{
-			Awarded:      outcome.Points.Awarded,
-			Balance:      outcome.Points.Balance,
-			CampaignName: outcome.Points.CampaignName,
-		}
-	}
+	out.Points = outcome.Points
 	return out
 }
 

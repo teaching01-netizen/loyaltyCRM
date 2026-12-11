@@ -125,7 +125,7 @@ func TestWireGoldenZeroValues(t *testing.T) {
 		{"service.CourseDetailSession", service.CourseDetailSession{}, `{"session_id":0,"seq":0,"session_name":"","status":"","points":0,"checked_in":false,"points_earned":0}`},
 		{"studentCourseDetailResponse", studentCourseDetailResponse{}, `{"course":` + detailCourseZero + `,"progress":` + progressZero + `,"sessions":null}`},
 		{"checkInInfoResponse", checkInInfoResponse{}, `{"valid":false,"course_name":"","session_name":"","expires_at":` + gt0 + `,"student":null}`},
-		{"checkInPoints", checkInPoints{}, `{"awarded":0,"balance":0,"campaign_name":""}`},
+		{"service.AwardedPoints", service.AwardedPoints{}, `{"awarded":0,"balance":0,"campaign_name":""}`},
 		{"publicCheckInResponse", publicCheckInResponse{}, `{"checked_in":false,"already":false,"student":{"wcode":"","full_name":""},"points":null}`},
 		{"campaignListResponse", campaignListResponse{}, `{"campaigns":null}`},
 		{"studentResponse", studentResponse{}, `{"student_id":` + gz + `,"wcode":"","full_name":"","is_active":false,"balance":0}`},
@@ -187,7 +187,7 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 	progressJSON := `{"attended":3,"held":4,"points_earned":15,"upcoming":5}`
 	detailCourseJSON := `{"course_id":12,"course_name":"Math","teacher_name":"T","starts_on":"2026-01-01","ends_on":"2026-03-01","detail":"D","image_url":"/i.png"}`
 	detailSessionJSON := `{"session_id":11,"seq":1,"session_name":"S1","status":"closed","starts_at":` + ts1 + `,"ends_at":` + ts2 + `,"points":5,"checked_in":true,"points_earned":5}`
-	checkInPointsJSON := `{"awarded":5,"balance":90,"campaign_name":"Camp"}`
+	awardedPointsJSON := `{"awarded":5,"balance":90,"campaign_name":"Camp"}`
 	studentRespJSON := `{"student_id":` + u1 + `,"wcode":"W1","full_name":"Stu","first_name_en":"Stu","last_name_en":"L","nickname":"Nick","school":"School","avatar_url":"/a.png","phone":"111","parent_phone":"222","is_active":true,"balance":90}`
 	auditJSON := `{"entry_id":9,"actor_id":` + u1 + `,"actor_name":"Act","action":"x","entity":"user","entity_id":"e1","before":{"a":1},"after":{"x":true},"at":` + ts1 + `}`
 	staffJSON := `{"user_id":` + u1 + `,"email":"a@b.c","full_name":"A","role_id":3,"role":"Teacher","permissions":["home"],"is_active":true,"created_at":` + ts1 + `}`
@@ -226,7 +226,7 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 	progress := service.CourseProgress{Attended: 3, Held: 4, PointsEarned: 15, Upcoming: 5}
 	detailCourse := studentCourseDetailCourseRow{CourseID: 12, CourseName: "Math", TeacherName: "T", StartsOn: "2026-01-01", EndsOn: "2026-03-01", Detail: "D", ImageURL: "/i.png"}
 	detailSession := service.CourseDetailSession{SessionID: 11, Seq: 1, SessionName: "S1", Status: "closed", StartsAt: timep(t1), EndsAt: timep(t2), Points: 5, CheckedIn: true, PointsEarned: 5}
-	chkPoints := checkInPoints{Awarded: 5, Balance: 90, CampaignName: "Camp"}
+	chkPoints := service.AwardedPoints{Awarded: 5, Balance: 90, CampaignName: "Camp"}
 	stuResp := studentResponse{StudentID: uid, WCode: "W1", FullName: "Stu", FirstNameEN: "Stu", LastNameEN: "L", Nickname: "Nick", School: "School", AvatarURL: "/a.png", Phone: "111", ParentPhone: "222", IsActive: true, Balance: 90}
 	auditOne := auditRow{EntryID: 9, ActorID: &uid, ActorName: "Act", Action: "x", Entity: "user", EntityID: "e1", Before: map[string]any{"a": float64(1)}, After: map[string]any{"x": true}, At: t1}
 	staffOne := staffRow{UserID: uid, Email: "a@b.c", FullName: "A", RoleID: 3, Role: "Teacher", Permissions: []domain.Permission{"home"}, IsActive: true, CreatedAt: t1}
@@ -318,8 +318,8 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 		{"studentCourseDetailResponse", studentCourseDetailResponse{Course: detailCourse, Progress: progress, Sessions: []service.CourseDetailSession{detailSession}}, `{"course":` + detailCourseJSON + `,"progress":` + progressJSON + `,"sessions":[` + detailSessionJSON + `]}`},
 		{"checkInInfoResponse", checkInInfoResponse{Valid: true, CourseName: "Math", SessionName: "S1", ExpiresAt: t1, Student: &stuRow}, `{"valid":true,"course_name":"Math","session_name":"S1","expires_at":` + ts1 + `,"student":` + studentRowJSON + `}`},
 		{"checkInInfoResponse nil student", checkInInfoResponse{Valid: true, CourseName: "Math", SessionName: "S1", ExpiresAt: t1}, `{"valid":true,"course_name":"Math","session_name":"S1","expires_at":` + ts1 + `,"student":null}`},
-		{"checkInPoints", chkPoints, checkInPointsJSON},
-		{"publicCheckInResponse", publicCheckInResponse{CheckedIn: true, Student: checkInStudent{WCode: "W1", FullName: "Stu"}, Points: &chkPoints}, `{"checked_in":true,"already":false,"student":{"wcode":"W1","full_name":"Stu"},"points":` + checkInPointsJSON + `}`},
+		{"service.AwardedPoints", chkPoints, awardedPointsJSON},
+		{"publicCheckInResponse", publicCheckInResponse{CheckedIn: true, Student: checkInStudent{WCode: "W1", FullName: "Stu"}, Points: &chkPoints}, `{"checked_in":true,"already":false,"student":{"wcode":"W1","full_name":"Stu"},"points":` + awardedPointsJSON + `}`},
 		{"publicCheckInResponse nil points", publicCheckInResponse{Already: true, Student: checkInStudent{WCode: "W1", FullName: "Stu"}}, `{"checked_in":false,"already":true,"student":{"wcode":"W1","full_name":"Stu"},"points":null}`},
 		{"campaignListResponse", campaignListResponse{Campaigns: []campaignResponse{camp}}, `{"campaigns":[` + campJSON + `]}`},
 		{"studentResponse", stuResp, studentRespJSON},
