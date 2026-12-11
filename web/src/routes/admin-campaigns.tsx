@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { problemDetail } from '../shared/api/client'
-import { awardCampaignPoints, createCampaign, listCampaigns, updateCampaign } from '../shared/api/ops/campaigns'
+import { awardCampaignPoints, createCampaign, listCampaignRecipients, listCampaigns, updateCampaign } from '../shared/api/ops/campaigns'
 import { searchStudents } from '../shared/api/ops/students'
 import { qk } from '../shared/api/keys'
+import { formatDateTime } from '../shared/format'
 import type { BulkFailure, Campaign, CampaignDraft, CampaignKind, Student } from '../shared/api/types'
 import { Checkbox, Field, FormActions, FormError, Select, TextInput, useEntityForm } from '../shared/ui/form'
 import { Button } from '../shared/ui/button'
@@ -17,6 +18,8 @@ const KINDS: { value: CampaignKind; label: string; hint: string }[] = [
   { value: 'normal', label: 'Normal', hint: 'Awarded by hand' },
   { value: 'specify_course', label: 'Specific course', hint: 'Awarded inside one course' },
 ]
+
+const RECIPIENTS_PAGE_SIZE = 20
 
 // Campaigns is the admin table. A campaign is a rule, not a screen, so this is
 // the only page that shows one on its own.
@@ -318,6 +321,7 @@ function kindLabel(kind: CampaignKind): string {
 // is the campaign's: the dialog shows it and never asks for it, so a coordinator
 // cannot award 5000 against a 10 point rule.
 function AwardCampaignDialog({ campaign, onClose }: { campaign: Campaign; onClose: () => void }) {
+  const queryClient = useQueryClient()
   const searchRef = useRef<HTMLInputElement>(null)
   const awardImportPath = '/imports/campaign-awards?campaign_id=' + campaign.campaign_id
   const [query, setQuery] = useState('')
@@ -332,6 +336,21 @@ function AwardCampaignDialog({ campaign, onClose }: { campaign: Campaign; onClos
     staleTime: 30_000,
   })
 
+  // The recipients history loads with the sheet: the dialog mounts only
+  // while awarding, so this query is the sheet-open fetch. Its key is local
+  // (keys.ts is frozen this wave), mirroring the redemptions local key.
+  const recipients = useInfiniteQuery({
+    queryKey: ['campaign-recipients', campaign.campaign_id] as const,
+    queryFn: ({ pageParam }) =>
+      listCampaignRecipients(campaign.campaign_id, pageParam, RECIPIENTS_PAGE_SIZE),
+    initialPageParam: undefined as number | undefined,
+    // The server returns a cursor for any non-empty page, so a short page
+    // is the last one (same reasoning as the redemptions queue).
+    getNextPageParam: (last) =>
+      last.recipients.length < RECIPIENTS_PAGE_SIZE ? undefined : (last.next_cursor ?? undefined),
+  })
+  const recipientRows = recipients.data?.pages.flatMap((page) => page.recipients) ?? []
+
   const award = useMutation({
     mutationFn: () =>
 awardCampaignPoints(campaign.campaign_id, chosen.map((student) => student.student_id)),
@@ -339,6 +358,7 @@ awardCampaignPoints(campaign.campaign_id, chosen.map((student) => student.studen
       setError(null)
       setResult(data)
       setChosen([])
+      void queryClient.invalidateQueries({ queryKey: ['campaign-recipients', campaign.campaign_id] })
     },
     onError: (err) => {
       setResult(null)
@@ -449,6 +469,50 @@ awardCampaignPoints(campaign.campaign_id, chosen.map((student) => student.studen
       >
         Give {campaign.points} points to {chosen.length || 'nobody yet'}
       </Button>
+
+      <div className="mt-8">
+        <h3 className="text-base font-medium text-ink">Recipients</h3>
+        {recipients.isPending ? (
+          <p className="mt-3 text-sub text-secondary">Loading recipients…</p>
+        ) : recipients.isError ? (
+          <p role="alert" className="mt-3 text-sub text-red">
+            {problemDetail(recipients.error, 'Recipients could not be loaded.')}
+          </p>
+        ) : recipientRows.length === 0 ? (
+          <p className="mt-3 text-sub text-secondary">No recipients yet.</p>
+        ) : (
+          <>
+            <ul className="mt-3 border-t border-line">
+              {recipientRows.map((row) => (
+                <li key={row.entry_id} className="flex items-baseline gap-3 border-b border-line py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-base text-ink">
+                      {row.full_name} <span className="num text-sub text-secondary">{row.wcode}</span>
+                    </p>
+                    <p className="mt-0.5 text-sub text-secondary">
+                      By {row.by || '—'} · {formatDateTime(row.at)}
+                    </p>
+                  </div>
+                  <span className="num shrink-0 text-sub text-ink">{row.points} points</span>
+                </li>
+              ))}
+            </ul>
+            {recipients.hasNextPage ? (
+              <div className="mt-4">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  pending={recipients.isFetchingNextPage}
+                  pendingLabel="Loading more"
+                  onClick={() => void recipients.fetchNextPage()}
+                >
+                  Load more
+                </Button>
+              </div>
+            ) : null}
+          </>
+        )}
+      </div>
     </BottomDialog>
   )
 }

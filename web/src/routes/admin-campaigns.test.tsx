@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
 import { stubFetch, problem } from '../test/fetch-stub'
+import { formatDateTime } from '../shared/format'
 import { AdminCampaignsRoute } from './admin-campaigns'
 
 const alpha = {
@@ -34,7 +35,60 @@ const gamma = {
 const all = [alpha, beta, gamma]
 
 function stubCampaigns(opts: { attendanceGate?: Promise<void> } = {}) {
+  // Alpha's recipients, newest first. 25 rows so the sheet's page of 20
+  // has a second page; entry 1000 is the one named student.
+  let alphaRecipients = [
+    {
+      entry_id: 1000,
+      student_id: 'stu-1',
+      wcode: 'W240567',
+      full_name: 'Payton Rodboon',
+      points: 10,
+      by: 'Teacher One',
+      at: '2026-12-01T03:00:00Z',
+    },
+    ...Array.from({ length: 24 }, (_, index) => {
+      const entryId = 999 - index
+      return {
+        entry_id: entryId,
+        student_id: 'stu-' + entryId,
+        wcode: 'W' + entryId,
+        full_name: 'Student ' + entryId,
+        points: 10,
+        by: 'Teacher One',
+        at: '2026-12-01T03:00:00Z',
+      }
+    }),
+  ]
   return stubFetch(async (path, method) => {
+    const recipientMatch = path.match(/^\/campaigns\/(\d+)\/recipients/)
+    if (method === 'GET' && recipientMatch) {
+      const params = new URLSearchParams(path.split('?')[1] ?? '')
+      const limit = Number(params.get('limit') ?? '20') || 20
+      const afterRaw = params.get('after')
+      const after = afterRaw ? Number(afterRaw) : null
+      const allRows = Number(recipientMatch[1]) === 1 ? alphaRecipients : []
+      const rows = (after === null ? allRows : allRows.filter((row) => row.entry_id < after)).slice(0, limit)
+      return {
+        status: 200,
+        body: { recipients: rows, next_cursor: rows.length > 0 ? rows[rows.length - 1]!.entry_id : null },
+      }
+    }
+    if (method === 'POST' && /^\/campaigns\/1\/awards/.test(path)) {
+      alphaRecipients = [
+        {
+          entry_id: 2000,
+          student_id: 'stu-1',
+          wcode: 'W240567',
+          full_name: 'Payton Rodboon',
+          points: 10,
+          by: 'Teacher One',
+          at: '2026-12-02T03:00:00Z',
+        },
+        ...alphaRecipients,
+      ]
+      return { status: 200, body: { awarded: ['stu-1'], failed: [] } }
+    }
     if (method === 'GET' && path.startsWith('/campaigns')) {
       const kind = new URLSearchParams(path.split('?')[1] ?? '').get('kind') ?? ''
       if (kind === 'attendance' && opts.attendanceGate) {
@@ -168,5 +222,63 @@ describe('AdminCampaigns dialogs', () => {
     expect(inactive.className).toContain('text-secondary')
     expect(inactive.className).not.toContain('bg-tealsoft')
     expect(screen.queryByText('Off')).not.toBeInTheDocument()
+  })
+
+  it('lists campaign recipients in the Give points sheet and loads more by cursor', async () => {
+    stubCampaigns()
+    renderCampaigns()
+    await screen.findByText('Alpha campaign')
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Give points' })[0]!)
+    const dialog = await screen.findByRole('dialog', { name: /Alpha campaign/ })
+
+    expect(await within(dialog).findByText('Payton Rodboon')).toBeInTheDocument()
+    expect(within(dialog).getByText('W240567')).toBeInTheDocument()
+    const byLine = within(dialog).getAllByText(/By Teacher One/)[0]!
+    expect(byLine).toHaveTextContent(formatDateTime('2026-12-01T03:00:00Z'))
+    expect(within(dialog).getAllByText('10 points').length).toBeGreaterThan(0)
+
+    // First page holds 20 of the 25 stubbed rows: the oldest is not there
+    // yet, and Load more follows the cursor to it.
+    expect(within(dialog).getByText('Student 981')).toBeInTheDocument()
+    expect(within(dialog).queryByText('Student 976')).not.toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: /Load more/ }))
+    expect(await within(dialog).findByText('Student 976')).toBeInTheDocument()
+    expect(await within(dialog).findByText('Student 999')).toBeInTheDocument()
+    await waitFor(() => expect(within(dialog).queryByRole('button', { name: /Load more/ })).not.toBeInTheDocument())
+  })
+
+  it('shows no recipients yet for a campaign with none', async () => {
+    stubCampaigns()
+    renderCampaigns()
+    await screen.findByText('Alpha campaign')
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Give points' })[1]!)
+    const dialog = await screen.findByRole('dialog', { name: /Gamma campaign/ })
+
+    expect(await within(dialog).findByText('No recipients yet.')).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: /Load more/ })).not.toBeInTheDocument()
+  })
+
+  it('refreshes the recipients list after an award from the sheet', async () => {
+    stubCampaigns()
+    renderCampaigns()
+    await screen.findByText('Alpha campaign')
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Give points' })[0]!)
+    const dialog = await screen.findByRole('dialog', { name: /Alpha campaign/ })
+    await within(dialog).findByText('Payton Rodboon')
+
+    const search = within(dialog).getByPlaceholderText(/W-code, name or nickname/)
+    fireEvent.change(search, { target: { value: 'Pa' } })
+    fireEvent.click(await within(dialog).findByRole('button', { name: /Payton Rodboon/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: /Give 10 points to 1/ }))
+
+    expect(await within(dialog).findByText('1 awarded, 0 refused')).toBeInTheDocument()
+    const newDate = formatDateTime('2026-12-02T03:00:00Z')
+    await waitFor(() => {
+      const byLines = within(dialog).getAllByText(/By Teacher One/)
+      expect(byLines.some((el) => el.textContent?.includes(newDate))).toBe(true)
+    })
   })
 })

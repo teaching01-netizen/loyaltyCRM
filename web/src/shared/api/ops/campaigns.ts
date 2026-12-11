@@ -15,6 +15,31 @@ export function updateCampaign(campaignId: number, body: Record<string, unknown>
   return put(`/campaigns/${campaignId}`, body)
 }
 
+// One ledger award for a campaign, as the Give-points sheet lists it.
+// Defined here rather than in types.ts, which is frozen for the parity wave.
+export type CampaignRecipient = {
+  entry_id: number
+  student_id: string
+  wcode: string
+  full_name: string
+  points: number
+  by: string
+  at: string
+}
+
+export type CampaignRecipientsPage = {
+  recipients: CampaignRecipient[]
+  next_cursor: number | null
+}
+
+export function listCampaignRecipients(campaignId: number, after?: number, limit?: number) {
+  const params = new URLSearchParams()
+  if (limit !== undefined) params.set('limit', String(limit))
+  if (after !== undefined) params.set('after', String(after))
+  const qs = params.toString()
+  return api<CampaignRecipientsPage>(`/campaigns/${campaignId}/recipients${qs ? '?' + qs : ''}`)
+}
+
 export function awardCampaignPoints(campaignId: number, studentIds: string[]) {
   return post<{ awarded: string[]; failed: BulkFailure[] }>(`/campaigns/${campaignId}/awards`, {
     student_ids: studentIds,

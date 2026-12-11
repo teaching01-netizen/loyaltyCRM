@@ -119,6 +119,18 @@ func (p *Points) Movement(ctx context.Context, f MovementFilter) ([]MovementView
 	return out, nil
 }
 
+// CampaignRecipients returns one campaign's ledger awards, newest first,
+// across every origin. It is Movement narrowed to a single campaign: the
+// same store query, cursor (AfterID is the last entry id already seen) and
+// limit handling (the store defaults and caps it), so the recipients list
+// and the global movement screen can never disagree about a row.
+func (p *Points) CampaignRecipients(ctx context.Context, campaignID int64, afterID *int64, limit int) ([]MovementView, error) {
+	if campaignID <= 0 {
+		return nil, errs.FieldValidation("campaign_id", "That campaign id is not valid.")
+	}
+	return p.Movement(ctx, MovementFilter{CampaignID: &campaignID, AfterID: afterID, Limit: limit})
+}
+
 // Balances returns students with their current balance for the balances list.
 func (p *Points) Balances(ctx context.Context, query string, limit int) ([]domain.Student, error) {
 	rows, err := p.points.Balances(ctx, strings.TrimSpace(query), limit)
