@@ -44,7 +44,7 @@ func TestStaffCSRFCookieRefreshesFromSession(t *testing.T) {
 	auth := service.NewAuth(store.NewUsers(pool), cfg.SessionIdleTTL, cfg.SessionMaxTTL)
 	srv := New(Deps{
 		Config: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: db, Auth: auth,
-		Migration: service.NewMigration(legacy.New(db, service.MigrationConfig{Bangkok: loc}, nil)),
+		Migration: legacy.New(db, service.MigrationConfig{Bangkok: loc}, nil),
 		Started:   time.Now(),
 	})
 	router := srv.Router()

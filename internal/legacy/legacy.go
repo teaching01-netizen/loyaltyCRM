@@ -15,18 +15,17 @@ import (
 	"github.com/warwick/checkin/internal/store"
 )
 
-// Legacy is the staff Migration & Sync backend behind the C1 service facade:
-// bundle export/stage/apply, legacy sync and full-sync jobs, and job
-// history. It was *Migration in package service; the DTOs (service views,
-// bundle types) and MigrationConfig stay in package service, and this
-// package implements service.Backend. service never imports legacy; the
-// composition root wires service.NewMigration(legacy.New(db, cfg, log)).
+// Legacy is the staff Migration & Sync backend: bundle
+// export/stage/apply, legacy sync and full-sync jobs, and job history.
+// It was *Migration in package service; the DTOs (service views, bundle
+// types) and MigrationConfig stay in package service. httpapi owns the
+// consumer interface this type satisfies structurally, and the
+// composition root wires legacy.New(db, cfg, log) directly against it;
+// service never imports legacy.
 
 // Harvest defaults (doc 10 §3/OD-H1): spike-confirmed values, workers=1
-// remains the operator kill-switch. The values mirror the defaults on
-// service.MigrationConfig; they are duplicated here because the config
-// helpers are unexported in service and legacy must resolve the same
-// fallbacks without widening service's exported API.
+// remains the operator kill-switch. The cfg* helpers below are the sole
+// source of these fallbacks for service.MigrationConfig zero values.
 const (
 	defaultHarvestWorkers = 4
 	defaultHarvestRPS     = 20
@@ -95,8 +94,7 @@ type Legacy struct {
 }
 
 // New builds a Legacy over db with the service MigrationConfig and the
-// job logger. A nil log uses slog.Default(). It implements
-// service.Backend.
+// job logger. A nil log uses slog.Default().
 func New(db *store.Store, cfg service.MigrationConfig, log *slog.Logger) *Legacy {
 	if log == nil {
 		log = slog.Default()
@@ -156,5 +154,3 @@ func noteAudit(ctx context.Context, q pgx.Tx, actor *uuid.UUID, action, entity, 
 func detachedCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 }
-
-var _ service.Backend = (*Legacy)(nil)

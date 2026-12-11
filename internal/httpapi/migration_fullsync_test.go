@@ -45,10 +45,10 @@ func TestMigrationFullSyncGates(t *testing.T) {
 	auth := service.NewAuth(store.NewUsers(pool), cfg.SessionIdleTTL, cfg.SessionMaxTTL)
 	// Legacy configured (fake values, never dialled: the target check
 	// fires first), rebuild target unset.
-	mig := service.NewMigration(legacy.New(db, service.MigrationConfig{
+	mig := legacy.New(db, service.MigrationConfig{
 		OldSiteBaseURL: "http://127.0.0.1:1", OldSiteUsername: "a@test.local",
 		OldSitePassword: "secret", Bangkok: loc,
-	}, nil))
+	}, nil)
 	srv := New(Deps{
 		Config: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: db, Auth: auth,
 		Migration: mig, Started: time.Now(),

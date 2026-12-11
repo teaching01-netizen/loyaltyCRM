@@ -75,6 +75,22 @@ type AdminService interface {
 	RevokeSession(ctx context.Context, userID uuid.UUID, sessionID string) (bool, error)
 }
 
+// MigrationService is the migration surface the handlers call, defined
+// here (the consumer) and satisfied directly by internal/legacy's Legacy
+// (wired in the composition root). SyncConfigured is deliberately not
+// part of it: its datum rides in Jobs' bool result.
+type MigrationService interface {
+	ExportBundle(ctx context.Context, from, to time.Time, fromLabel, toLabel string, actor domain.User) ([]byte, service.BundleManifest, error)
+	StageBundle(ctx context.Context, data []byte, actor domain.User) (service.UploadReportView, error)
+	ApplyBundle(ctx context.Context, uploadID uuid.UUID, actor domain.User) (service.ApplyResultView, error)
+	StartSync(ctx context.Context, actorID uuid.UUID) (int64, error)
+	StartFullSync(ctx context.Context, actorID uuid.UUID) (int64, error)
+	GetSyncJob(ctx context.Context, id int64) (service.SyncJobView, error)
+	ApplySync(ctx context.Context, jobID int64, actorID uuid.UUID) (service.ApplyResultView, error)
+	Jobs(ctx context.Context, limit int) ([]service.JobHistoryView, bool, error)
+	FullSyncConfigured() bool
+}
+
 // Server holds every dependency the handlers need.
 type Server struct {
 	cfg        *config.Config
@@ -94,7 +110,7 @@ type Server struct {
 	audit      *service.Audit
 	media      *service.MediaService
 	importer   *service.Importer
-	migration  *service.Migration
+	migration  MigrationService
 	started    time.Time
 }
 
@@ -117,7 +133,7 @@ type Deps struct {
 	Audit      *service.Audit
 	Media      *service.MediaService
 	Importer   *service.Importer
-	Migration  *service.Migration
+	Migration  MigrationService
 	Started    time.Time
 }
 
