@@ -6,13 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/joho/godotenv/autoload"
 
+	"github.com/warwick/checkin/internal/cmdutil"
 	"github.com/warwick/checkin/internal/service"
 )
 
@@ -24,20 +25,19 @@ const (
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintf(os.Stderr, "seed: %v\n", err)
+		slog.Error("seed failed", "err", err)
 		os.Exit(1)
 	}
-	fmt.Println("seeded")
 }
 
 func run() error {
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		return fmt.Errorf("DATABASE_URL is required")
+	cfg, err := cmdutil.LoadConfig()
+	if err != nil {
+		return err
 	}
 
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := cmdutil.OpenPool(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -176,8 +176,9 @@ func run() error {
 		}
 	}
 
-	fmt.Printf("admin   %s / %s\n", adminEmail, adminPassword)
-	fmt.Printf("teacher %s / %s\n", "teacher@warwick.test", adminPassword)
+	// Never log the password value: the seeded accounts use the
+	// dev-default password documented in the README.
+	slog.Info("seeded", "admin_email", adminEmail, "teacher_email", "teacher@warwick.test", "password_note", "dev-default password from README is in effect")
 	return nil
 }
 

@@ -26,7 +26,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -34,6 +34,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/warwick/checkin/internal/cmdutil"
 )
 
 const userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
@@ -143,9 +145,7 @@ type harvester struct {
 }
 
 func newHarvester() (*harvester, error) {
-	base := strings.TrimRight(os.Getenv("OLD_SITE_BASE_URL"), "/")
-	user := os.Getenv("OLD_SITE_USERNAME")
-	pass := os.Getenv("OLD_SITE_PASSWORD")
+	base, user, pass := cmdutil.LegacyEnv()
 	if base == "" || user == "" || pass == "" {
 		return nil, fmt.Errorf("OLD_SITE_BASE_URL/USERNAME/PASSWORD must be set (see .env.example)")
 	}
@@ -358,14 +358,14 @@ func (h *harvester) harvest(ep endpoint, outDir string, length int) error {
 			return err
 		}
 		totalRows += len(page.Data)
-		fmt.Printf("%-18s start=%-6d rows=%-4d total=%d\n", ep.name, start, len(page.Data), page.RecordsTotal)
+		slog.Info("page", "endpoint", ep.name, "start", start, "rows", len(page.Data), "total", page.RecordsTotal)
 		if len(page.Data) == 0 || totalRows >= page.RecordsTotal {
 			break
 		}
 		start += len(page.Data)
 		draw++
 	}
-	fmt.Printf("done %s: %d rows (recordsTotal reached)\n", ep.name, totalRows)
+	slog.Info("done", "endpoint", ep.name, "rows", totalRows, "records_total_reached", true)
 	return nil
 }
 
@@ -444,7 +444,7 @@ func (h *harvester) harvestMovements(outDir string) error {
 	if err := writeManifest(dir, entry); err != nil {
 		return err
 	}
-	fmt.Printf("done movements: %d data rows, %d bytes\n", rows, len(xlsx))
+	slog.Info("done movements", "rows", rows, "bytes", len(xlsx))
 	return nil
 }
 
@@ -457,7 +457,7 @@ func (h *harvester) probe(ep endpoint) error {
 	if err := json.Unmarshal(body, &page); err != nil {
 		return err
 	}
-	fmt.Printf("%-18s recordsTotal=%d\n", ep.name, page.RecordsTotal)
+	slog.Info("probe", "endpoint", ep.name, "records_total", page.RecordsTotal)
 	return nil
 }
 
@@ -487,6 +487,13 @@ func loadDotEnv(path string) {
 }
 
 func main() {
+	if err := run(); err != nil {
+		slog.Error("harvest failed", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	loadDotEnv(".env") // best-effort; real env vars win
 	endpointFlag := flag.String("endpoint", "students", "spec name, 'movements', or 'all'")
 	lengthFlag := flag.Int("length", 250, "DataTables page length")
@@ -497,20 +504,20 @@ func main() {
 
 	h, err := newHarvester()
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	h.delay = time.Duration(*delayMS) * time.Millisecond
 	if err := h.login(); err != nil {
-		log.Fatal(err)
+		return err
 	}
-	log.Print("logged in")
+	slog.Info("logged in")
 
 	// ClassAttendanceSearch needs the logged-in admin's GUID; resolve lazily
 	// only when that endpoint is in play (avoids a request on every run).
 	needsSessionUser := *endpointFlag == "attendanceCourses" || *endpointFlag == "all"
 	if needsSessionUser {
 		if err := h.resolveSessionUserID(); err != nil {
-			log.Fatal(err)
+			return err
 		}
 	}
 
@@ -522,19 +529,19 @@ func main() {
 			extra := map[string]string{"UserID": "", "CouseID": "", "CampaignID": "", "Adjust": "", "StartDate": "", "EndDate": ""}
 			body, _, err := h.fetchPageRaw(ep, extra, 1, 0, 1)
 			if err != nil {
-				log.Fatal(err)
+				return err
 			}
 			var page pageResponse
 			if err := json.Unmarshal(body, &page); err != nil {
-				log.Fatal(err)
+				return err
 			}
-			fmt.Printf("%-18s recordsTotal=%d (via SearchPointIndex probe)\n", "movements", page.RecordsTotal)
-			return
+			slog.Info("probe", "endpoint", "movements", "records_total", page.RecordsTotal, "via", "SearchPointIndex probe")
+			return nil
 		}
 		if err := h.harvestMovements(*outDir); err != nil {
-			log.Fatal(err)
+			return err
 		}
-		return
+		return nil
 	}
 
 	var eps []endpoint
@@ -545,7 +552,7 @@ func main() {
 	} else {
 		ep, ok := specs[*endpointFlag]
 		if !ok {
-			log.Fatalf("unknown endpoint %q (specs: students, courses, campaigns, balances, rewards, redemptions, staff, roles, attendanceCourses, movements, all)", *endpointFlag)
+			return fmt.Errorf("unknown endpoint %q (specs: students, courses, campaigns, balances, rewards, redemptions, staff, roles, attendanceCourses, movements, all)", *endpointFlag)
 		}
 		eps = []endpoint{ep}
 	}
@@ -553,17 +560,18 @@ func main() {
 	for _, ep := range eps {
 		if *probeFlag {
 			if err := h.probe(ep); err != nil {
-				log.Fatalf("probe %s: %v", ep.name, err)
+				return fmt.Errorf("probe %s: %w", ep.name, err)
 			}
 			continue
 		}
 		if err := h.harvest(ep, *outDir, *lengthFlag); err != nil {
-			log.Fatal(err)
+			return err
 		}
 	}
 	if *endpointFlag == "all" && !*probeFlag {
 		if err := h.harvestMovements(*outDir); err != nil {
-			log.Fatal(err)
+			return err
 		}
 	}
+	return nil
 }
