@@ -202,7 +202,7 @@ func (s *Server) handleCampaignAwards(w http.ResponseWriter, r *http.Request) {
 		out.Add(raw, err)
 	}
 
-	writeJSON(w, http.StatusOK, campaignAwardResponse{Awarded: out.Done, Failed: toBulkFailures(out.Failed)})
+	writeJSON(w, http.StatusOK, campaignAwardResponse{Awarded: out.Done, Failed: out.Failed})
 }
 
 // ---------------------------------------------------------------------------

@@ -7,9 +7,9 @@ import (
 // BulkFailure is one row a bulk action could not move. The code is the same
 // machine code the single-row routes return, so the client branches once.
 type BulkFailure struct {
-	ID     string
-	Code   string
-	Detail string
+	ID     string `json:"id"`
+	Code   string `json:"code"`
+	Detail string `json:"detail"`
 }
 
 // BulkResult is what a bulk action did, row by row. A partial failure is

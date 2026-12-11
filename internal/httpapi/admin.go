@@ -239,7 +239,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusCreated, enrolledResponse{
 		Added: result.Added, Awarded: result.Awarded,
-		AwardFailures: toBulkFailures(result.AwardFailures),
+		AwardFailures: result.AwardFailures,
 	})
 }
 

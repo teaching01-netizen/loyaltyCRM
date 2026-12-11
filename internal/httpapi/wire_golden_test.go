@@ -95,7 +95,7 @@ func TestWireGoldenZeroValues(t *testing.T) {
 		{"redemptionReward", redemptionReward{}, redemptionRewardZero},
 		{"redemptionRow", redemptionRow{}, `{"redemption_id":0,"at":` + gt0 + `,"student":{"student_id":` + gz + `,"wcode":"","full_name":""},"reward":` + redemptionRewardZero + `,"points":0,"status":"","age_hours":0,"reason":""}`},
 		{"redemptionListResponse", redemptionListResponse{}, `{"redemptions":null,"next_cursor":null}`},
-		{"bulkFailure", bulkFailure{}, `{"id":"","code":"","detail":""}`},
+		{"service.BulkFailure", service.BulkFailure{}, `{"id":"","code":"","detail":""}`},
 		{"deliverResponse", deliverResponse{}, `{"delivered":null,"failed":null}`},
 		{"campaignAwardResponse", campaignAwardResponse{}, `{"awarded":null,"failed":null}`},
 		{"createdCourse", createdCourse{}, `{"course_id":0}`},
@@ -211,7 +211,7 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 	redStudent := redemptionStudent{StudentID: uid, WCode: "W1", FullName: "Stu"}
 	redReward := redemptionReward{RewardID: 1, Name: "R", ImageURL: "/r.png"}
 	redemption := redemptionRow{RedemptionID: 1, At: t1, Student: redStudent, Reward: redReward, Points: 100, Status: domain.RedemptionAwaiting, AgeHours: 5, Reason: "why"}
-	bulk := bulkFailure{ID: "x1", Code: "not_found", Detail: "gone"}
+	bulk := service.BulkFailure{ID: "x1", Code: "not_found", Detail: "gone"}
 	qr := service.QRPayload{Rotation: 3, SVG: "svg-body", Token: "tok", IssuedAt: t1, ExpiresAt: t2, RotationsRemaining: 4, CycleExhausted: true}
 	roster := rosterResponse{StudentID: uid, WCode: "W1", FullName: "Stu", Nickname: "Nick", School: "School", AvatarURL: "/a.png", CheckedIn: true, CheckedInAt: timep(t1), Source: "qr", AddedBy: "Act", PointsAwarded: 5, CanAward: true}
 	absence := absenceRow{StudentID: uid, WCode: "W1", FullName: "Stu", School: "School", Note: "n", NoteBy: "Act", NotedAt: timep(t1)}
@@ -285,15 +285,15 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 		{"redemptionReward", redReward, redemptionRewardJSON},
 		{"redemptionRow", redemption, redemptionJSON},
 		{"redemptionListResponse", redemptionListResponse{Redemptions: []redemptionRow{redemption}, NextCursor: i64p(1)}, `{"redemptions":[` + redemptionJSON + `],"next_cursor":1}`},
-		{"bulkFailure", bulk, bulkJSON},
-		{"deliverResponse", deliverResponse{Delivered: []string{"x1"}, Failed: []bulkFailure{bulk}}, `{"delivered":["x1"],"failed":[` + bulkJSON + `]}`},
-		{"campaignAwardResponse", campaignAwardResponse{Awarded: []string{"s1"}, Failed: []bulkFailure{bulk}}, `{"awarded":["s1"],"failed":[` + bulkJSON + `]}`},
+		{"service.BulkFailure", bulk, bulkJSON},
+		{"deliverResponse", deliverResponse{Delivered: []string{"x1"}, Failed: []service.BulkFailure{bulk}}, `{"delivered":["x1"],"failed":[` + bulkJSON + `]}`},
+		{"campaignAwardResponse", campaignAwardResponse{Awarded: []string{"s1"}, Failed: []service.BulkFailure{bulk}}, `{"awarded":["s1"],"failed":[` + bulkJSON + `]}`},
 		{"createdCourse", createdCourse{CourseID: 1}, `{"course_id":1}`},
 		{"createdCampaign", createdCampaign{CampaignID: 2}, `{"campaign_id":2}`},
 		{"createdStudent", createdStudent{StudentID: uid2}, `{"student_id":"22222222-2222-2222-2222-222222222222"}`},
 		{"createdReward", createdReward{RewardID: 3}, `{"reward_id":3}`},
 		{"createdStaff", createdStaff{UserID: uid}, `{"user_id":` + u1 + `}`},
-		{"enrolledResponse", enrolledResponse{Added: 2, Awarded: 1, AwardFailures: []bulkFailure{bulk}}, `{"added":2,"awarded":1,"award_failures":[` + bulkJSON + `]}`},
+		{"enrolledResponse", enrolledResponse{Added: 2, Awarded: 1, AwardFailures: []service.BulkFailure{bulk}}, `{"added":2,"awarded":1,"award_failures":[` + bulkJSON + `]}`},
 		{"service.QRPayload", qr, qrJSON},
 		{"rosterResponse", roster, rosterJSON},
 		{"roomResponse", roomResponse{Session: sess, QR: qr, Roster: []rosterResponse{roster}}, `{"session":` + sessionJSON + `,"qr":` + qrJSON + `,"roster":[` + rosterJSON + `]}`},

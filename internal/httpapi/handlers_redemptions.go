@@ -86,7 +86,7 @@ func (s *Server) handleDeliver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, deliverResponse{Delivered: outcome.Done, Failed: toBulkFailures(outcome.Failed)})
+	writeJSON(w, http.StatusOK, deliverResponse{Delivered: outcome.Done, Failed: outcome.Failed})
 }
 
 type rejectRequest struct {

@@ -56,7 +56,7 @@ var clientTypes = []clientType{
 	{auditRow{}, "AuditEntry"},
 	{sessionRow{}, "MySession"},
 	{ledgerRow{}, "LedgerEntry"},
-	{bulkFailure{}, "BulkFailure"},
+	{service.BulkFailure{}, "BulkFailure"},
 	{service.StaffView{}, "StaffRow"},
 	{movementRow{}, "MovementEntry"},
 	{presetRow{}, "AdjustmentPreset"},
