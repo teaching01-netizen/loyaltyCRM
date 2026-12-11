@@ -16,6 +16,7 @@ import (
 
 	"github.com/warwick/checkin/internal/cmdutil"
 	"github.com/warwick/checkin/internal/httpapi"
+	"github.com/warwick/checkin/internal/legacy"
 	"github.com/warwick/checkin/internal/qr"
 	"github.com/warwick/checkin/internal/realtime"
 	"github.com/warwick/checkin/internal/service"
@@ -124,13 +125,13 @@ func run() error {
 		Admin:      adminSvc,
 		Media:      service.NewMediaService(db),
 		Importer:   service.NewImporter(db, adminSvc, ledger),
-		Migration: service.NewMigration(db, service.MigrationConfig{
+		Migration: service.NewMigration(legacy.New(db, service.MigrationConfig{
 			OldSiteBaseURL: cfg.OldSiteBaseURL, OldSiteUsername: cfg.OldSiteUsername,
 			OldSitePassword: cfg.OldSitePassword, DataDir: cfg.DataDir, Bangkok: cfg.BangkokLocation,
 			HarvestWorkers: cfg.HarvestWorkers, HarvestRPS: cfg.HarvestRPS,
 			MediaWorkers: cfg.MediaWorkers, CacheTTLHours: cfg.CacheTTLHours,
 			MediaBaseURL: cfg.MediaBaseURL, FullSyncTargetDatabaseURL: cfg.FullSyncTargetDatabaseURL,
-		}),
+		})),
 		Hub:     hub,
 		QR:      gen,
 		Started: started,
