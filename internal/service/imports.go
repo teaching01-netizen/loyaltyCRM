@@ -41,15 +41,22 @@ type importerImports interface {
 	Finish(ctx context.Context, q store.Querier, id int64, total, succeeded int, failures []store.ImportFailure, status string) error
 }
 
+// importerAuditer is the Importer module's transaction seam: audited
+// transactions plus pool reads outside one. *store.Store satisfies it.
+type importerAuditer interface {
+	store.Querier
+	Audited(ctx context.Context, fn func(q store.Querier) (*store.AuditSpec, error)) error
+}
+
 type Importer struct {
-	db       TxRunner
+	db       importerAuditer
 	admin    *Admin
 	ledger   *Ledger
 	students importerStudents
 	imports  importerImports
 }
 
-func NewImporter(tx TxRunner, students importerStudents, imports importerImports, admin *Admin, ledger *Ledger) *Importer {
+func NewImporter(tx importerAuditer, students importerStudents, imports importerImports, admin *Admin, ledger *Ledger) *Importer {
 	return &Importer{
 		db:       tx,
 		admin:    admin,
@@ -195,11 +202,11 @@ func (imp *Importer) finishBatch(ctx context.Context, batchID int64, kind string
 	}
 	dctx, cancel := detachedCtx(ctx)
 	defer cancel()
-	err := imp.db.InTx(dctx, func(tx store.Querier) error {
+	err := imp.db.Audited(dctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		if err := imp.imports.Finish(dctx, tx, batchID, total, succeeded, failures, status); err != nil {
-			return err
+			return nil, err
 		}
-		return store.WriteAudit(dctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActImport, Entity: "import", EntityID: strconv.FormatInt(batchID, 10), Before: nil, After: map[string]any{"kind": kind, "succeeded": succeeded, "failed": len(failures), "status": status}})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActImport, Entity: "import", EntityID: strconv.FormatInt(batchID, 10), Before: nil, After: map[string]any{"kind": kind, "succeeded": succeeded, "failed": len(failures), "status": status}}, nil
 	})
 	if err != nil {
 		return ImportResult{}, errs.Internal(err)
