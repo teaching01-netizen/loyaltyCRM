@@ -87,7 +87,7 @@ export function RoomRoute() {
           <OpenRoomButton sessionId={sessionId} label={session.status === 'closed' ? 'Open QR code to check in again' : 'Open QR code to check in'} />
         </div>
 
-        <Roster roster={roster} sessionId={sessionId} readOnly />
+        <Roster roster={roster} sessionId={sessionId} closed={session.status === 'closed'} sessionLimit={session.limit_participation_points} />
       </section>
     )
   }
@@ -165,11 +165,15 @@ function StudentRow({
   entry,
   sessionId,
   readOnly = false,
+  closed = false,
   sessionLimit,
 }: {
   entry: RosterEntry
   sessionId: number
   readOnly?: boolean
+  // closed: the class has ended. Manual check-in and undo stay hidden,
+  // but a checked-in student can still be given participation points.
+  closed?: boolean
   sessionLimit?: number
 }) {
   const queryClient = useQueryClient()
@@ -233,7 +237,7 @@ function StudentRow({
         ) : null}
 
         <span className="flex shrink-0 items-center gap-2">
-          {!checkedIn && !readOnly ? (
+          {!checkedIn && !readOnly && !closed ? (
             <Button
               variant="secondary"
               size="xs"
@@ -245,7 +249,7 @@ function StudentRow({
             </Button>
           ) : null}
 
-          {checkedIn && entry.checkin_source === 'manual' && !readOnly ? (
+          {checkedIn && entry.checkin_source === 'manual' && !readOnly && !closed ? (
             <Button
               variant="secondary"
               size="xs"
@@ -790,11 +794,13 @@ function Roster({
   roster,
   sessionId,
   readOnly = false,
+  closed = false,
   sessionLimit,
 }: {
   roster: RosterEntry[]
   sessionId: number
   readOnly?: boolean
+  closed?: boolean
   sessionLimit?: number
 }) {
   const notIn = roster.filter((entry) => !entry.checked_in)
@@ -808,6 +814,7 @@ function Roster({
           entry={entry}
           sessionId={sessionId}
           readOnly={readOnly}
+          closed={closed}
           sessionLimit={sessionLimit}
         />
       ))}

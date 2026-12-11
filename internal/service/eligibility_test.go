@@ -22,11 +22,12 @@ func rowFor(t *testing.T, room RoomView, studentID interface{ String() string })
 	return domain.RosterEntry{}
 }
 
-// The campaign limit is the case the roster query got wrong: it counted the
-// class award but never the campaign limit, so a checked-in student on a
-// limit-one attendance campaign kept an enabled stepper whose award the service
-// then refused. The row and the award must answer one rule.
-func TestRosterEligibilityFollowsTheCampaignLimit(t *testing.T) {
+// The manual stepper is not bounded by the campaign limit: that limit
+// caps the automatic award a scan earns, while points a teacher gives
+// deliberately answer to the per-class participation cap. The roster and
+// the manual award path ask the same (manual) question, so an enabled
+// stepper is still an award the service accepts.
+func TestRosterManualAwardIgnoresCampaignLimit(t *testing.T) {
 	pool := testdb.Open(t)
 	one := int32(1)
 	svc := newRaceAttendance(pool)
@@ -53,13 +54,12 @@ func TestRosterEligibilityFollowsTheCampaignLimit(t *testing.T) {
 	if row.AwardedFromCampaign != 1 {
 		t.Fatalf("the campaign count: got %d, want 1", row.AwardedFromCampaign)
 	}
-	if row.CanAward {
-		t.Fatalf("the roster offers a stepper at the campaign limit: %+v", row)
+	if !row.CanAward {
+		t.Fatalf("the manual stepper must stay enabled past the campaign limit (no class cap set): %+v", row)
 	}
 
-	_, err = raceLedger(pool).AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor)
-	if e := errs.As(err); e.Code != errs.CodeAlreadyAwarded {
-		t.Fatalf("the award past the limit: got %v, want ALREADY_AWARDED", err)
+	if _, err := raceLedger(pool).AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor); err != nil {
+		t.Fatalf("manual award past the campaign limit: %v", err)
 	}
 }
 
@@ -127,7 +127,7 @@ func TestEligibilityModuleAgreesWithRoster(t *testing.T) {
 		if err != nil {
 			t.Fatalf("counts: %v", err)
 		}
-		decision := elig.DecideClassAward(session, thisSession, fromCampaign, 1)
+		decision := elig.DecideManualClassAward(session, thisSession, fromCampaign, 1)
 		room, err := svc.Room.State(ctx, fx.sessionID)
 		if err != nil {
 			t.Fatalf("room: %v", err)
@@ -144,18 +144,23 @@ func TestEligibilityModuleAgreesWithRoster(t *testing.T) {
 	if _, err := raceLedger(pool).AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor); err != nil {
 		t.Fatalf("award: %v", err)
 	}
-	assertAgreement(false)
+	// Manual door: the campaign limit (one) is spent by the award above,
+	// but with no class cap the manual question still answers yes, and the
+	// roster agrees with it.
+	assertAgreement(true)
 }
 
 // The Campaign limit for a class award is per Session: exhausting it in one
 // class does not block the next class of the same course and Campaign, and
-// exhausting it there blocks again.
+// exhausting it there blocks again. This is the scan door's rule
+// (DecideClassAward); the manual door is bounded by the class cap instead
+// (see TestRosterManualAwardIgnoresCampaignLimit).
 func TestCampaignLimitIsPerSession(t *testing.T) {
 	pool := testdb.Open(t)
 	one := int32(1)
-	svc := newRaceAttendance(pool)
 	fx := newRaceFixture(t, pool, &one)
 	ctx := context.Background()
+	elig := testEligibility(store.New(pool))
 
 	if _, err := raceLedger(pool).AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor); err != nil {
 		t.Fatalf("first award: %v", err)
@@ -169,20 +174,28 @@ func TestCampaignLimitIsPerSession(t *testing.T) {
 		t.Fatalf("session B: %v", err)
 	}
 
-	room, err := svc.Room.State(ctx, sessionB)
+	sessA, err := store.NewCourses(pool).CourseSessionsForAward(ctx, pool, fx.sessionID)
 	if err != nil {
-		t.Fatalf("room B: %v", err)
+		t.Fatalf("session A: %v", err)
 	}
-	if !rowFor(t, room, fx.studentID).CanAward {
-		t.Fatal("a new Session of the same Campaign must reset the limit")
+	thisA, fromA, err := elig.CountsForClassAward(ctx, pool, sessA, fx.studentID)
+	if err != nil {
+		t.Fatalf("counts A: %v", err)
+	}
+	if d := elig.DecideClassAward(sessA, thisA, fromA, 10); d.Allowed || d.Code != "ALREADY_AWARDED" {
+		t.Fatalf("scan decision in exhausted session A: got %+v, want ALREADY_AWARDED", d)
 	}
 
-	if _, err := raceLedger(pool).AwardClass(ctx, sessionB, fx.studentID, 10, fx.actor); err != nil {
-		t.Fatalf("award in new Session: %v", err)
+	sessB, err := store.NewCourses(pool).CourseSessionsForAward(ctx, pool, sessionB)
+	if err != nil {
+		t.Fatalf("session B load: %v", err)
 	}
-	_, err = raceLedger(pool).AwardClass(ctx, sessionB, fx.studentID, 10, fx.actor)
-	if e := errs.As(err); e.Code != errs.CodeAlreadyAwarded {
-		t.Fatalf("second award in Session B: got %v, want ALREADY_AWARDED", err)
+	thisB, fromB, err := elig.CountsForClassAward(ctx, pool, sessB, fx.studentID)
+	if err != nil {
+		t.Fatalf("counts B: %v", err)
+	}
+	if d := elig.DecideClassAward(sessB, thisB, fromB, 10); !d.Allowed {
+		t.Fatalf("scan decision in fresh session B: got %+v, want allowed (limit resets per session)", d)
 	}
 }
 
@@ -231,8 +244,10 @@ func TestCorrectionDoesNotReopenEligibility(t *testing.T) {
 		t.Fatalf("decision after correction: got %+v, want ALREADY_AWARDED", decision)
 	}
 
-	_, err = ledger.AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor)
-	if e := errs.As(err); e.Code != errs.CodeAlreadyAwarded {
-		t.Fatalf("re-award after correction: got %v, want ALREADY_AWARDED", err)
+	// The manual door is bounded by the class cap, not the campaign limit,
+	// so the teacher can award again after a correction; the scan door
+	// (asserted above) still counts the corrected award.
+	if _, err := ledger.AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor); err != nil {
+		t.Fatalf("manual re-award after correction: %v", err)
 	}
 }

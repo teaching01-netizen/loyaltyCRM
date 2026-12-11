@@ -17,6 +17,12 @@ type AwardRequest struct {
 	Points                     int32
 	AlreadyAwardedThisSession  int32
 	AlreadyAwardedFromCampaign int32
+	// Manual marks a teacher's deliberate award from the roster (the +
+	// stepper), live or after the class ended. The scan door never sets
+	// it, so a scan can never award into a closed class, and the campaign
+	// limit that bounds the automatic award does not bind the manual one;
+	// the per-class participation cap still does.
+	Manual bool
 }
 
 // AwardDecision is either an error code or an acceptance.
@@ -59,7 +65,7 @@ func AwardEligibility(req EligibilityRequest) AwardDecision {
 // This is the single place the rules live; AwardEligibility is the same caps
 // asked without an amount, and a test asserts the two agree.
 func EvaluateAward(req AwardRequest) AwardDecision {
-	if !req.Session.IsOpen() {
+	if !req.Session.IsOpen() && !(req.Manual && req.Session.Status == StatusClosed) {
 		return AwardDecision{Code: "SESSION_CLOSED", Detail: closedDetail}
 	}
 	if req.Points <= 0 {
@@ -68,6 +74,10 @@ func EvaluateAward(req AwardRequest) AwardDecision {
 	if req.Points > MaxAwardPoints {
 		return AwardDecision{Code: "VALIDATION", Detail: fmt.Sprintf("Points must be %d or fewer.", MaxAwardPoints)}
 	}
+	// The manual door answers to the per-class participation cap alone.
+	if req.Manual {
+		return withinClassCap(req.Session, req.AlreadyAwardedThisSession, req.Points)
+	}
 	return withinCaps(req.Session, req.AlreadyAwardedThisSession,
 		req.AlreadyAwardedFromCampaign, req.Points)
 }
@@ -75,11 +85,23 @@ func EvaluateAward(req AwardRequest) AwardDecision {
 // withinCaps is the per-class participation cap and the per-campaign cap, in
 // that order: the class first, because it is the one a teacher set on the
 // course in front of them.
-func withinCaps(session Session, alreadyThisSession, alreadyFromCampaign, points int32) AwardDecision {
+// withinClassCap is the per-class participation cap: the most points this
+// class may give one student, however they were earned.
+func withinClassCap(session Session, alreadyThisSession, points int32) AwardDecision {
 	if limit := session.LimitParticipationPoints; limit != nil {
 		if alreadyThisSession+points > *limit {
 			return AwardDecision{Code: "LIMIT_REACHED", Detail: "Limit reached for this class."}
 		}
+	}
+	return AwardDecision{Allowed: true}
+}
+
+// withinCaps adds the campaign limit on top of the class cap. It is the
+// automatic (scan) door's rule: the campaign bounds how often its own
+// award may land.
+func withinCaps(session Session, alreadyThisSession, alreadyFromCampaign, points int32) AwardDecision {
+	if d := withinClassCap(session, alreadyThisSession, points); !d.Allowed {
+		return d
 	}
 	if !session.Campaign.AllowsAnotherAward(alreadyFromCampaign) {
 		return AwardDecision{Code: "ALREADY_AWARDED", Detail: "This student already has these points."}

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/warwick/checkin/internal/domain"
-	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/qr"
 	"github.com/warwick/checkin/internal/realtime"
 	"github.com/warwick/checkin/internal/store"
@@ -124,65 +123,6 @@ func newRaceAttendance(pool *pgxpool.Pool) *Attendance {
 // the Award wrapper module is gone.
 func raceLedger(pool *pgxpool.Pool) *Ledger {
 	return testLedger(store.New(pool), nil)
-}
-
-// TestAwardLimitIsRaceSafe races awards for one student against a campaign that
-// allows one, over many fresh fixtures. Each round must let exactly one award
-// through. Without the row lock, two transactions read a count of zero and both
-// insert, and the rounds catch it.
-func TestAwardLimitIsRaceSafe(t *testing.T) {
-	pool := testdb.OpenWithMaxConns(t, 24)
-	one := int32(1)
-
-	const rounds = 20
-	const racers = 16
-	for round := 0; round < rounds; round++ {
-		fx := newRaceFixture(t, pool, &one)
-
-		var wg sync.WaitGroup
-		start := make(chan struct{})
-		results := make(chan error, racers)
-
-		for i := 0; i < racers; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				<-start
-				_, err := raceLedger(pool).AwardClass(context.Background(), fx.sessionID, fx.studentID, 10, fx.actor)
-				results <- err
-			}()
-		}
-		close(start)
-		wg.Wait()
-		close(results)
-
-		var succeeded int
-		for err := range results {
-			if err == nil {
-				succeeded++
-				continue
-			}
-			e := errs.As(err)
-			if e.Code != errs.CodeLimitReached && e.Code != errs.CodeAlreadyAwarded {
-				t.Fatalf("round %d: unexpected failure: %v", round, err)
-			}
-		}
-
-		if succeeded != 1 {
-			t.Fatalf("round %d: awards that passed a limit of one: got %d, want exactly 1", round, succeeded)
-		}
-
-		var rows int
-		if err := pool.QueryRow(context.Background(), `
-			select count(*) from points_ledger
-			where student_id = $1 and session_id = $2 and origin = 'class' and corrects_entry_id is null`,
-			fx.studentID, fx.sessionID).Scan(&rows); err != nil {
-			t.Fatalf("round %d: count: %v", round, err)
-		}
-		if rows != 1 {
-			t.Fatalf("round %d: ledger rows for one award: got %d, want 1", round, rows)
-		}
-	}
 }
 
 // TestClassCapIsRaceSafe races awards against a per-class participation cap of

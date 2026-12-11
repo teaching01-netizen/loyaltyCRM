@@ -30,6 +30,12 @@ func closedSession(limit *int32, campaign Campaign) Session {
 	return s
 }
 
+func scheduledSession(limit *int32, campaign Campaign) Session {
+	s := openSession(limit, campaign)
+	s.Status = StatusScheduled
+	return s
+}
+
 func TestEvaluateAward(t *testing.T) {
 	once := Campaign{ID: 67, Name: "Class Attendance 3", Kind: KindAttendance, Points: 10, LimitPerStudent: int32ptr(1)}
 	unlimited := Campaign{ID: 68, Name: "Bonus", Kind: KindNormal, Points: 20}
@@ -48,6 +54,36 @@ func TestEvaluateAward(t *testing.T) {
 		{
 			name:     "class closed",
 			req:      AwardRequest{Session: closedSession(nil, once), Points: 10},
+			wantCode: "SESSION_CLOSED",
+		},
+		{
+			name:   "manual award after close, within caps",
+			req:    AwardRequest{Session: closedSession(nil, once), Points: 10, Manual: true},
+			wantOK: true,
+		},
+		{
+			name:   "manual award ignores the campaign limit",
+			req:    AwardRequest{Session: closedSession(nil, once), Points: 10, Manual: true, AlreadyAwardedFromCampaign: 1},
+			wantOK: true,
+		},
+		{
+			name:   "live manual award ignores the campaign limit",
+			req:    AwardRequest{Session: openSession(nil, once), Points: 10, Manual: true, AlreadyAwardedFromCampaign: 1},
+			wantOK: true,
+		},
+		{
+			name:     "manual award past the class cap",
+			req:      AwardRequest{Session: closedSession(int32ptr(10), once), Points: 10, Manual: true, AlreadyAwardedThisSession: 10},
+			wantCode: "LIMIT_REACHED",
+		},
+		{
+			name:     "manual award before the class has run",
+			req:      AwardRequest{Session: scheduledSession(nil, once), Points: 10, Manual: true},
+			wantCode: "SESSION_CLOSED",
+		},
+		{
+			name:     "manual award on a cancelled class",
+			req:      AwardRequest{Session: Session{ID: 42, CourseID: 2310, CampaignID: once.ID, Status: StatusCancelled, Campaign: once}, Points: 10, Manual: true},
 			wantCode: "SESSION_CLOSED",
 		},
 		{

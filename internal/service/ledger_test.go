@@ -275,7 +275,10 @@ func TestLedgerFailedAuditRollsBack(t *testing.T) {
 	}
 }
 
-func TestLedgerAwardClassPublishesOnce(t *testing.T) {
+// Manual awards are separate deliberate acts: each one lands and publishes.
+// The campaign limit bounds the automatic (scan) award, not the teacher's
+// manual participation points, which only the class cap bounds.
+func TestLedgerManualAwardsPublishEach(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
 	one := int32(1)
 	fx := newRaceFixture(t, pool, &one)
@@ -286,11 +289,11 @@ func TestLedgerAwardClassPublishesOnce(t *testing.T) {
 	if _, err := ledger.AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor); err != nil {
 		t.Fatalf("award: %v", err)
 	}
-	if _, err := ledger.AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor); err == nil {
-		t.Fatal("second award past limit of one passed")
+	if _, err := ledger.AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor); err != nil {
+		t.Fatalf("second manual award past the campaign limit: %v", err)
 	}
-	if got := rec.count(); got != 1 {
-		t.Fatalf("published checkin events: got %d, want exactly 1 (none for the refusal)", got)
+	if got := rec.count(); got != 2 {
+		t.Fatalf("published checkin events: got %d, want 2 (one per manual award)", got)
 	}
 }
 

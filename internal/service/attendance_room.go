@@ -228,11 +228,18 @@ func (a *Room) qrPayload(ctx context.Context, sessionID int64, rotation int16) (
 // roster query returns the two counts (campaign count scoped to this
 // Session) and the session carries the caps, so the stepper the room draws
 // and the award the service accepts are the same answer to the same question.
-// The roster asks the count-only question: one more point, amount 1.
+// The roster asks the count-only question: one more point, amount 1. The
+// stepper is the manual door in every state, so it asks the manual
+// question; a closed class additionally requires the student to have
+// checked in before points can be added.
 func (a *Room) withEligibility(session domain.Session, roster []domain.RosterEntry) []domain.RosterEntry {
 	out := make([]domain.RosterEntry, 0, len(roster))
 	for _, e := range roster {
-		e.CanAward = a.eligibility.DecideClassAward(session, e.AwardedThisSession, e.AwardedFromCampaign, 1).Allowed
+		if session.Status == domain.StatusClosed {
+			e.CanAward = e.CheckedIn && a.eligibility.DecideManualClassAward(session, e.AwardedThisSession, e.AwardedFromCampaign, 1).Allowed
+		} else {
+			e.CanAward = a.eligibility.DecideManualClassAward(session, e.AwardedThisSession, e.AwardedFromCampaign, 1).Allowed
+		}
 		out = append(out, e)
 	}
 	return out

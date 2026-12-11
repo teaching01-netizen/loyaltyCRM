@@ -86,6 +86,22 @@ func (e *Eligibility) DecideClassAward(session domain.Session, thisSessionPoints
 	})
 }
 
+// DecideManualClassAward judges a teacher's manual award from the roster:
+// the + stepper during the class, or participation points given from the
+// kept roster after it ended (closed). Two differences from the scan door:
+// a closed class may still be awarded, and the campaign limit does not
+// bind — it bounds the automatic award a scan earns, while the manual
+// award answers to the per-class participation cap alone.
+func (e *Eligibility) DecideManualClassAward(session domain.Session, thisSessionPoints int32, fromCampaignInSession int32, points int32) domain.AwardDecision {
+	return domain.EvaluateAward(domain.AwardRequest{
+		Session:                    session,
+		Points:                     points,
+		AlreadyAwardedThisSession:  thisSessionPoints,
+		AlreadyAwardedFromCampaign: fromCampaignInSession,
+		Manual:                     true,
+	})
+}
+
 // CountForCampaignAward counts a Student's awards from a Campaign across
 // every Session carrying it — the global scope, for campaign awards that are
 // not tied to a class.

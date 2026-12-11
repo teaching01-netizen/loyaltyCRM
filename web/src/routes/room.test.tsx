@@ -117,10 +117,10 @@ function makeRoom() {
   }
 }
 
-function stubRoom() {
+function stubRoom(body = makeRoom()) {
   return stubFetch((path, method) => {
     if (method === 'GET' && path === '/sessions/7') {
-      return { status: 200, body: makeRoom() }
+      return { status: 200, body }
     }
     if (method === 'DELETE' && path === '/sessions/7/checkins/stu-1') {
       return { status: 200, body: {} }
@@ -160,6 +160,22 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals()
   StubEventSource.instances = []
+})
+
+describe('Room closed roster awards', () => {
+  it('offers awards to checked-in students only, with no manual check-in', async () => {
+    const closed = makeRoom()
+    closed.session.status = 'closed'
+    closed.roster[0]!.can_award = true
+    closed.roster[1]!.can_award = false
+    stubRoom(closed)
+    renderRoom()
+
+    expect(await screen.findByText('This class is closed')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Award points to Ada Srisai' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Award points to Ben Boon' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /present manually/ })).not.toBeInTheDocument()
+  })
 })
 
 describe('Room live chip', () => {

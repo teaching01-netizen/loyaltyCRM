@@ -264,7 +264,7 @@ func (l *Ledger) AwardClass(ctx context.Context, sessionID int64, studentID uuid
 		if err != nil {
 			return err
 		}
-		decision := l.eligibility.DecideClassAward(session, thisSession, fromCampaign, pts)
+		decision := l.eligibility.DecideManualClassAward(session, thisSession, fromCampaign, pts)
 		if !decision.Allowed {
 			return decisionErr(decision)
 		}
