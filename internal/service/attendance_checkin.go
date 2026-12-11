@@ -127,16 +127,18 @@ func (a *CheckIn) Manual(ctx context.Context, sessionID int64, studentID uuid.UU
 	// The check-in and its audit row commit together: a manual entry that
 	// landed unaudited would be indistinguishable from a scan.
 	var already bool
-	err = a.db.InTx(ctx, func(tx store.Querier) error {
+	err = a.db.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		var err error
 		_, already, err = a.attend.CheckIn(ctx, tx, sessionID, studentID, "manual", nil, &actor.ID, &noteText)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if already {
-			return nil
+			// Nil spec: today's commit-without-audit path; the caller
+			// below turns already into AlreadyCheckedIn.
+			return nil, nil
 		}
-		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActCheckInManual, Entity: "student", EntityID: studentID.String(), Before: nil, After: map[string]any{"session_id": sessionID, "note": noteText}})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActCheckInManual, Entity: "student", EntityID: studentID.String(), Before: nil, After: map[string]any{"session_id": sessionID, "note": noteText}}, nil
 	})
 	if err != nil {
 		if store.IsCheckViolation(err) {
@@ -162,16 +164,16 @@ func (a *CheckIn) Manual(ctx context.Context, sessionID int64, studentID uuid.UU
 // this way, because a scan is the student's own record.
 func (a *CheckIn) Undo(ctx context.Context, sessionID int64, studentID uuid.UUID, actor domain.User) error {
 	var removed bool
-	err := a.db.InTx(ctx, func(tx store.Querier) error {
+	err := a.db.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		var err error
 		removed, err = a.attend.DeleteCheckIn(ctx, tx, sessionID, studentID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !removed {
-			return nil
+			return nil, nil
 		}
-		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActCheckInRemove, Entity: "student", EntityID: studentID.String(), Before: map[string]any{"session_id": sessionID}, After: nil})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActCheckInRemove, Entity: "student", EntityID: studentID.String(), Before: map[string]any{"session_id": sessionID}, After: nil}, nil
 	})
 	if err != nil {
 		return errs.Internal(err)

@@ -108,6 +108,11 @@ type proveTx struct{}
 
 func (proveTx) InTx(_ context.Context, fn func(store.Querier) error) error { return fn(nil) }
 
+func (proveTx) Audited(_ context.Context, fn func(q store.Querier) (*store.AuditSpec, error)) error {
+	_, err := fn(nil)
+	return err
+}
+
 func (proveTx) Exec(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
 	return pgconn.CommandTag{}, nil
 }
