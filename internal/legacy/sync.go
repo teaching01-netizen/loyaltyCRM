@@ -1,4 +1,4 @@
-package service
+package legacy
 
 import (
 	"archive/zip"
@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/errs"
+	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
 	"github.com/warwick/checkin/internal/xlsx"
 )
@@ -40,7 +41,7 @@ var storeErrSyncRunning = store.ErrSyncRunning
 // reads — lists/<name>/page-*.json, movements/movements.xlsx,
 // details/<entity>/<key>.json — atomically (tmp+rename) and skips existing
 // detail files, so an interrupted job resumes instead of restarting.
-// Credentials come only from MigrationConfig (env); errors never carry them.
+// Credentials come only from service.MigrationConfig (env); errors never carry them.
 
 const legacyUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
 
@@ -114,8 +115,8 @@ type harvestStats struct {
 	deletedKeys    atomic.Int64
 }
 
-func (s *harvestStats) view(elapsed time.Duration) HarvestStatsView {
-	return HarvestStatsView{
+func (s *harvestStats) view(elapsed time.Duration) service.HarvestStatsView {
+	return service.HarvestStatsView{
 		Requests: s.requests.Load(), Retries: s.retries.Load(),
 		CacheHits: s.cacheHits.Load(), DetailsFetched: s.detailsFetched.Load(),
 		MediaFetched: s.mediaFetched.Load(), MediaCacheHits: s.mediaCacheHits.Load(),
@@ -137,19 +138,21 @@ type rateLimiter struct {
 	burst  float64
 	tokens float64
 	last   time.Time
+	now    func() time.Time
 }
 
 func newRateLimiter(rps int) *rateLimiter {
 	if rps < 1 {
 		rps = 1
 	}
-	return &rateLimiter{rate: float64(rps), burst: float64(rps), tokens: float64(rps), last: time.Now()}
+	nowFn := time.Now
+	return &rateLimiter{rate: float64(rps), burst: float64(rps), tokens: float64(rps), last: nowFn(), now: nowFn}
 }
 
 func (l *rateLimiter) wait(ctx context.Context) error {
 	for {
 		l.mu.Lock()
-		now := time.Now()
+		now := l.now()
 		l.tokens += now.Sub(l.last).Seconds() * l.rate
 		if l.tokens > l.burst {
 			l.tokens = l.burst
@@ -207,30 +210,37 @@ type legacyClient struct {
 	sessionUserID string
 	cacheTTL      time.Duration
 	stats         *harvestStats
+	now           func() time.Time
+	owner         *Legacy
 	// loginMu serializes re-login; loginGen counts successful logins so
 	// N workers that all see an expired session re-login once (INV-H6).
 	loginMu  sync.Mutex
 	loginGen atomic.Int64
 }
 
-func newLegacyClient(cfg MigrationConfig) (*legacyClient, error) {
+func newLegacyClient(cfg service.MigrationConfig) (*legacyClient, error) {
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		return nil, err
 	}
+	return newLegacyClientWithHTTP(cfg, &http.Client{Timeout: 120 * time.Second, Jar: jar})
+}
+
+func newLegacyClientWithHTTP(cfg service.MigrationConfig, hc *http.Client) (*legacyClient, error) {
 	return &legacyClient{
 		base:         strings.TrimRight(cfg.OldSiteBaseURL, "/"),
 		user:         cfg.OldSiteUsername,
 		pass:         cfg.OldSitePassword,
-		http:         &http.Client{Timeout: 120 * time.Second, Jar: jar},
-		limiter:      newRateLimiter(cfg.rps()),
-		workers:      cfg.workers(),
-		mediaWorkers: cfg.mediaWorkers(),
-		mediaRPSVal:  cfg.rps(),
-		mediaBase:    cfg.mediaBaseURL(),
+		http:         hc,
+		limiter:      newRateLimiter(cfgRPS(cfg)),
+		workers:      cfgWorkers(cfg),
+		mediaWorkers: cfgMediaWorkers(cfg),
+		mediaRPSVal:  cfgRPS(cfg),
+		mediaBase:    cfgMediaBaseURL(cfg),
 		bkk:          cfg.Bangkok,
 		listPageLen:  5000,
-		cacheTTL:     cfg.cacheTTL(),
+		cacheTTL:     cfgCacheTTL(cfg),
+		now:          time.Now,
 		stats:        &harvestStats{},
 	}, nil
 }
@@ -1062,7 +1072,7 @@ func (c *legacyClient) fetchDetailRecordBytes(ctx context.Context, path string, 
 		fields, images := parseHTMLForm(htmlBody)
 		rec := map[string]any{
 			"source":      path,
-			"fetched_at":  time.Now().UTC().Format(time.RFC3339),
+			"fetched_at":  c.now().UTC().Format(time.RFC3339),
 			"html_sha256": hashHex(b),
 			"fields":      fields,
 			"images":      images,
@@ -1465,7 +1475,7 @@ func strAny(v any) string {
 
 // --- sync orchestration --------------------------------------------------------
 
-func (m *Migration) StartSync(ctx context.Context, actorID uuid.UUID) (int64, error) {
+func (m *Legacy) StartSync(ctx context.Context, actorID uuid.UUID) (int64, error) {
 	if !m.SyncConfigured() {
 		return 0, errs.ServiceUnavailable("Legacy sync is not configured on this server (OLD_SITE_* env is unset).")
 	}
@@ -1477,150 +1487,131 @@ func (m *Migration) StartSync(ctx context.Context, actorID uuid.UUID) (int64, er
 		}
 		return 0, errs.Internal(err)
 	}
-	started := time.Now().UTC()
+	started := m.now().UTC()
 	go m.runSyncJob(jobID, lakeDir, started)
 	return jobID, nil
 }
 
-func (m *Migration) runSyncJob(jobID int64, lakeDir string, started time.Time) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
-	fail := func(stage string, err error) {
-		_ = m.db.UpdateSyncJob(ctx, jobID, "failed", stage, nil, truncateStr(err.Error(), 500), true)
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			fail("failed", fmt.Errorf("sync panicked: %v", r))
-		}
-	}()
-	// Progress writes are throttled to one DB update per 2s (NFR-4):
-	// thousands of parallel tasks must not become thousands of updates.
-	var progMu sync.Mutex
-	var lastProg time.Time
-	progress := func(stage string) {
-		progMu.Lock()
-		defer progMu.Unlock()
-		now := time.Now()
-		if now.Sub(lastProg) < 2*time.Second && lastProg != (time.Time{}) {
+func (m *Legacy) runSyncJob(jobID int64, lakeDir string, started time.Time) {
+	r := &jobRunner{m: m, jobID: jobID, timeout: 30 * time.Minute, panicPrefix: "sync panicked"}
+	r.run(func(ctx context.Context) {
+		fail := func(stage string, err error) { r.fail(ctx, stage, err) }
+		progress := func(stage string) { r.progress(ctx, stage) }
+		client, err := m.newClient()
+		if err != nil {
+			fail("starting", err)
 			return
 		}
-		lastProg = now
-		_ = m.db.UpdateSyncJob(ctx, jobID, "running", stage, nil, "", false)
-	}
-	client, err := newLegacyClient(m.cfg)
-	if err != nil {
-		fail("starting", err)
-		return
-	}
-	if err := mkdirAll0700(lakeDir); err != nil {
-		fail("starting", err)
-		return
-	}
-	progress("logging in")
-	if err := client.login(ctx); err != nil {
-		fail("logging in", err)
-		return
-	}
-	if err := client.resolveSessionUserID(ctx); err != nil {
-		fail("resolving session", err)
-		return
-	}
-	// Shared cache lake (doc 10 FR-4): details persist across jobs, so a
-	// warm delta run downloads only changed rows.
-	cache, err := loadLegacyCache(m.legacyCacheDir())
-	if err != nil {
-		fail("starting", err)
-		return
-	}
-	progress("harvesting lists")
-	if err := client.harvestListsCached(ctx, lakeDir, progress, cache); err != nil {
-		fail("harvesting lists", err)
-		return
-	}
-	_ = cache.save()
-	progress("harvesting movements")
-	// Movements window-delta (doc 10 phase 6, spike-proven): fetch only
-	// [snapshot-48h .. today] and splice into the cached full snapshot;
-	// any doubt falls back to the full export inside the client.
-	movWindowStart, movWindowEnd, forceMovFull := time.Time{}, time.Time{}, true
-	if ent, ok := cache.lookupMovements(); ok {
-		snap := ent.FetchedAt
-		if wmAt, _, werr := m.db.Watermark(ctx); werr == nil && wmAt != nil && wmAt.Before(snap) {
-			snap = *wmAt
+		if err := mkdirAll0700(lakeDir); err != nil {
+			fail("starting", err)
+			return
 		}
-		bkk := m.cfg.Bangkok
-		if bkk == nil {
-			bkk = time.UTC
+		progress("logging in")
+		if err := client.login(ctx); err != nil {
+			fail("logging in", err)
+			return
 		}
-		ws := snap.Add(-48 * time.Hour).In(bkk)
-		movWindowStart = time.Date(ws.Year(), ws.Month(), ws.Day(), 0, 0, 0, 0, bkk)
-		we := started.In(bkk)
-		movWindowEnd = time.Date(we.Year(), we.Month(), we.Day(), 0, 0, 0, 0, bkk)
-		if !movWindowEnd.Before(movWindowStart) {
-			forceMovFull = false
+		if err := client.resolveSessionUserID(ctx); err != nil {
+			fail("resolving session", err)
+			return
 		}
-	}
-	movementsDelta, err := client.harvestMovementsCached(ctx, lakeDir, cache, movWindowStart, movWindowEnd, forceMovFull)
-	if err != nil {
-		fail("harvesting movements", err)
-		return
-	}
-	progress("harvesting details")
-	if err := client.harvestDetailsMode(ctx, lakeDir, progress, cache, "delta"); err != nil {
-		fail("harvesting details", err)
-		return
-	}
-	progress("transforming")
-	manifestHash, err := transformLake(ctx, lakeDir, m.cfg.Bangkok)
-	if err != nil {
-		fail("transforming", err)
-		return
-	}
-	progress("diffing")
-	uploadID := uuid.New()
-	parseNotes, err := stageDerivedDir(ctx, m.db, uploadID, gopath.Join(lakeDir, "derived"))
-	if err != nil {
-		fail("diffing", err)
-		return
-	}
-	report, err := m.diffReport(ctx, uploadID, parseNotes)
-	_ = m.db.DeleteStaged(ctx, uploadID)
-	if err != nil {
-		fail("diffing", err)
-		return
-	}
-	hv := client.stats.view(time.Since(started))
-	summary := client.stats.summary()
-	if movementsDelta {
-		summary += " · movements window-delta"
-	}
-	syncReport := SyncReportView{Entities: report.Entities, Quarantine: report.Quarantine, Summary: summary, Harvest: &hv}
-	if err := m.db.UpdateSyncJob(ctx, jobID, "completed", "completed", syncReport, "", true); err != nil {
-		fail("diffing", err)
-		return
-	}
-	_ = m.db.SetWatermark(ctx, started, manifestHash)
-	// Audit the completed run (actor read back from the job row).
-	if job, jerr := m.db.GetSyncJob(ctx, jobID); jerr == nil && job.ActorID != nil {
-		_ = m.db.InTx(ctx, func(tx pgx.Tx) error {
-			return note(ctx, tx, job.ActorID, ActMigrationSync, "migration", fmt.Sprint(jobID), nil,
-				map[string]any{"lake_dir": lakeDir, "manifest_hash": manifestHash})
-		})
-	}
+		// Shared cache lake (doc 10 FR-4): details persist across jobs, so a
+		// warm delta run downloads only changed rows.
+		cache, err := loadLegacyCache(m.legacyCacheDir())
+		if err != nil {
+			fail("starting", err)
+			return
+		}
+		progress("harvesting lists")
+		if err := client.harvestListsCached(ctx, lakeDir, progress, cache); err != nil {
+			fail("harvesting lists", err)
+			return
+		}
+		_ = cache.save()
+		progress("harvesting movements")
+		// Movements window-delta (doc 10 phase 6, spike-proven): fetch only
+		// [snapshot-48h .. today] and splice into the cached full snapshot;
+		// any doubt falls back to the full export inside the client.
+		movWindowStart, movWindowEnd, forceMovFull := time.Time{}, time.Time{}, true
+		if ent, ok := cache.lookupMovements(); ok {
+			snap := ent.FetchedAt
+			if wmAt, _, werr := m.db.Watermark(ctx); werr == nil && wmAt != nil && wmAt.Before(snap) {
+				snap = *wmAt
+			}
+			bkk := m.cfg.Bangkok
+			if bkk == nil {
+				bkk = time.UTC
+			}
+			ws := snap.Add(-48 * time.Hour).In(bkk)
+			movWindowStart = time.Date(ws.Year(), ws.Month(), ws.Day(), 0, 0, 0, 0, bkk)
+			we := started.In(bkk)
+			movWindowEnd = time.Date(we.Year(), we.Month(), we.Day(), 0, 0, 0, 0, bkk)
+			if !movWindowEnd.Before(movWindowStart) {
+				forceMovFull = false
+			}
+		}
+		movementsDelta, err := client.harvestMovementsCached(ctx, lakeDir, cache, movWindowStart, movWindowEnd, forceMovFull)
+		if err != nil {
+			fail("harvesting movements", err)
+			return
+		}
+		progress("harvesting details")
+		if err := client.harvestDetailsMode(ctx, lakeDir, progress, cache, "delta"); err != nil {
+			fail("harvesting details", err)
+			return
+		}
+		progress("transforming")
+		manifestHash, err := m.transformLake(ctx, lakeDir, m.cfg.Bangkok)
+		if err != nil {
+			fail("transforming", err)
+			return
+		}
+		progress("diffing")
+		uploadID := uuid.New()
+		parseNotes, err := stageDerivedDir(ctx, m.db, uploadID, gopath.Join(lakeDir, "derived"))
+		if err != nil {
+			fail("diffing", err)
+			return
+		}
+		report, err := m.diffReport(ctx, uploadID, parseNotes)
+		_ = m.db.DeleteStaged(ctx, uploadID)
+		if err != nil {
+			fail("diffing", err)
+			return
+		}
+		hv := client.stats.view(time.Since(started))
+		summary := client.stats.summary()
+		if movementsDelta {
+			summary += " · movements window-delta"
+		}
+		syncReport := service.SyncReportView{Entities: report.Entities, Quarantine: report.Quarantine, Summary: summary, Harvest: &hv}
+		if err := m.db.UpdateSyncJob(ctx, jobID, "completed", "completed", syncReport, "", true); err != nil {
+			fail("diffing", err)
+			return
+		}
+		_ = m.db.SetWatermark(ctx, started, manifestHash)
+		// Audit the completed run (actor read back from the job row).
+		if job, jerr := m.db.GetSyncJob(ctx, jobID); jerr == nil && job.ActorID != nil {
+			_ = m.db.InTx(ctx, func(tx pgx.Tx) error {
+				return noteAudit(ctx, tx, job.ActorID, service.ActMigrationSync, "migration", fmt.Sprint(jobID), nil,
+					map[string]any{"lake_dir": lakeDir, "manifest_hash": manifestHash})
+			})
+		}
+	})
 }
 
 // GetSyncJob reads one sync job for the page's poll.
-func (m *Migration) GetSyncJob(ctx context.Context, id int64) (SyncJobView, error) {
+func (m *Legacy) GetSyncJob(ctx context.Context, id int64) (service.SyncJobView, error) {
 	job, err := m.db.GetSyncJob(ctx, id)
 	if err != nil {
-		return SyncJobView{}, errs.NotFound("sync job")
+		return service.SyncJobView{}, errs.NotFound("sync job")
 	}
-	view := SyncJobView{
+	view := service.SyncJobView{
 		ID: job.ID, Kind: job.Kind, Status: job.Status, Stage: job.Stage,
 		StartedAt: job.StartedAt, FinishedAt: job.FinishedAt, Error: job.Error, LakeDir: job.LakeDir,
 	}
 	if len(job.Report) > 0 {
-		var rep SyncReportView
+		var rep service.SyncReportView
 		if err := json.Unmarshal(job.Report, &rep); err == nil {
 			view.Report = &rep
 		}
@@ -1632,27 +1623,27 @@ func (m *Migration) GetSyncJob(ctx context.Context, id int64) (SyncJobView, erro
 // students/courses/campaigns/enrollments/sessions/check-ins/course_campaigns
 // upserted from the job's transformed lake; ledger, redemptions, rewards,
 // users and roles are never touched by a sync apply.
-func (m *Migration) ApplySync(ctx context.Context, jobID int64, actorID uuid.UUID) (ApplyResultView, error) {
+func (m *Legacy) ApplySync(ctx context.Context, jobID int64, actorID uuid.UUID) (service.ApplyResultView, error) {
 	job, err := m.db.GetSyncJob(ctx, jobID)
 	if err != nil {
-		return ApplyResultView{}, errs.NotFound("sync job")
+		return service.ApplyResultView{}, errs.NotFound("sync job")
 	}
 	if job.Kind != "sync" || job.Status != "completed" {
-		return ApplyResultView{}, errs.Conflict("Only a completed sync can be applied.")
+		return service.ApplyResultView{}, errs.Conflict("Only a completed sync can be applied.")
 	}
 	uploadID := uuid.New()
 	if _, err := stageDerivedDir(ctx, m.db, uploadID, gopath.Join(job.LakeDir, "derived")); err != nil {
-		return ApplyResultView{}, errs.Internal(err)
+		return service.ApplyResultView{}, errs.Internal(err)
 	}
 	watermark, _, err := m.db.Watermark(ctx)
 	if err != nil {
-		return ApplyResultView{}, errs.Internal(err)
+		return service.ApplyResultView{}, errs.Internal(err)
 	}
 	results, err := m.db.ApplyBundle(ctx, uploadID, watermark, true)
 	if err != nil {
-		return ApplyResultView{}, errs.Internal(err)
+		return service.ApplyResultView{}, errs.Internal(err)
 	}
-	return m.finishApply(ctx, uploadID, results, actorID, false, ActMigrationSyncApply)
+	return m.finishApply(ctx, uploadID, results, actorID, false, service.ActMigrationSyncApply)
 }
 
 func truncateStr(s string, n int) string {

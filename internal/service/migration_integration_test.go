@@ -1,9 +1,8 @@
-package service
+package service_test
 
 import (
 	"context"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -11,7 +10,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/warwick/checkin/internal/domain"
+	"github.com/warwick/checkin/internal/legacy"
+	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
+	"github.com/warwick/checkin/internal/testdb"
 )
 
 // Migration bundle roundtrip against a real database (doc 09 test matrix):
@@ -67,21 +69,13 @@ func migSeed(t *testing.T, pool *pgxpool.Pool) migFixture {
 }
 
 func TestMigrationBundleRoundtripAndConflict(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
-	pool, err := pgxpool.New(context.Background(), dsn)
-	if err != nil {
-		t.Fatalf("pool: %v", err)
-	}
-	defer pool.Close()
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	fx := migSeed(t, pool)
 
 	db := store.New(pool)
 	loc, _ := time.LoadLocation("Asia/Bangkok")
-	mig := NewMigration(db, MigrationConfig{Bangkok: loc})
+	mig := service.NewMigration(legacy.New(db, service.MigrationConfig{Bangkok: loc}))
 	actor := domain.User{ID: fx.actorID}
 
 	nowBKK := time.Now().In(loc)
@@ -98,7 +92,7 @@ func TestMigrationBundleRoundtripAndConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stage: %v", err)
 	}
-	var students, ledger *EntityDiffView
+	var students, ledger *service.EntityDiffView
 	for i := range report.Entities {
 		switch report.Entities[i].Entity {
 		case "students":

@@ -1,4 +1,4 @@
-package service
+package legacy
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/xlsx"
 )
 
@@ -71,7 +72,7 @@ func mustJSON(v any) string {
 func TestLegacyLoginResolveAndHarvestLists(t *testing.T) {
 	srv := fakeLegacy(t)
 	defer srv.Close()
-	cfg := MigrationConfig{OldSiteBaseURL: srv.URL, OldSiteUsername: "a@test.local", OldSitePassword: "secret-pw"}
+	cfg := service.MigrationConfig{OldSiteBaseURL: srv.URL, OldSiteUsername: "a@test.local", OldSitePassword: "secret-pw"}
 	c, err := newLegacyClient(cfg)
 	if err != nil {
 		t.Fatal(err)

@@ -1,4 +1,4 @@
-package service
+package legacy
 
 import (
 	"context"
@@ -135,10 +135,12 @@ func sniffLegacyImage(data []byte, contentType string) bool {
 }
 
 type mediaHarvester struct {
-	base    string
-	client  *http.Client
-	limiter *rateLimiter
-	stats   *harvestStats
+	base       string
+	client     *http.Client
+	limiter    *rateLimiter
+	stats      *harvestStats
+	manifestMu *sync.Mutex
+	now        func() time.Time
 }
 
 // probe fetches one id probing extensions in Python order. A 404 moves
@@ -225,10 +227,15 @@ func (c *legacyClient) harvestMedia(ctx context.Context, lakeDir string, cacheDi
 	sort.Strings(sortedIDs)
 
 	h := &mediaHarvester{
-		base:    c.cfgMediaBase(),
-		client:  &http.Client{Timeout: 120 * time.Second},
-		limiter: newRateLimiter(c.mediaRPS()),
-		stats:   c.stats,
+		base:       c.cfgMediaBase(),
+		client:     c.http,
+		limiter:    newRateLimiter(c.mediaRPS()),
+		stats:      c.stats,
+		manifestMu: &sync.Mutex{},
+		now:        c.now,
+	}
+	if c.owner != nil {
+		h.manifestMu = &c.owner.mediaManifestMu
 	}
 	type result struct {
 		id    string
@@ -329,27 +336,25 @@ func (h *mediaHarvester) fetchOne(ctx context.Context, id, src, cacheMediaDir st
 	if err := writeFileAtomic(dest, data); err != nil {
 		return res{}, err
 	}
-	// Append to the cache manifest under a lock held by the caller shape:
-	// fetchOne runs in workers, so guard appends with a package-level mutex
-	// keyed by dir via appendMediaCacheManifest's own lock.
-	if err := appendMediaCacheManifest(cacheMediaDir, mediaManifestEntry{
+	// Append to the cache manifest under the harvester mutex (the
+	// owning Legacy's mediaManifestMu when the client came from one):
+	// fetchOne runs in workers, so appends are serialized there.
+	if err := h.appendMediaCacheManifest(cacheMediaDir, mediaManifestEntry{
 		ID: id, Status: "ok", URL: url, ContentType: ctype, Bytes: len(data),
-		SHA256: sha256Hex(data), Source: src, FetchedAt: time.Now().UTC().Format(time.RFC3339),
+		SHA256: sha256Hex(data), Source: src, FetchedAt: h.now().UTC().Format(time.RFC3339),
 	}); err != nil {
 		return res{}, err
 	}
 	h.stats.mediaFetched.Add(1)
 	return res{id: id, entry: mediaManifestEntry{
 		ID: id, Status: "ok", URL: url, ContentType: ctype, Bytes: len(data),
-		SHA256: sha256Hex(data), Source: src, FetchedAt: time.Now().UTC().Format(time.RFC3339),
+		SHA256: sha256Hex(data), Source: src, FetchedAt: h.now().UTC().Format(time.RFC3339),
 	}}, nil
 }
 
-var mediaManifestMu sync.Mutex
-
-func appendMediaCacheManifest(cacheMediaDir string, e mediaManifestEntry) error {
-	mediaManifestMu.Lock()
-	defer mediaManifestMu.Unlock()
+func (h *mediaHarvester) appendMediaCacheManifest(cacheMediaDir string, e mediaManifestEntry) error {
+	h.manifestMu.Lock()
+	defer h.manifestMu.Unlock()
 	f, err := os.OpenFile(gopath.Join(cacheMediaDir, "manifest.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err

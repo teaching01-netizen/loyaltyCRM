@@ -1,4 +1,4 @@
-package service
+package legacy
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
 )
 
@@ -92,7 +93,57 @@ func seedFixtureLegacy(t *testing.T, f *fakeLegacySite) {
 	f.postRows["/admin/api/SearchEnrollment"] = []map[string]any{{"Name": "W240001 - Araya Example", "AdminName": "Admin Name", "Date": "01/01/2026"}}
 }
 
-func pollJob(t *testing.T, m *Migration, jobID int64, timeout time.Duration) SyncJobView {
+// migSeed/migFixture copied verbatim from service migration_integration_test.go
+// (same package-local helper; the legacy move split the two test files
+// across packages).
+type migFixture struct {
+	studentID  uuid.UUID
+	campaignID int64
+	actorID    uuid.UUID
+}
+
+func migSeed(t *testing.T, pool *pgxpool.Pool) migFixture {
+	t.Helper()
+	ctx := context.Background()
+	tag := uuid.NewString()[:8]
+	var studentID uuid.UUID
+	for attempt := 0; attempt < 10; attempt++ {
+		wcode := fmt.Sprintf("W%06d", uuid.New().ID()%1000000)
+		err := pool.QueryRow(ctx, `
+			insert into students (wcode, first_name_en, last_name_en, phone)
+			values ($1, 'Mig', 'Test', '0812345678') returning id`, wcode).Scan(&studentID)
+		if err == nil {
+			break
+		}
+		if attempt == 9 {
+			t.Fatalf("student seed: %v", err)
+		}
+	}
+	var campID int64
+	if err := pool.QueryRow(ctx, `
+		insert into campaigns (code, name, kind, points) values ($1, 'Mig bundle camp', 'normal', 25)
+		returning id`, "MIG"+tag).Scan(&campID); err != nil {
+		t.Fatalf("campaign seed: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into points_ledger (student_id, points, origin, campaign_id, description, campaign_limit)
+		values ($1, 25, 'campaign', $2, 'mig seed', null)`, studentID, campID); err != nil {
+		t.Fatalf("ledger seed: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `update point_balances set balance = 25 where student_id = $1`, studentID); err != nil {
+		t.Fatalf("balance seed: %v", err)
+	}
+	var actorID uuid.UUID
+	if err := pool.QueryRow(ctx, `
+		insert into users (email, full_name, password_hash, role_id)
+		select $1, 'Mig Actor', 'x', r.id from roles r where r.name = 'Administrator'
+		returning id`, "mig-"+tag+"@test.local").Scan(&actorID); err != nil {
+		t.Fatalf("actor seed: %v", err)
+	}
+	return migFixture{studentID: studentID, campaignID: campID, actorID: actorID}
+}
+
+func pollJob(t *testing.T, m *Legacy, jobID int64, timeout time.Duration) service.SyncJobView {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -106,9 +157,12 @@ func pollJob(t *testing.T, m *Migration, jobID int64, timeout time.Duration) Syn
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("job %d still running after %s", jobID, timeout)
-	return SyncJobView{}
+	return service.SyncJobView{}
 }
 
+// NOTE: testdb.Open is not adopted here: this test derives scratch-DB
+// DSNs from TEST_DATABASE_URL (admin/live/target), which a pool-only
+// helper cannot supply. Skip semantics are preserved manually below.
 // Doc 10 appendix A integration: fake legacy -> full rebuild into a fresh
 // target DB (counts, gates, temp-password login), live DB untouched,
 // second run refused by the fresh-target check, same-DB refused at start.
@@ -168,7 +222,7 @@ func TestFullSyncRebuildIntegration(t *testing.T) {
 	cfg.DataDir = t.TempDir()
 	cfg.Bangkok = loc
 	cfg.FullSyncTargetDatabaseURL = targetDSN
-	mig := NewMigration(store.New(livePool), cfg)
+	mig := New(store.New(livePool), cfg)
 
 	var liveStudentsBefore int
 	if err := livePool.QueryRow(ctx, "select count(*) from students").Scan(&liveStudentsBefore); err != nil {
@@ -222,7 +276,7 @@ func TestFullSyncRebuildIntegration(t *testing.T) {
 		t.Fatalf("target counts = %v, want 1 student/user/course/ledger row from the fixture", counts)
 	}
 	// Temp-password login works against the rebuilt DB.
-	auth := NewAuth(store.NewUsers(targetPool), time.Hour, 24*time.Hour)
+	auth := service.NewAuth(store.NewUsers(targetPool), time.Hour, 24*time.Hour)
 	sess, err := auth.SignIn(ctx, credParts[0], credParts[1], "127.0.0.1", "fullsync-test")
 	if err != nil {
 		t.Fatalf("temp password login on rebuilt DB: %v", err)
@@ -261,7 +315,7 @@ func TestFullSyncRebuildIntegration(t *testing.T) {
 	// Same-database target is refused before a job is created.
 	cfgSame := cfg
 	cfgSame.FullSyncTargetDatabaseURL = liveDSN
-	migSame := NewMigration(store.New(livePool), cfgSame)
+	migSame := New(store.New(livePool), cfgSame)
 	if _, err := migSame.StartFullSync(ctx, fx.actorID); err == nil || !strings.Contains(err.Error(), "different database") {
 		t.Fatalf("same-db start err = %v, want different-database refusal", err)
 	}

@@ -1,4 +1,4 @@
-package service
+package legacy
 
 import (
 	"archive/zip"
@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/warwick/checkin/internal/errs"
+	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
 )
 
@@ -25,8 +26,6 @@ import (
 // any byte is trusted (INV-3): entry allowlist, count/size ceilings, then
 // SHA-256 verification of every file against the manifest. A bundle that
 // fails any check applies zero rows because ParseBundleZip returns nothing.
-
-const BundleSchemaVersion = 1
 
 const (
 	maxBundleBytes       = 64 << 20
@@ -39,35 +38,8 @@ const (
 	bundleSourceInstance = "checkin"
 )
 
-// BundleManifest is the zip's contract file.
-type BundleManifest struct {
-	SchemaVersion  int             `json:"schemaVersion"`
-	GeneratedAt    string          `json:"generatedAt"`
-	Range          BundleRange     `json:"range"`
-	SourceInstance string          `json:"sourceInstance"`
-	Files          []BundleFileRef `json:"files"`
-}
-
-// BundleRange is the export window (dates are Asia/Bangkok calendar days).
-type BundleRange struct {
-	From string `json:"from"`
-	To   string `json:"to"`
-	TZ   string `json:"tz"`
-}
-
-// BundleFileRef is one file's row count and hash.
-type BundleFileRef struct {
-	Name   string `json:"name"`
-	Rows   int    `json:"rows"`
-	SHA256 string `json:"sha256"`
-}
-
-// QuarantineNote is one row refused at parse time (the diff adds more).
-type QuarantineNote struct {
-	Entity string
-	Key    string
-	Reason string
-}
+// The BundleManifest/BundleRange/BundleFileRef/QuarantineNote types
+// live in package service (the C1 facade DTOs); this file is the zip logic.
 
 func bundleCSVBytes(header []string, rows [][]string) ([]byte, error) {
 	var buf bytes.Buffer
@@ -90,13 +62,13 @@ func hashHex(b []byte) string {
 // BuildBundleZip renders files (spec file -> data rows, no header) plus the
 // media index into a deterministic zip: fixed entry order, zip timestamps
 // pinned to generatedAt, so the same rows re-export byte-identical.
-func BuildBundleZip(files map[string][][]string, generatedAt time.Time, rng BundleRange) ([]byte, BundleManifest, error) {
+func BuildBundleZip(files map[string][][]string, generatedAt time.Time, rng service.BundleRange) ([]byte, service.BundleManifest, error) {
 	names := []string{}
 	payloads := map[string][]byte{}
 	for _, sp := range store.BundleSpecs {
 		b, err := bundleCSVBytes(sp.Columns, files[sp.File])
 		if err != nil {
-			return nil, BundleManifest{}, err
+			return nil, service.BundleManifest{}, err
 		}
 		payloads[sp.File] = b
 		names = append(names, sp.File)
@@ -104,13 +76,13 @@ func BuildBundleZip(files map[string][][]string, generatedAt time.Time, rng Bund
 	mediaHeader := strings.Split(mediaIndexColumns, ",")
 	mb, err := bundleCSVBytes(mediaHeader, files[mediaIndexFile])
 	if err != nil {
-		return nil, BundleManifest{}, err
+		return nil, service.BundleManifest{}, err
 	}
 	payloads[mediaIndexFile] = mb
 	names = append(names, mediaIndexFile)
 
-	manifest := BundleManifest{
-		SchemaVersion:  BundleSchemaVersion,
+	manifest := service.BundleManifest{
+		SchemaVersion:  service.BundleSchemaVersion,
 		GeneratedAt:    generatedAt.UTC().Format(time.RFC3339),
 		Range:          rng,
 		SourceInstance: bundleSourceInstance,
@@ -122,11 +94,11 @@ func BuildBundleZip(files map[string][][]string, generatedAt time.Time, rng Bund
 		return len(files[name])
 	}
 	for _, n := range names {
-		manifest.Files = append(manifest.Files, BundleFileRef{Name: n, Rows: rowCount(n), SHA256: hashHex(payloads[n])})
+		manifest.Files = append(manifest.Files, service.BundleFileRef{Name: n, Rows: rowCount(n), SHA256: hashHex(payloads[n])})
 	}
 	manBytes, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
-		return nil, BundleManifest{}, err
+		return nil, service.BundleManifest{}, err
 	}
 
 	var buf bytes.Buffer
@@ -142,14 +114,14 @@ func BuildBundleZip(files map[string][][]string, generatedAt time.Time, rng Bund
 	}
 	for _, n := range names {
 		if err := write(n, payloads[n]); err != nil {
-			return nil, BundleManifest{}, err
+			return nil, service.BundleManifest{}, err
 		}
 	}
 	if err := write(bundleManifestFile, append(manBytes, '\n')); err != nil {
-		return nil, BundleManifest{}, err
+		return nil, service.BundleManifest{}, err
 	}
 	if err := zw.Close(); err != nil {
-		return nil, BundleManifest{}, err
+		return nil, service.BundleManifest{}, err
 	}
 	return buf.Bytes(), manifest, nil
 }
@@ -167,16 +139,16 @@ func bundleAllowedNames() map[string]store.BundleSpec {
 // quarantined with reasons. Any structural failure — oversize, unknown or
 // traversal entry, hash or row-count mismatch, wrong schema version, bad
 // header — is an error and nothing is staged (INV-3).
-func ParseBundleZip(data []byte) (map[string][][]string, BundleManifest, []QuarantineNote, error) {
+func ParseBundleZip(data []byte) (map[string][][]string, service.BundleManifest, []service.QuarantineNote, error) {
 	if len(data) > maxBundleBytes {
-		return nil, BundleManifest{}, nil, errs.FieldValidation("file", "That bundle is larger than 64 MiB.")
+		return nil, service.BundleManifest{}, nil, errs.FieldValidation("file", "That bundle is larger than 64 MiB.")
 	}
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return nil, BundleManifest{}, nil, errs.FieldValidation("file", "That file is not a readable bundle zip.")
+		return nil, service.BundleManifest{}, nil, errs.FieldValidation("file", "That file is not a readable bundle zip.")
 	}
 	if len(zr.File) > maxBundleEntries {
-		return nil, BundleManifest{}, nil, errs.FieldValidation("file", "That bundle has too many files.")
+		return nil, service.BundleManifest{}, nil, errs.FieldValidation("file", "That bundle has too many files.")
 	}
 	allowed := bundleAllowedNames()
 	entries := map[string][]byte{}
@@ -192,47 +164,47 @@ func ParseBundleZip(data []byte) (map[string][][]string, BundleManifest, []Quara
 				// Allowlist matching is also the traversal defence: entry
 				// names are never joined into paths, and anything that is
 				// not exactly a known file is refused.
-				return nil, BundleManifest{}, nil, errs.FieldValidation("file", "That bundle contains an unexpected file: "+name)
+				return nil, service.BundleManifest{}, nil, errs.FieldValidation("file", "That bundle contains an unexpected file: "+name)
 			}
 		}
 		if seen[name] {
-			return nil, BundleManifest{}, nil, errs.FieldValidation("file", "That bundle contains a duplicate file: "+name)
+			return nil, service.BundleManifest{}, nil, errs.FieldValidation("file", "That bundle contains a duplicate file: "+name)
 		}
 		seen[name] = true
 		if f.UncompressedSize64 > maxBundleFileBytes {
-			return nil, BundleManifest{}, nil, errs.FieldValidation("file", "That bundle contains a file that is too large.")
+			return nil, service.BundleManifest{}, nil, errs.FieldValidation("file", "That bundle contains a file that is too large.")
 		}
 		total += f.UncompressedSize64
 		if total > maxBundleTotalBytes {
-			return nil, BundleManifest{}, nil, errs.FieldValidation("file", "That bundle expands beyond the size limit.")
+			return nil, service.BundleManifest{}, nil, errs.FieldValidation("file", "That bundle expands beyond the size limit.")
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return nil, BundleManifest{}, nil, errs.FieldValidation("file", "That bundle could not be read.")
+			return nil, service.BundleManifest{}, nil, errs.FieldValidation("file", "That bundle could not be read.")
 		}
 		b, err := io.ReadAll(io.LimitReader(rc, maxBundleFileBytes+1))
 		rc.Close()
 		if err != nil || len(b) > maxBundleFileBytes {
-			return nil, BundleManifest{}, nil, errs.FieldValidation("file", "That bundle could not be read.")
+			return nil, service.BundleManifest{}, nil, errs.FieldValidation("file", "That bundle could not be read.")
 		}
 		entries[name] = b
 	}
 	manBytes, ok := entries[bundleManifestFile]
 	if !ok {
-		return nil, BundleManifest{}, nil, errs.FieldValidation("file", "That bundle has no manifest.json.")
+		return nil, service.BundleManifest{}, nil, errs.FieldValidation("file", "That bundle has no manifest.json.")
 	}
-	var manifest BundleManifest
+	var manifest service.BundleManifest
 	if err := json.Unmarshal(manBytes, &manifest); err != nil {
-		return nil, BundleManifest{}, nil, errs.FieldValidation("file", "That bundle's manifest is not readable.")
+		return nil, service.BundleManifest{}, nil, errs.FieldValidation("file", "That bundle's manifest is not readable.")
 	}
-	if manifest.SchemaVersion != BundleSchemaVersion {
-		return nil, BundleManifest{}, nil, errs.FieldValidation("file",
-			fmt.Sprintf("That bundle is schema version %d; this build reads version %d.", manifest.SchemaVersion, BundleSchemaVersion))
+	if manifest.SchemaVersion != service.BundleSchemaVersion {
+		return nil, service.BundleManifest{}, nil, errs.FieldValidation("file",
+			fmt.Sprintf("That bundle is schema version %d; this build reads version %d.", manifest.SchemaVersion, service.BundleSchemaVersion))
 	}
-	byName := map[string]BundleFileRef{}
+	byName := map[string]service.BundleFileRef{}
 	for _, fr := range manifest.Files {
 		if _, dup := byName[fr.Name]; dup {
-			return nil, BundleManifest{}, nil, errs.FieldValidation("file", "That bundle's manifest lists a file twice.")
+			return nil, service.BundleManifest{}, nil, errs.FieldValidation("file", "That bundle's manifest lists a file twice.")
 		}
 		byName[fr.Name] = fr
 	}
@@ -241,12 +213,12 @@ func ParseBundleZip(data []byte) (map[string][][]string, BundleManifest, []Quara
 			continue
 		}
 		if _, ok := byName[name]; !ok {
-			return nil, BundleManifest{}, nil, errs.FieldValidation("file", "That bundle contains a file its manifest does not list: "+name)
+			return nil, service.BundleManifest{}, nil, errs.FieldValidation("file", "That bundle contains a file its manifest does not list: "+name)
 		}
 	}
 
 	files := map[string][][]string{}
-	var notes []QuarantineNote
+	var notes []service.QuarantineNote
 	verify := func(name string, header []string, spec *store.BundleSpec) error {
 		fr, ok := byName[name]
 		raw, present := entries[name]
@@ -287,11 +259,11 @@ func ParseBundleZip(data []byte) (map[string][][]string, BundleManifest, []Quara
 	for _, sp := range store.BundleSpecs {
 		spec := sp
 		if err := verify(sp.File, sp.Columns, &spec); err != nil {
-			return nil, BundleManifest{}, nil, err
+			return nil, service.BundleManifest{}, nil, err
 		}
 	}
 	if err := verify(mediaIndexFile, strings.Split(mediaIndexColumns, ","), nil); err != nil {
-		return nil, BundleManifest{}, nil, err
+		return nil, service.BundleManifest{}, nil, err
 	}
 	if files[mediaIndexFile] == nil {
 		files[mediaIndexFile] = [][]string{}
@@ -387,9 +359,9 @@ func rowKey(entity string, cols []string, row []string) string {
 	}
 }
 
-func validateBundleRows(spec store.BundleSpec, rows [][]string) ([][]string, []QuarantineNote) {
+func validateBundleRows(spec store.BundleSpec, rows [][]string) ([][]string, []service.QuarantineNote) {
 	valid := make([][]string, 0, len(rows))
-	var notes []QuarantineNote
+	var notes []service.QuarantineNote
 	colIdx := map[string]int{}
 	for i, c := range spec.Columns {
 		colIdx[c] = i
@@ -399,7 +371,7 @@ func validateBundleRows(spec store.BundleSpec, rows [][]string) ([][]string, []Q
 		if key == "" && len(row) > 0 {
 			key = row[0]
 		}
-		notes = append(notes, QuarantineNote{Entity: spec.Entity, Key: key, Reason: reason})
+		notes = append(notes, service.QuarantineNote{Entity: spec.Entity, Key: key, Reason: reason})
 	}
 	for _, row := range rows {
 		if len(row) != len(spec.Columns) {

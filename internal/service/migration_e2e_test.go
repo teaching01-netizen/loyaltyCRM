@@ -1,4 +1,4 @@
-package service
+package service_test
 
 import (
 	"context"
@@ -10,7 +10,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/warwick/checkin/internal/domain"
+	"github.com/warwick/checkin/internal/legacy"
+	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
+	"github.com/warwick/checkin/internal/testdb"
 )
 
 // Full-scale bundle transfer (doc 09 FR-2/FR-3 acceptance): export every
@@ -61,17 +64,13 @@ func TestMigrationBundleFullTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srcPool.Close()
-	dstPool, err := pgxpool.New(ctx, dstDSN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dstPool.Close()
+	dstPool := testdb.Open(t) // TEST_DATABASE_URL presence already checked above (with MIG09_SRC_URL)
 
 	srcDB := store.New(srcPool)
 	dstDB := store.New(dstPool)
 	loc, _ := time.LoadLocation("Asia/Bangkok")
-	srcSvc := NewMigration(srcDB, MigrationConfig{Bangkok: loc})
-	dstSvc := NewMigration(dstDB, MigrationConfig{Bangkok: loc})
+	srcSvc := service.NewMigration(legacy.New(srcDB, service.MigrationConfig{Bangkok: loc}))
+	dstSvc := service.NewMigration(legacy.New(dstDB, service.MigrationConfig{Bangkok: loc}))
 	srcActor := migActor(t, srcPool, "mig-e2e-src@test.local")
 	dstActor := migActor(t, dstPool, "mig-e2e-dst@test.local")
 

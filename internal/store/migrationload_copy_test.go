@@ -8,22 +8,15 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/warwick/checkin/internal/testdb"
 )
 
 // Doc 10 phase 5: LoadMediaDir COPY semantics match the old per-row
 // INSERT (png/jpeg only, jpg normalized, dup id once, missing/gif
 // skipped). Runs inside a tx that rolls back.
 func TestLoadMediaDirCopy(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
-	pool, err := pgxpool.New(context.Background(), dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
+	pool := testdb.Open(t)
 	ctx := context.Background()
 
 	dir := t.TempDir()

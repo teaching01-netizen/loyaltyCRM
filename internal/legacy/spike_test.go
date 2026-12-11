@@ -1,8 +1,11 @@
-package service
+//go:build spike
+
+package legacy
 
 // Phase 0 spike (doc 10 §7): MEASURES the real legacy site. Gated by
 // LEGACY_SPIKE=1 so normal suites never touch the network. Reads
-// OLD_SITE_* from ../../.env (never printed). Staged politely: probes
+// OLD_SITE_* from the repo-root .env (../../.env relative to this
+// package directory, internal/legacy; never printed). Staged politely: probes
 // first at low rps, then escalating concurrency that stops at the first
 // 429/error level, then one full and one date-windowed movement export.
 
@@ -22,10 +25,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/xlsx"
 )
 
-func spikeCreds(t *testing.T) MigrationConfig {
+func spikeCreds(t *testing.T) service.MigrationConfig {
 	t.Helper()
 	data, err := os.ReadFile(gopath.Join("..", "..", ".env"))
 	if err != nil {
@@ -42,7 +46,7 @@ func spikeCreds(t *testing.T) MigrationConfig {
 			env[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
 		}
 	}
-	cfg := MigrationConfig{
+	cfg := service.MigrationConfig{
 		OldSiteBaseURL: env["OLD_SITE_BASE_URL"], OldSiteUsername: env["OLD_SITE_USERNAME"],
 		OldSitePassword: env["OLD_SITE_PASSWORD"], HarvestWorkers: 1, HarvestRPS: 10,
 		MediaWorkers: 1, CacheTTLHours: 24,
