@@ -22,6 +22,30 @@ type CourseRow struct {
 	NextSession *int64
 }
 
+// CourseListFilter is the course list's filter. Status, when set, decides
+// active-vs-inactive on its own; when nil the IncludeArchived legacy rule
+// applies (archived courses excluded unless IncludeArchived). From/To bound
+// the cycle start date, inclusive on both ends.
+type CourseListFilter struct {
+	Query           string
+	Limit           int
+	IncludeArchived bool
+	Status          *bool
+	From            *time.Time
+	To              *time.Time
+}
+
+// courseListDate renders a filter instant as its calendar date: starts_on is
+// a date column, so the bound is the named day, not an instant in the
+// database session's timezone.
+func courseListDate(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := t.Format("2006-01-02")
+	return &s
+}
+
 // List returns courses matching a search, newest cycle first. There is no
 // pagination: 53 courses do not need it, and 205 would need a filter instead.
 //
@@ -30,20 +54,23 @@ type CourseRow struct {
 // not still offer a live room.
 // Count returns how many courses match a search, so the list can say when it
 // showed fewer than it has rather than hiding one silently.
-func (r *Courses) Count(ctx context.Context, q string, includeArchived ...bool) (int, error) {
+func (r *Courses) Count(ctx context.Context, f CourseListFilter) (int, error) {
 	var n int
 	err := r.db.QueryRow(ctx, `
 		select count(*)::int from courses c
 		where ($1 = '' or c.name ilike '%' || $1 || '%')
-		  and ($2 or c.is_active)`, q, len(includeArchived) > 0 && includeArchived[0]).Scan(&n)
+		  and ($2::boolean is null or c.is_active = $2)
+		  and ($2::boolean is not null or $3 or c.is_active)
+		  and ($4::date is null or c.starts_on >= $4::date)
+		  and ($5::date is null or c.starts_on <= $5::date)`, f.Query, f.Status, f.IncludeArchived, courseListDate(f.From), courseListDate(f.To)).Scan(&n)
 	return n, err
 }
 
-func (r *Courses) List(ctx context.Context, q string, limit int, includeArchived ...bool) ([]CourseRow, error) {
+func (r *Courses) List(ctx context.Context, f CourseListFilter) ([]CourseRow, error) {
+	limit := f.Limit
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
-	archived := len(includeArchived) > 0 && includeArchived[0]
 
 	rows, err := r.db.Query(ctx, `
 		select
@@ -57,9 +84,12 @@ func (r *Courses) List(ctx context.Context, q string, limit int, includeArchived
 		from courses c
 		left join users u on u.id = c.teacher_id
 		where ($1 = '' or c.name ilike '%' || $1 || '%')
-		  and ($2 or c.is_active)
+		  and ($2::boolean is null or c.is_active = $2)
+		  and ($2::boolean is not null or $3 or c.is_active)
+		  and ($4::date is null or c.starts_on >= $4::date)
+		  and ($5::date is null or c.starts_on <= $5::date)
 		order by c.starts_on desc, c.id desc
-		limit $3`, q, archived, limit)
+		limit $6`, f.Query, f.Status, f.IncludeArchived, courseListDate(f.From), courseListDate(f.To), limit)
 	if err != nil {
 		return nil, err
 	}

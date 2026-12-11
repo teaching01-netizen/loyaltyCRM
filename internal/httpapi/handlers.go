@@ -1,11 +1,14 @@
 package httpapi
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/warwick/checkin/internal/errs"
+	"github.com/warwick/checkin/internal/service"
 )
 
 // ---------------------------------------------------------------------------
@@ -109,7 +112,64 @@ func (s *Server) handleCourses(w http.ResponseWriter, r *http.Request) {
 		limit = parsed
 	}
 
-	courses, err := s.Catalog.Courses(r.Context(), r.URL.Query().Get("q"), limit, queryBool(r, "include_archived"))
+	var status *bool
+	switch r.URL.Query().Get("status") {
+	case "":
+	case "active":
+		v := true
+		status = &v
+	case "inactive":
+		v := false
+		status = &v
+	default:
+		writeProblem(w, r, errs.FieldValidation("status", "Status must be active or inactive."))
+		return
+	}
+
+	loc := time.UTC
+	if s.Config != nil && s.Config.BangkokLocation != nil {
+		loc = s.Config.BangkokLocation
+	}
+	var from, to *time.Time
+	if raw := r.URL.Query().Get("from"); raw != "" {
+		t, perr := time.ParseInLocation("2006-01-02", raw, loc)
+		if perr != nil {
+			writeProblem(w, r, errs.FieldValidation("from", "That date is not valid."))
+			return
+		}
+		from = &t
+	}
+	if raw := r.URL.Query().Get("to"); raw != "" {
+		t, perr := time.ParseInLocation("2006-01-02", raw, loc)
+		if perr != nil {
+			writeProblem(w, r, errs.FieldValidation("to", "That date is not valid."))
+			return
+		}
+		to = &t
+	}
+
+	filter := service.CourseFilter{
+		Query:           r.URL.Query().Get("q"),
+		Limit:           limit,
+		IncludeArchived: queryBool(r, "include_archived"),
+		Status:          status,
+		From:            from,
+		To:              to,
+	}
+	// catalogSvc (server.go) is the pre-filter interface; the wired Catalog
+	// offers the filtered read, and a Catalog without it must not silently
+	// ignore a filter the coordinator asked for.
+	var courses service.CourseList
+	var err error
+	if filtered, ok := s.Catalog.(interface {
+		CoursesFiltered(ctx context.Context, f service.CourseFilter) (service.CourseList, error)
+	}); ok {
+		courses, err = filtered.CoursesFiltered(r.Context(), filter)
+	} else if status != nil || from != nil || to != nil {
+		err = errs.Internal(errors.New("catalog does not support course filters"))
+	} else {
+		courses, err = s.Catalog.Courses(r.Context(), filter.Query, limit, filter.IncludeArchived)
+	}
 	if err != nil {
 		writeProblem(w, r, err)
 		return

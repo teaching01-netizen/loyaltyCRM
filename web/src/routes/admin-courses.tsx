@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { problemDetail } from '../shared/api/client'
 import { createCourse, getCourseCampaigns, enrollStudents, listCourses, listEnrollments, listTeachers, removeEnrollment, setCourseActive, updateCourse } from '../shared/api/ops/courses'
 import { listCampaigns } from '../shared/api/ops/campaigns'
@@ -16,14 +16,16 @@ import { BackLink, TextLink } from '../shared/ui/link'
 import { ImageUploadField, ImportButton, TemplateLink } from '../shared/ui/file-controls'
 
 // The course form. It is the one screen that generates work: picking an
-// attendance campaign and a class count creates the class rows, which is why
-// those two sit together and nothing else on the form does.
+// attendance campaign and a class count creates the class rows.
 export function AdminCoursesRoute() {
   const [editing, setEditing] = useState<CourseRow | null>(null)
   const [creating, setCreating] = useState(false)
   const [archiving, setArchiving] = useState<CourseRow | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [formPending, setFormPending] = useState(false)
+  const [statusFilter, setStatusFilter] = useState<'' | 'active' | 'inactive'>('')
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
   const formRef = useRef<HTMLFormElement>(null)
   const queryClient = useQueryClient()
 
@@ -35,8 +37,15 @@ export function AdminCoursesRoute() {
   }
 
   const courses = useQuery({
-    queryKey: qk.courses('admin'),
-    queryFn: () => listCourses({ includeArchived: true }),
+    queryKey: qk.courses(`admin:${statusFilter}:${from}:${to}`),
+    queryFn: () =>
+      listCourses({
+        includeArchived: true,
+        status: statusFilter || undefined,
+        from: from || undefined,
+        to: to || undefined,
+      }),
+    placeholderData: keepPreviousData,
   })
 
   const toggle = useMutation({
@@ -112,6 +121,34 @@ export function AdminCoursesRoute() {
           {notice}
         </p>
       ) : null}
+
+      <div className="mt-6 grid gap-4 sm:grid-cols-3">
+        <Field label="Status">
+          {(id, invalid) => (
+            <Select
+              id={id}
+              invalid={invalid}
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as '' | 'active' | 'inactive')}
+            >
+              <option value="">All</option>
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </Select>
+          )}
+        </Field>
+        <Field label="Starts from">
+          {(id, invalid) => (
+            <TextInput id={id} invalid={invalid} type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+          )}
+        </Field>
+        <Field label="Starts to">
+          {(id, invalid) => (
+            <TextInput id={id} invalid={invalid} type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+          )}
+        </Field>
+      </div>
+
       <div className="mt-6 border-t border-line">
         {courses.data?.courses.map((course) => (
           <div
@@ -127,14 +164,29 @@ export function AdminCoursesRoute() {
                 className="block truncate text-base font-medium text-ink after:absolute after:inset-0 after:content-[''] group-hover:underline focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-tealdeep"
               >
                 {course.name}
-                {!course.is_active ? <span className="ml-2 text-sub text-secondary">Archived</span> : null}
                 <ChevronRight className="ml-1 inline h-4 w-4 align-[-2px] text-muted" />
               </Link>
               <p className="mt-0.5 text-sub text-secondary">
                 {formatDate(course.cycle_start)} to {formatDate(course.cycle_end)} ·{' '}
-                <span className="num">{course.enrolled}</span> enrolled
+                {course.teacher || 'No teacher'} ·{' '}
+                <span className="num">{course.enrolled}</span> enrolled · {cycleLabel(course.cycle_state)}
               </p>
             </div>
+
+            <span
+              className={[
+                'relative z-10 inline-flex shrink-0 items-center gap-1.5 rounded-pill border px-3 py-1 text-sub font-medium',
+                course.is_active
+                  ? 'border-tealdeep/40 bg-tealsoft text-tealdeep'
+                  : 'border-line bg-subtle text-secondary',
+              ].join(' ')}
+            >
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 rounded-full ${course.is_active ? 'bg-teal' : 'bg-muted'}`}
+              />
+              {course.is_active ? 'Active' : 'Inactive'}
+            </span>
 
             {course.is_active && (course.live_session_id || course.next_session_id) ? (
               <Link
@@ -183,7 +235,11 @@ export function AdminCoursesRoute() {
         ))}
 
         {courses.data && courses.data.courses.length === 0 ? (
-          <p className="py-10 text-base text-ink">No courses yet. Create the first one.</p>
+          <p className="py-10 text-base text-ink">
+            {statusFilter || from || to
+              ? 'No courses match these filters.'
+              : 'No courses yet. Create the first one.'}
+          </p>
         ) : null}
       </div>
 
@@ -201,6 +257,17 @@ export function AdminCoursesRoute() {
       ) : null}
     </section>
   )
+}
+
+function cycleLabel(state: CourseRow['cycle_state']): string {
+  switch (state) {
+    case 'in_cycle':
+      return 'In cycle'
+    case 'upcoming':
+      return 'Starts soon'
+    case 'ended':
+      return 'Ended'
+  }
 }
 
 function CourseForm({
@@ -309,6 +376,8 @@ function CourseForm({
     <form ref={formRef} onSubmit={submit}>
 
       <div className="mt-6 grid gap-5 md:grid-cols-2">
+        <Checkbox label="Active" checked={active} onChange={setActive} />
+
         <div className="md:col-span-2">
           <Field label="Name" error={fieldErrors.name}>
             {(id, invalid) => (
@@ -323,6 +392,20 @@ function CourseForm({
           </Field>
         </div>
 
+        <div className="grid grid-cols-2 gap-5 md:col-span-2">
+          <Field label="Starts" error={fieldErrors.cycle_start}>
+            {(id, invalid) => (
+              <TextInput id={id} invalid={invalid} type="date" value={start} onChange={(e) => setStart(e.target.value)} />
+            )}
+          </Field>
+
+          <Field label="Ends" error={fieldErrors.cycle_end}>
+            {(id, invalid) => (
+              <TextInput id={id} invalid={invalid} type="date" value={end} onChange={(e) => setEnd(e.target.value)} />
+            )}
+          </Field>
+        </div>
+
         <div className="md:col-span-2">
           <ImageUploadField
             label="Course image"
@@ -331,35 +414,6 @@ function CourseForm({
             helper="Upload a PNG or JPEG, or paste a link."
           />
         </div>
-
-        <Field label="Starts" error={fieldErrors.cycle_start}>
-          {(id, invalid) => (
-            <TextInput id={id} invalid={invalid} type="date" value={start} onChange={(e) => setStart(e.target.value)} />
-          )}
-        </Field>
-
-        <Field label="Ends" error={fieldErrors.cycle_end}>
-          {(id, invalid) => (
-            <TextInput id={id} invalid={invalid} type="date" value={end} onChange={(e) => setEnd(e.target.value)} />
-          )}
-        </Field>
-
-        <Field
-          label="Participation limit"
-          helper="Per class, per student. Blank means unlimited."
-          error={fieldErrors.limit_participation_points}
-        >
-          {(id, invalid) => (
-            <TextInput
-              id={id}
-              invalid={invalid}
-              type="number"
-              min={1}
-              value={limit}
-              onChange={(e) => setLimit(e.target.value)}
-            />
-          )}
-        </Field>
 
         <Field
           label="Teacher"
@@ -382,6 +436,19 @@ function CourseForm({
           )}
         </Field>
 
+        <Field label="Enrolment campaign" error={fieldErrors.enrollment_campaign_id}>
+          {(id, invalid) => (
+            <Select id={id} invalid={invalid} value={enrollment} onChange={(e) => setEnrollment(e.target.value)}>
+              <option value="">None</option>
+              {enrollmentCampaigns.map((c) => (
+                <option key={c.campaign_id} value={c.campaign_id}>
+                  {c.name} · {c.points} points
+                </option>
+              ))}
+            </Select>
+          )}
+        </Field>
+
         <Field label="Attendance campaign" error={fieldErrors.attendance_campaign_id}>
           {(id, invalid) => (
             <Select
@@ -392,19 +459,6 @@ function CourseForm({
             >
               <option value="">None</option>
               {attendanceCampaigns.map((c) => (
-                <option key={c.campaign_id} value={c.campaign_id}>
-                  {c.name} · {c.points} points
-                </option>
-              ))}
-            </Select>
-          )}
-        </Field>
-
-        <Field label="Enrolment campaign" error={fieldErrors.enrollment_campaign_id}>
-          {(id, invalid) => (
-            <Select id={id} invalid={invalid} value={enrollment} onChange={(e) => setEnrollment(e.target.value)}>
-              <option value="">None</option>
-              {enrollmentCampaigns.map((c) => (
                 <option key={c.campaign_id} value={c.campaign_id}>
                   {c.name} · {c.points} points
                 </option>
@@ -446,6 +500,7 @@ function CourseForm({
             )}
           </Field>
         </div>
+
         {!course ? (
           <Field
             label="Classes"
@@ -466,9 +521,22 @@ function CourseForm({
           </Field>
         ) : null}
 
-        <div className="flex items-end">
-          <Checkbox label="Active" checked={active} onChange={setActive} />
-        </div>
+        <Field
+          label="Participation limit"
+          helper="Per class, per student. Blank means unlimited."
+          error={fieldErrors.limit_participation_points}
+        >
+          {(id, invalid) => (
+            <TextInput
+              id={id}
+              invalid={invalid}
+              type="number"
+              min={1}
+              value={limit}
+              onChange={(e) => setLimit(e.target.value)}
+            />
+          )}
+        </Field>
       </div>
 
       <div className="mt-6 space-y-4">
