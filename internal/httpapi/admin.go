@@ -84,7 +84,7 @@ func (s *Server) handleCreateCourse(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	id, err := s.admin.CreateCourse(r.Context(), d, user)
+	id, err := s.AdminCourses.CreateCourse(r.Context(), d, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -111,7 +111,7 @@ func (s *Server) handleUpdateCourse(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	if err := s.admin.UpdateCourse(r.Context(), id, d, user); err != nil {
+	if err := s.AdminCourses.UpdateCourse(r.Context(), id, d, user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -131,7 +131,7 @@ func (s *Server) handleCourseCampaigns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	links, err := s.admin.CourseCampaigns(r.Context(), id)
+	links, err := s.AdminCourses.CourseCampaigns(r.Context(), id)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -150,7 +150,7 @@ func (s *Server) handleCourseCampaigns(w http.ResponseWriter, r *http.Request) {
 
 // handleTeachers lists assignable teachers for the course form picker.
 func (s *Server) handleTeachers(w http.ResponseWriter, r *http.Request) {
-	teachers, err := s.admin.Teachers(r.Context())
+	teachers, err := s.AdminCourses.Teachers(r.Context())
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -181,7 +181,7 @@ func (s *Server) handleToggleCourse(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	if err := s.admin.SetCourseActive(r.Context(), id, *in.IsActive, user); err != nil {
+	if err := s.AdminCourses.SetCourseActive(r.Context(), id, *in.IsActive, user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -195,7 +195,7 @@ func (s *Server) handleEnrollments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	students, err := s.admin.EnrolledStudents(r.Context(), id)
+	students, err := s.AdminCourses.EnrolledStudents(r.Context(), id)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -236,7 +236,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	result, err := s.admin.Enroll(r.Context(), courseID, ids, user)
+	result, err := s.AdminCourses.Enroll(r.Context(), courseID, ids, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -260,7 +260,7 @@ func (s *Server) handleUnenroll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	if err := s.admin.Unenroll(r.Context(), courseID, studentID, user); err != nil {
+	if err := s.AdminCourses.Unenroll(r.Context(), courseID, studentID, user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -288,7 +288,7 @@ func (in campaignDraftRequest) draft() service.CampaignDraft {
 }
 
 func (s *Server) handleCampaigns(w http.ResponseWriter, r *http.Request) {
-	campaigns, err := s.admin.Campaigns(r.Context(), r.URL.Query().Get("kind"))
+	campaigns, err := s.AdminCourses.Campaigns(r.Context(), r.URL.Query().Get("kind"))
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -317,7 +317,7 @@ func (s *Server) handleCreateCampaign(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	id, err := s.admin.CreateCampaign(r.Context(), in.draft(), user)
+	id, err := s.AdminCourses.CreateCampaign(r.Context(), in.draft(), user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -339,7 +339,7 @@ func (s *Server) handleUpdateCampaign(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	if err := s.admin.UpdateCampaign(r.Context(), id, in.draft(), user); err != nil {
+	if err := s.AdminCourses.UpdateCampaign(r.Context(), id, in.draft(), user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -378,7 +378,7 @@ func (s *Server) handleCreateStudent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	id, err := s.admin.CreateStudent(r.Context(), in.draft(), user)
+	id, err := s.AdminStudents.CreateStudent(r.Context(), in.draft(), user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -400,7 +400,7 @@ func (s *Server) handleUpdateStudent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	if err := s.admin.UpdateStudent(r.Context(), id, in.draft(), user); err != nil {
+	if err := s.AdminStudents.UpdateStudent(r.Context(), id, in.draft(), user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -415,7 +415,7 @@ func (s *Server) handleTerminateStudent(w http.ResponseWriter, r *http.Request) 
 	}
 
 	user, _ := UserFrom(r.Context())
-	if err := s.admin.Terminate(r.Context(), id, user); err != nil {
+	if err := s.AdminStudents.Terminate(r.Context(), id, user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -430,7 +430,7 @@ func (s *Server) handleReactivateStudent(w http.ResponseWriter, r *http.Request)
 	}
 
 	user, _ := UserFrom(r.Context())
-	if err := s.admin.Reactivate(r.Context(), id, user); err != nil {
+	if err := s.AdminStudents.Reactivate(r.Context(), id, user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -482,7 +482,7 @@ func (s *Server) handleCreateReward(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	id, err := s.admin.CreateReward(r.Context(), d, user)
+	id, err := s.AdminRewards.CreateReward(r.Context(), d, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -509,7 +509,7 @@ func (s *Server) handleUpdateReward(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	if err := s.admin.UpdateReward(r.Context(), id, d, user); err != nil {
+	if err := s.AdminRewards.UpdateReward(r.Context(), id, d, user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}

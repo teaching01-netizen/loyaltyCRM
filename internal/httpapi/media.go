@@ -35,7 +35,7 @@ func (s *Server) handleUploadMedia(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, err)
 		return
 	}
-	row, err := s.media.Upload(r.Context(), data, filename, user)
+	row, err := s.Media.Upload(r.Context(), data, filename, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -52,7 +52,7 @@ func (s *Server) handleGetMedia(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, errs.NotFound("image"))
 		return
 	}
-	row, err := s.media.Get(r.Context(), id)
+	row, err := s.Media.Get(r.Context(), id)
 	if err != nil {
 		writeProblem(w, r, err)
 		return

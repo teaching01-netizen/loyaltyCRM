@@ -15,12 +15,12 @@ import (
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, healthResponse{
 		Status:  "ok",
-		UptimeS: int64(time.Since(s.started).Seconds()),
+		UptimeS: int64(time.Since(s.Started).Seconds()),
 	})
 }
 
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
-	if err := s.db.Ping(r.Context()); err != nil {
+	if err := s.DB.Ping(r.Context()); err != nil {
 		writeProblem(w, r, errs.Internal(err))
 		return
 	}
@@ -43,14 +43,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	session, err := s.auth.SignIn(r.Context(), in.Email, in.Password,
-		clientIP(r, s.cfg.TrustProxy), r.UserAgent())
+	session, err := s.Auth.SignIn(r.Context(), in.Email, in.Password,
+		clientIP(r, s.Config.TrustProxy), r.UserAgent())
 	if err != nil {
 		writeProblem(w, r, err)
 		return
 	}
 
-	secure := s.cfg.Env != "dev"
+	secure := s.Config.Env != "dev"
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookie,
 		Value:    session.ID,
@@ -73,7 +73,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if err := s.auth.SignOut(r.Context(), SessionIDFrom(r.Context())); err != nil {
+	if err := s.Auth.SignOut(r.Context(), SessionIDFrom(r.Context())); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -109,7 +109,7 @@ func (s *Server) handleCourses(w http.ResponseWriter, r *http.Request) {
 		limit = parsed
 	}
 
-	courses, err := s.catalog.Courses(r.Context(), r.URL.Query().Get("q"), limit, queryBool(r, "include_archived"))
+	courses, err := s.Catalog.Courses(r.Context(), r.URL.Query().Get("q"), limit, queryBool(r, "include_archived"))
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -133,7 +133,7 @@ func (s *Server) handleCourse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	course, err := s.catalog.CourseByID(r.Context(), id)
+	course, err := s.Catalog.CourseByID(r.Context(), id)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -153,7 +153,7 @@ func (s *Server) handleStudents(w http.ResponseWriter, r *http.Request) {
 		limit = parsed
 	}
 
-	students, err := s.catalog.Students(r.Context(), r.URL.Query().Get("q"), limit)
+	students, err := s.Catalog.Students(r.Context(), r.URL.Query().Get("q"), limit)
 	if err != nil {
 		writeProblem(w, r, err)
 		return

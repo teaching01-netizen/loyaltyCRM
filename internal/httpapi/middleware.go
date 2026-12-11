@@ -142,7 +142,7 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 			return
 		}
 
-		user, csrf, storedID, err := s.auth.Authenticate(r.Context(), cookie.Value)
+		user, csrf, storedID, err := s.Auth.Authenticate(r.Context(), cookie.Value)
 		if err != nil {
 			writeProblem(w, r, err)
 			return
@@ -158,7 +158,7 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 			Name:     csrfCookie,
 			Value:    csrf,
 			Path:     "/",
-			Secure:   s.cfg.Env != "dev",
+			Secure:   s.Config.Env != "dev",
 			SameSite: http.SameSiteLaxMode,
 		})
 

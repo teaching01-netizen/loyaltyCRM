@@ -28,14 +28,14 @@ func (s *Server) parseMovementFilter(r *http.Request) (service.MovementFilter, e
 		return f, err
 	}
 	if raw := q.Get("from"); raw != "" {
-		t, perr := time.ParseInLocation("2006-01-02", raw, s.cfg.BangkokLocation)
+		t, perr := time.ParseInLocation("2006-01-02", raw, s.Config.BangkokLocation)
 		if perr != nil {
 			return f, errs.FieldValidation("from", "That date is not valid.")
 		}
 		f.From = &t
 	}
 	if raw := q.Get("to"); raw != "" {
-		t, perr := time.ParseInLocation("2006-01-02", raw, s.cfg.BangkokLocation)
+		t, perr := time.ParseInLocation("2006-01-02", raw, s.Config.BangkokLocation)
 		if perr != nil {
 			return f, errs.FieldValidation("to", "That date is not valid.")
 		}
@@ -65,7 +65,7 @@ func (s *Server) handleMovement(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, err)
 		return
 	}
-	rows, err := s.points.Movement(r.Context(), f)
+	rows, err := s.Points.Movement(r.Context(), f)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -80,7 +80,7 @@ func (s *Server) handleMovementCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.Limit = 500
-	rows, err := s.points.Movement(r.Context(), f)
+	rows, err := s.Points.Movement(r.Context(), f)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -92,7 +92,7 @@ func (s *Server) handleMovementCSV(w http.ResponseWriter, r *http.Request) {
 			adjusted = "Yes"
 		}
 		out = append(out, []string{
-			row.CreatedAt.In(s.cfg.BangkokLocation).Format("2006-01-02 15:04"),
+			row.CreatedAt.In(s.Config.BangkokLocation).Format("2006-01-02 15:04"),
 			row.WCode, row.FullName, row.CampaignName, row.CourseName,
 			row.Description, strconv.Itoa(int(row.Points)), string(row.Origin), adjusted,
 		})
@@ -111,7 +111,7 @@ func (s *Server) handleBalances(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	rows, err := s.points.Balances(r.Context(), r.URL.Query().Get("q"), limit)
+	rows, err := s.Points.Balances(r.Context(), r.URL.Query().Get("q"), limit)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -129,7 +129,7 @@ type presetRequest struct {
 }
 
 func (s *Server) handlePresets(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.points.Presets(r.Context())
+	rows, err := s.Points.Presets(r.Context())
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -144,7 +144,7 @@ func (s *Server) handleCreatePreset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, _ := UserFrom(r.Context())
-	row, err := s.points.CreatePreset(r.Context(), in.Reason, in.Points, user)
+	row, err := s.Points.CreatePreset(r.Context(), in.Reason, in.Points, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -159,7 +159,7 @@ func (s *Server) handleDeletePreset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, _ := UserFrom(r.Context())
-	if err := s.points.DeletePreset(r.Context(), id, user); err != nil {
+	if err := s.Points.DeletePreset(r.Context(), id, user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -172,7 +172,7 @@ func (s *Server) handleRedemptionsCSV(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, err)
 		return
 	}
-	rows, err := s.rewards.ExportQueue(r.Context(), service.QueueFilter{
+	rows, err := s.Rewards.ExportQueue(r.Context(), service.QueueFilter{
 		Status:   r.URL.Query().Get("status"),
 		RewardID: rewardID,
 		Query:    r.URL.Query().Get("q"),
@@ -185,7 +185,7 @@ func (s *Server) handleRedemptionsCSV(w http.ResponseWriter, r *http.Request) {
 	for _, row := range rows {
 		out = append(out, []string{
 			strconv.FormatInt(row.ID, 10),
-			row.CreatedAt.In(s.cfg.BangkokLocation).Format("2006-01-02 15:04:05"),
+			row.CreatedAt.In(s.Config.BangkokLocation).Format("2006-01-02 15:04:05"),
 			row.WCode, row.FullName, row.RewardName,
 			strconv.Itoa(int(row.Points)), string(row.Status), row.Reason,
 		})

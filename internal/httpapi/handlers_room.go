@@ -23,7 +23,7 @@ func (s *Server) handleRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	room, err := s.attend.Room.State(r.Context(), id)
+	room, err := s.Room.State(r.Context(), id)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -39,7 +39,7 @@ func (s *Server) handleOpenRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	user, _ := UserFrom(r.Context())
 
-	room, err := s.attend.Room.Open(r.Context(), id, user)
+	room, err := s.Room.Open(r.Context(), id, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -55,7 +55,7 @@ func (s *Server) handleCloseRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	user, _ := UserFrom(r.Context())
 
-	if err := s.attend.Room.Close(r.Context(), id, user); err != nil {
+	if err := s.Room.Close(r.Context(), id, user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -70,7 +70,7 @@ func (s *Server) handleRotateQR(w http.ResponseWriter, r *http.Request) {
 	}
 	user, _ := UserFrom(r.Context())
 
-	payload, err := s.attend.Room.Rotate(r.Context(), id, user)
+	payload, err := s.Room.Rotate(r.Context(), id, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -86,7 +86,7 @@ func (s *Server) handleRestartQR(w http.ResponseWriter, r *http.Request) {
 	}
 	user, _ := UserFrom(r.Context())
 
-	payload, err := s.attend.Room.Restart(r.Context(), id, user)
+	payload, err := s.Room.Restart(r.Context(), id, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -121,7 +121,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		lastID, _ = strconv.ParseInt(raw, 10, 64)
 	}
 
-	events, cancel := s.hub.Subscribe(id, lastID)
+	events, cancel := s.Hub.Subscribe(id, lastID)
 	defer cancel()
 
 	fmt.Fprint(w, "retry: 3000\n\n")
@@ -176,7 +176,7 @@ func (s *Server) handleAward(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	res, err := s.ledger.AwardClass(r.Context(), sessionID, in.StudentID, in.Points, user)
+	res, err := s.Ledger.AwardClass(r.Context(), sessionID, in.StudentID, in.Points, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -212,7 +212,7 @@ func (s *Server) handleCorrect(w http.ResponseWriter, r *http.Request) {
 		in.Reason = "staff correction"
 	}
 
-	res, err := s.ledger.Correct(r.Context(), entryID, in.Reason, user)
+	res, err := s.Ledger.Correct(r.Context(), entryID, in.Reason, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -227,7 +227,7 @@ func (s *Server) handleLedger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ledger, err := s.points.StudentLedger(r.Context(), studentID, r.URL.Query().Get("month"))
+	ledger, err := s.Points.StudentLedger(r.Context(), studentID, r.URL.Query().Get("month"))
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -258,10 +258,10 @@ func (s *Server) handleAdjustment(w http.ResponseWriter, r *http.Request) {
 	user, _ := UserFrom(r.Context())
 	var balance int32
 	if in.PresetID != nil {
-		balance, err = s.points.AdjustByPreset(r.Context(), studentID, *in.PresetID, user)
+		balance, err = s.Points.AdjustByPreset(r.Context(), studentID, *in.PresetID, user)
 	} else {
 		var res service.Result
-		res, err = s.ledger.Adjust(r.Context(), studentID, in.Points, in.Reason, user)
+		res, err = s.Ledger.Adjust(r.Context(), studentID, in.Points, in.Reason, user)
 		balance = res.Balance
 	}
 	if err != nil {
