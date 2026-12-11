@@ -39,7 +39,7 @@ function Balances() {
     <div className="mt-8">
       <h2 className="text-md font-semibold text-ink">Balances</h2>
       <div className="mt-4 max-w-sm">
-        <SearchField label="Search students" visibleLabel value={q} onQueryChange={setQ} placeholder="W-code or name" />
+        <SearchField label="Search students" visibleLabel value={q} onQueryChange={setQ} placeholder="W-code, name or nickname" />
       </div>
       {queryGate(balances, 'the balances') ?? (
         <ul className="mt-4 border-t border-line">
@@ -55,6 +55,7 @@ function Balances() {
                 {s.full_name}
               </Link>
               <span className="num text-sub text-secondary">{s.wcode}</span>
+              <span className="min-w-0 truncate text-sub text-secondary">{s.nickname || '—'}</span>
               <span className="num w-20 text-right text-base text-ink">{s.balance}</span>
               <ChevronRight className="h-4 w-4 shrink-0 self-center text-muted" />
             </li>
