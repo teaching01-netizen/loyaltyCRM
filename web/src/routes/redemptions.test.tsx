@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
 import { stubFetch, problem, type StubResponse } from '../test/fetch-stub'
 import { RedemptionsRoute } from './redemptions'
+import { formatDateTime } from '../shared/format'
 
 const AWAITING = [
   {
@@ -36,6 +37,24 @@ const DELIVERED = [
     status: 'delivered',
     age_hours: 9,
   },
+]
+
+const REJECTED = [
+  {
+    redemption_id: 4,
+    at: '2026-12-01T03:00:00Z',
+    student: { student_id: 'stu-4', wcode: 'W000004', full_name: 'Dan Dee' },
+    reward: { reward_id: 2, name: 'Book' },
+    points: 20,
+    status: 'rejected',
+    age_hours: 48,
+    reason: 'Damaged voucher',
+  },
+]
+
+const REWARDS_LIST = [
+  { reward_id: 1, name: 'Coffee' },
+  { reward_id: 2, name: 'Book' },
 ]
 
 function renderRedemptions() {
@@ -73,6 +92,12 @@ function stubQueue(opts: {
       }
       const ids = (body as { redemption_ids: number[] }).redemption_ids
       return { status: 200, body: { delivered: ids.map(String), failed: [] } }
+    }
+    if (method === 'GET' && path.startsWith('/rewards?')) {
+      return { status: 200, body: { rewards: REWARDS_LIST } }
+    }
+    if (method === 'GET' && path.startsWith('/redemptions?status=rejected')) {
+      return { status: 200, body: { redemptions: REJECTED, next_cursor: null } }
     }
     if (method === 'GET' && path.startsWith('/redemptions?status=delivered')) {
       return opts.delivered ? opts.delivered() : { status: 200, body: { redemptions: DELIVERED, next_cursor: null } }
@@ -169,5 +194,64 @@ describe('Redemptions bulk deliver confirmation', () => {
     expect(await screen.findByText(/Cara Chai/)).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByText('Updating…')).not.toBeInTheDocument())
     expect(await screen.findByText(/1 delivered/)).toBeInTheDocument()
+  })
+})
+
+describe('Redemptions row details and filters', () => {
+  it('shows redemption id, absolute date/time and age, plus the reason on a rejected row', async () => {
+    stubQueue({})
+    renderRedemptions()
+
+    expect(await screen.findByText(/Ada Srisai/)).toBeInTheDocument()
+    expect(document.body.textContent).toContain('#1')
+    expect(document.body.textContent).toContain(formatDateTime('2026-12-01T00:00:00Z'))
+    expect(document.body.textContent).toContain('3 hours')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rejected' }))
+    expect(await screen.findByText(/Dan Dee/)).toBeInTheDocument()
+    expect(document.body.textContent).toContain('#4')
+    expect(document.body.textContent).toContain(formatDateTime('2026-12-01T03:00:00Z'))
+    expect(document.body.textContent).toContain('2 days')
+    expect(screen.getByText('Damaged voucher')).toBeInTheDocument()
+  })
+
+  it('sends reward and redeemed-date filters, keeps them across status tabs, and puts them on the export link', async () => {
+    const { calls } = stubQueue({})
+    renderRedemptions()
+
+    expect(await screen.findByText(/Ada Srisai/)).toBeInTheDocument()
+    expect(await screen.findByRole('option', { name: 'Coffee' })).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Reward'), { target: { value: '1' } })
+    await waitFor(() => expect(calls.some((c) => c.path.includes('reward_id=1'))).toBe(true))
+
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-12-01' } })
+    fireEvent.change(screen.getByLabelText('To'), { target: { value: '2026-12-05' } })
+    await waitFor(() =>
+      expect(
+        calls.some((c) => c.path.includes('from=2026-12-01') && c.path.includes('to=2026-12-05')),
+      ).toBe(true),
+    )
+
+    const href = screen.getByRole('link', { name: /Export CSV/ }).getAttribute('href') ?? ''
+    expect(href).toContain('status=awaiting')
+    expect(href).toContain('reward_id=1')
+    expect(href).toContain('from=2026-12-01')
+    expect(href).toContain('to=2026-12-05')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delivered' }))
+    expect(await screen.findByText(/Cara Chai/)).toBeInTheDocument()
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) =>
+            c.method === 'GET' &&
+            c.path.startsWith('/redemptions?status=delivered') &&
+            c.path.includes('reward_id=1') &&
+            c.path.includes('from=2026-12-01') &&
+            c.path.includes('to=2026-12-05'),
+        ),
+      ).toBe(true),
+    )
   })
 })

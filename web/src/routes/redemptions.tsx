@@ -10,18 +10,18 @@ import {
 import { textLinkClass } from '../shared/ui/link'
 import * as Dialog from '@radix-ui/react-dialog'
 import { problemDetail, ProblemError } from '../shared/api/client'
-import { deliverRedemptions, listRedemptions, rejectRedemption } from '../shared/api/ops/rewards'
+import { deliverRedemptions, listRedemptions, listRewards, rejectRedemption } from '../shared/api/ops/rewards'
 import { meQuery } from '../shared/api/ops/session'
 import { qk } from '../shared/api/keys'
 import type { BulkFailure, Redemption, RedemptionsPage, RedemptionStatus } from '../shared/api/types'
-import { formatAge, plural } from '../shared/format'
+import { formatAge, formatDateTime, plural } from '../shared/format'
 import { RewardsSubnav } from './rewards'
 import { queryGate } from '../shared/ui/async'
 import { Button } from '../shared/ui/button'
 import { Segmented } from '../shared/ui/segmented'
 import { ExportLink } from '../shared/ui/link'
 import { BottomDialog } from '../shared/ui/dialog'
-import { ConfirmDialog, SearchField } from '../shared/ui/form'
+import { ConfirmDialog, Field, SearchField, Select, TextInput } from '../shared/ui/form'
 
 const FILTERS: { value: RedemptionStatus; label: string }[] = [
   { value: 'awaiting', label: 'Awaiting' },
@@ -50,18 +50,28 @@ export function RedemptionsRoute() {
 
   const [status, setStatus] = useState<RedemptionStatus>('awaiting')
   const [query, setQuery] = useState('')
+  const [rewardId, setRewardId] = useState('')
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [failures, setFailures] = useState<Record<number, string>>({})
   const [notice, setNotice] = useState<string | null>(null)
   const [rejectOpen, setRejectOpen] = useState(false)
   const [deliverOpen, setDeliverOpen] = useState(false)
 
-  const key = qk.redemptions(status, query)
+  const rewards = useQuery({
+    queryKey: qk.rewards(''),
+    queryFn: () => listRewards(''),
+  })
+
+  // qk.redemptions carries only status+q, so the reward/date filters ride
+  // along in a local key with the same prefix (bulk invalidation still hits).
+  const key = ['redemptions', { status, q: query, reward_id: rewardId, from, to }] as const
 
   const queue = useInfiniteQuery({
     queryKey: key,
     queryFn: ({ pageParam }) =>
-listRedemptions(status, query, PAGE_SIZE, pageParam),
+      listRedemptions(status, query, PAGE_SIZE, pageParam, { rewardId, from, to }),
     initialPageParam: undefined as number | undefined,
     // The server returns a cursor for any non-empty page, so a short page is the
     // last one. Without this the header claims "2+" and offers a Load more that
@@ -108,6 +118,12 @@ listRedemptions(status, query, PAGE_SIZE, pageParam),
   // Points are named in the confirmation only when every selected row is
   // among the loaded rows the total was summed from.
   const pointsKnown = selectedRows.length === selected.size
+
+  const exportParams = new URLSearchParams({ status, q: query })
+  if (rewardId) exportParams.set('reward_id', rewardId)
+  if (from) exportParams.set('from', from)
+  if (to) exportParams.set('to', to)
+  const exportHref = `/api/v1/redemptions.csv?${exportParams.toString()}`
 
   function chooseStatus(next: RedemptionStatus) {
     setStatus(next)
@@ -173,7 +189,7 @@ listRedemptions(status, query, PAGE_SIZE, pageParam),
         <Segmented label="Filter by status" value={status} options={FILTERS} onChange={chooseStatus} />
 
         <ExportLink
-          href={'/api/v1/redemptions.csv?status=' + status + '&q=' + encodeURIComponent(query)}
+          href={exportHref}
           className="ml-auto"
         >
           Export CSV
@@ -189,6 +205,63 @@ listRedemptions(status, query, PAGE_SIZE, pageParam),
               setSelected(new Set())
             }}
           />
+        </div>
+      </div>
+
+      <div className="mt-4 flex flex-wrap gap-3">
+        <div className="w-full max-w-[12rem]">
+          <Field label="Reward">
+            {(id, invalid) => (
+              <Select
+                id={id}
+                invalid={invalid}
+                value={rewardId}
+                onChange={(e) => {
+                  setRewardId(e.target.value)
+                  setSelected(new Set())
+                }}
+              >
+                <option value="">All rewards</option>
+                {(rewards.data?.rewards ?? []).map((r) => (
+                  <option key={r.reward_id} value={r.reward_id}>
+                    {r.name}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </Field>
+        </div>
+        <div className="w-full max-w-[10rem]">
+          <Field label="From">
+            {(id, invalid) => (
+              <TextInput
+                id={id}
+                invalid={invalid}
+                type="date"
+                value={from}
+                onChange={(e) => {
+                  setFrom(e.target.value)
+                  setSelected(new Set())
+                }}
+              />
+            )}
+          </Field>
+        </div>
+        <div className="w-full max-w-[10rem]">
+          <Field label="To">
+            {(id, invalid) => (
+              <TextInput
+                id={id}
+                invalid={invalid}
+                type="date"
+                value={to}
+                onChange={(e) => {
+                  setTo(e.target.value)
+                  setSelected(new Set())
+                }}
+              />
+            )}
+          </Field>
         </div>
       </div>
 
@@ -213,6 +286,8 @@ listRedemptions(status, query, PAGE_SIZE, pageParam),
                   Clear the search
                 </button>
               </>
+            ) : rewardId || from || to ? (
+              <p className="text-base text-ink">No redemption matches these filters.</p>
             ) : (
               <p className="text-base text-ink">
                 {awaiting ? 'Nothing waiting to be delivered' : `No ${statusLabel(status).toLowerCase()} redemptions`}
@@ -352,6 +427,10 @@ function QueueRow({
         <p className="mt-0.5 text-sub text-secondary">
           {row.reward.name} · <span className="num">{row.points}</span> points
         </p>
+        <p className="mt-0.5 text-sub text-secondary">
+          <span className="num">#{row.redemption_id}</span> · {formatDateTime(row.at)} ·{' '}
+          <span className="text-muted">{formatAge(row.age_hours)}</span>
+        </p>
         {row.reason ? <p className="mt-0.5 text-sub text-secondary">{row.reason}</p> : null}
         {failure ? (
           <p role="alert" className="mt-1 text-sub text-red">
@@ -360,9 +439,9 @@ function QueueRow({
         ) : null}
       </div>
 
-      <p className="shrink-0 pt-0.5 text-sub text-secondary">
-        {awaiting ? formatAge(row.age_hours) : statusLabel(row.status)}
-      </p>
+      {awaiting ? null : (
+        <p className="shrink-0 pt-0.5 text-sub text-secondary">{statusLabel(row.status)}</p>
+      )}
     </li>
   )
 }

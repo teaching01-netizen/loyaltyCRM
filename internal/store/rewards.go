@@ -102,6 +102,8 @@ type RedemptionFilter struct {
 	Status   *domain.RedemptionStatus
 	RewardID *int64
 	Query    string
+	From     *time.Time
+	To       *time.Time
 	AfterID  *int64
 	Limit    int
 }
@@ -125,9 +127,11 @@ func (r *Rewards) Queue(ctx context.Context, f RedemptionFilter) ([]RedemptionRo
 		  and ($2::bigint is null or rd.reward_id = $2)
 		  and ($3 = '' or s.full_name ilike '%' || $3 || '%' or s.wcode = upper($3))
 		  and ($4::bigint is null or rd.id > $4)
+		  and ($6::timestamptz is null or rd.created_at >= $6)
+		  and ($7::timestamptz is null or rd.created_at < $7)
 		order by rd.created_at, rd.id
-		limit $5`,
-		f.Status, f.RewardID, f.Query, f.AfterID, f.Limit)
+		limit $8`,
+		f.Status, f.RewardID, f.Query, f.AfterID, f.From, f.To, f.Limit)
 	if err != nil {
 		return nil, err
 	}
