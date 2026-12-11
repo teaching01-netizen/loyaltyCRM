@@ -211,5 +211,5 @@ func toPublicCheckIn(outcome service.CheckInOutcome) publicCheckInResponse {
 }
 
 type campaignListResponse struct {
-	Campaigns []campaignResponse `json:"campaigns"`
+	Campaigns []domain.Campaign `json:"campaigns"`
 }

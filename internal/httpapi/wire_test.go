@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/service"
 )
 
@@ -29,7 +30,7 @@ var clientTypes = []clientType{
 	{service.TeacherOption{}, "TeacherOption"},
 	{service.CourseCampaignLinks{}, "CourseCampaignLinks"},
 	{sessionResponse{}, "Session"},
-	{campaignResponse{}, "Campaign"},
+	{domain.Campaign{}, "Campaign"},
 	{studentResponse{}, "Student"},
 	{service.QRPayload{}, "QR"},
 	{rosterResponse{}, "RosterEntry"},
@@ -43,7 +44,7 @@ var clientTypes = []clientType{
 	{redemptionRow{}, "Redemption"},
 	{redemptionListResponse{}, "RedemptionsPage"},
 	{deliverResponse{}, "BulkOutcome"},
-	{roleResponse{}, "RoleRow"},
+	{domain.Role{}, "RoleRow"},
 	{roleListResponse{}, "RoleList"},
 	{studentRow{}, "StudentIdentity"},
 	{studentRewardRow{}, "StudentReward"},

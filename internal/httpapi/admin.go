@@ -282,19 +282,7 @@ func (s *Server) handleCampaigns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := make([]campaignResponse, 0, len(campaigns))
-	for _, c := range campaigns {
-		out = append(out, campaignResponse{
-			CampaignID:      c.ID,
-			Code:            c.Code,
-			Name:            c.Name,
-			Kind:            c.Kind,
-			Points:          c.Points,
-			LimitPerStudent: c.LimitPerStudent,
-			IsActive:        c.IsActive,
-		})
-	}
-	writeJSON(w, http.StatusOK, campaignListResponse{Campaigns: out})
+	writeJSON(w, http.StatusOK, campaignListResponse{Campaigns: campaigns})
 }
 
 func (s *Server) handleCreateCampaign(w http.ResponseWriter, r *http.Request) {

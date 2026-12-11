@@ -32,10 +32,13 @@ var AllPermissions = []Permission{
 }
 
 // Role is a named permission set.
+// The json tags are the wire shape. Audit, realtime and bundle paths never
+// marshal a Role directly (they use explicit maps/CSV rows), so tagging here
+// changes no stored or streamed bytes beyond the API response.
 type Role struct {
-	ID          int64
-	Name        string
-	Permissions []Permission
+	ID          int64        `json:"role_id"`
+	Name        string       `json:"name"`
+	Permissions []Permission `json:"permissions"`
 }
 
 // Has reports whether the role grants a permission.
@@ -112,13 +115,13 @@ func (k CampaignKind) Valid() bool {
 // Campaign is a point rule. A course's attendance campaign is also its class
 // key, which is why a session carries the campaign id.
 type Campaign struct {
-	ID              int64
-	Code            string
-	Name            string
-	Kind            CampaignKind
-	Points          int32
-	LimitPerStudent *int32 // nil means unlimited
-	IsActive        bool
+	ID              int64        `json:"campaign_id"`
+	Code            string       `json:"code,omitempty"`
+	Name            string       `json:"name"`
+	Kind            CampaignKind `json:"kind"`
+	Points          int32        `json:"points"`
+	LimitPerStudent *int32       `json:"limit_per_student,omitempty"` // nil means unlimited
+	IsActive        bool         `json:"is_active"`
 }
 
 // AllowsAnotherAward reports whether the limit permits one more award for a

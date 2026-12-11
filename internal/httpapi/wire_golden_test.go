@@ -56,14 +56,14 @@ func TestWireGoldenZeroValues(t *testing.T) {
 		{"auditRow", auditRow{}, `{"entry_id":0,"actor_id":null,"actor_name":"","action":"","entity":"","entity_id":"","before":null,"after":null,"at":` + gt0 + `}`},
 		{"auditListResponse", auditListResponse{}, `{"entries":null,"next_cursor":null}`},
 		{"auditActionsResponse", auditActionsResponse{}, `{"actions":null}`},
-		{"roleResponse", roleResponse{}, `{"role_id":0,"name":"","permissions":null}`},
+		{"domain.Role", domain.Role{}, `{"role_id":0,"name":"","permissions":null}`},
 		{"roleListResponse", roleListResponse{}, `{"roles":null,"all_permissions":null}`},
 		{"service.StaffView", service.StaffView{}, `{"user_id":` + gz + `,"email":"","full_name":"","role_id":0,"role":"","permissions":null,"is_active":false,"created_at":` + gt0 + `}`},
 		{"staffListResponse", staffListResponse{}, `{"staff":null,"roles":null}`},
 		{"sessionRow", sessionRow{}, `{"session_id":"","ip":"","user_agent":"","created_at":` + gt0 + `,"last_seen_at":` + gt0 + `,"expires_at":` + gt0 + `,"this_session":false}`},
 		{"mySessionsResponse", mySessionsResponse{}, `{"sessions":null}`},
 		{"sessionResponse", sessionResponse{}, sessionZero},
-		{"campaignResponse", campaignResponse{}, campaignZero},
+		{"domain.Campaign", domain.Campaign{}, campaignZero},
 		{"courseResponse", courseResponse{}, `{"course_id":0,"name":"","cycle_start":"","cycle_end":"","cycle_state":"","enrolled":0,"is_active":false}`},
 		{"service.TeacherOption", service.TeacherOption{}, `{"user_id":` + gz + `,"full_name":""}`},
 		{"teacherListResponse", teacherListResponse{}, `{"teachers":null}`},
@@ -193,8 +193,8 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 	staffJSON := `{"user_id":` + u1 + `,"email":"a@b.c","full_name":"A","role_id":3,"role":"Teacher","permissions":["home"],"is_active":true,"created_at":` + ts1 + `}`
 	sessionRowJSON := `{"session_id":"s1","ip":"127.0.0.1","user_agent":"ua","created_at":` + ts1 + `,"last_seen_at":` + ts1 + `,"expires_at":` + ts2 + `,"this_session":true}`
 
-	camp := campaignResponse{CampaignID: 7, Code: "ATT", Name: "Attend", Kind: domain.KindAttendance, Points: 5, LimitPerStudent: i32p(3), IsActive: true}
-	role := roleResponse{RoleID: 3, Name: "Teacher", Permissions: []domain.Permission{"home"}}
+	camp := domain.Campaign{ID: 7, Code: "ATT", Name: "Attend", Kind: domain.KindAttendance, Points: 5, LimitPerStudent: i32p(3), IsActive: true}
+	role := domain.Role{ID: 3, Name: "Teacher", Permissions: []domain.Permission{"home"}}
 	sess := sessionResponse{SessionID: 11, CourseID: 12, Seq: 2, Name: "S", Status: domain.StatusLive, StartsAt: timep(t1), EndsAt: timep(t2), Enrolled: 30, CheckedIn: 10, Campaign: camp, LimitPoints: i32p(5)}
 	course := courseResponse{CourseID: 1, Name: "Math", Detail: "D", ImageURL: "/i.png", CycleStart: "2026-01-01", CycleEnd: "2026-03-01", CycleState: domain.CycleInCycle, Enrolled: 20, IsActive: true, Teacher: "T", TeacherID: &uid, LiveSession: i64p(9), NextSession: i64p(10), LimitPoints: i32p(4)}
 	teacher := service.TeacherOption{ID: uid, FullName: "Teach"}
@@ -243,15 +243,15 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 		{"auditRow", auditOne, auditJSON},
 		{"auditListResponse", auditListResponse{Entries: []auditRow{auditOne}, NextCursor: i64p(99)}, `{"entries":[` + auditJSON + `],"next_cursor":99}`},
 		{"auditActionsResponse", auditActionsResponse{Actions: []string{"a", "b"}}, `{"actions":["a","b"]}`},
-		{"roleResponse", role, roleJSON},
-		{"roleListResponse", roleListResponse{Roles: []roleResponse{role}, AllPermissions: []domain.Permission{"home", "course"}}, `{"roles":[` + roleJSON + `],"all_permissions":["home","course"]}`},
+		{"domain.Role", role, roleJSON},
+		{"roleListResponse", roleListResponse{Roles: []domain.Role{role}, AllPermissions: []domain.Permission{"home", "course"}}, `{"roles":[` + roleJSON + `],"all_permissions":["home","course"]}`},
 		{"service.StaffView", staffOne, staffJSON},
-		{"staffListResponse", staffListResponse{Staff: []service.StaffView{staffOne}, Roles: []roleResponse{role}}, `{"staff":[` + staffJSON + `],"roles":[` + roleJSON + `]}`},
+		{"staffListResponse", staffListResponse{Staff: []service.StaffView{staffOne}, Roles: []domain.Role{role}}, `{"staff":[` + staffJSON + `],"roles":[` + roleJSON + `]}`},
 		{"sessionRow", sessionRowOne, sessionRowJSON},
 		{"mySessionsResponse", mySessionsResponse{Sessions: []sessionRow{sessionRowOne}}, `{"sessions":[` + sessionRowJSON + `]}`},
 		{"sessionResponse", sess, sessionJSON},
-		{"campaignResponse", camp, campJSON},
-		{"campaignResponse code omitted", campaignResponse{CampaignID: 7, Name: "Attend", Kind: domain.KindAttendance, Points: 5, IsActive: true}, `{"campaign_id":7,"name":"Attend","kind":"attendance","points":5,"is_active":true}`},
+		{"domain.Campaign", camp, campJSON},
+		{"domain.Campaign code omitted", domain.Campaign{ID: 7, Name: "Attend", Kind: domain.KindAttendance, Points: 5, IsActive: true}, `{"campaign_id":7,"name":"Attend","kind":"attendance","points":5,"is_active":true}`},
 		{"courseResponse", course, courseJSON},
 		{"service.TeacherOption", teacher, teacherJSON},
 		{"teacherListResponse", teacherListResponse{Teachers: []service.TeacherOption{teacher}}, `{"teachers":[` + teacherJSON + `]}`},
@@ -321,7 +321,7 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 		{"service.AwardedPoints", chkPoints, awardedPointsJSON},
 		{"publicCheckInResponse", publicCheckInResponse{CheckedIn: true, Student: checkInStudent{WCode: "W1", FullName: "Stu"}, Points: &chkPoints}, `{"checked_in":true,"already":false,"student":{"wcode":"W1","full_name":"Stu"},"points":` + awardedPointsJSON + `}`},
 		{"publicCheckInResponse nil points", publicCheckInResponse{Already: true, Student: checkInStudent{WCode: "W1", FullName: "Stu"}}, `{"checked_in":false,"already":true,"student":{"wcode":"W1","full_name":"Stu"},"points":null}`},
-		{"campaignListResponse", campaignListResponse{Campaigns: []campaignResponse{camp}}, `{"campaigns":[` + campJSON + `]}`},
+		{"campaignListResponse", campaignListResponse{Campaigns: []domain.Campaign{camp}}, `{"campaigns":[` + campJSON + `]}`},
 		{"studentResponse", stuResp, studentRespJSON},
 		{"studentListResponse", studentListResponse{Students: []studentResponse{stuResp}}, `{"students":[` + studentRespJSON + `]}`},
 		{"studentRow", stuRow, studentRowJSON},

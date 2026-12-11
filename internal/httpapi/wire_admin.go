@@ -70,32 +70,14 @@ func jsonOrNil(raw []byte) any {
 
 // --- Roles and staff ------------------------------------------------------
 
-type roleResponse struct {
-	RoleID      int64               `json:"role_id"`
-	Name        string              `json:"name"`
-	Permissions []domain.Permission `json:"permissions"`
-}
-
-func toRole(role domain.Role) roleResponse {
-	return roleResponse{RoleID: role.ID, Name: role.Name, Permissions: role.Permissions}
-}
-
-func toRoles(roles []domain.Role) []roleResponse {
-	out := make([]roleResponse, 0, len(roles))
-	for _, role := range roles {
-		out = append(out, toRole(role))
-	}
-	return out
-}
-
 type roleListResponse struct {
-	Roles          []roleResponse      `json:"roles"`
+	Roles          []domain.Role       `json:"roles"`
 	AllPermissions []domain.Permission `json:"all_permissions"`
 }
 
 type staffListResponse struct {
 	Staff []service.StaffView `json:"staff"`
-	Roles []roleResponse      `json:"roles"`
+	Roles []domain.Role       `json:"roles"`
 }
 
 // --- Sessions -------------------------------------------------------------

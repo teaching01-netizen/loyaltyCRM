@@ -21,18 +21,8 @@ type sessionResponse struct {
 	EndsAt      *time.Time           `json:"ends_at,omitempty"`
 	Enrolled    int32                `json:"enrolled"`
 	CheckedIn   int32                `json:"checked_in"`
-	Campaign    campaignResponse     `json:"campaign"`
+	Campaign    domain.Campaign      `json:"campaign"`
 	LimitPoints *int32               `json:"limit_participation_points,omitempty"`
-}
-
-type campaignResponse struct {
-	CampaignID      int64               `json:"campaign_id"`
-	Code            string              `json:"code,omitempty"`
-	Name            string              `json:"name"`
-	Kind            domain.CampaignKind `json:"kind"`
-	Points          int32               `json:"points"`
-	LimitPerStudent *int32              `json:"limit_per_student,omitempty"`
-	IsActive        bool                `json:"is_active"`
 }
 
 func toSession(s domain.Session) sessionResponse {
@@ -46,20 +36,8 @@ func toSession(s domain.Session) sessionResponse {
 		EndsAt:      s.EndsAt,
 		Enrolled:    s.Enrolled,
 		CheckedIn:   s.CheckedIn,
-		Campaign:    toCampaign(s.Campaign),
+		Campaign:    s.Campaign,
 		LimitPoints: s.LimitParticipationPoints,
-	}
-}
-
-func toCampaign(c domain.Campaign) campaignResponse {
-	return campaignResponse{
-		CampaignID:      c.ID,
-		Code:            c.Code,
-		Name:            c.Name,
-		Kind:            c.Kind,
-		Points:          c.Points,
-		LimitPerStudent: c.LimitPerStudent,
-		IsActive:        c.IsActive,
 	}
 }
 
