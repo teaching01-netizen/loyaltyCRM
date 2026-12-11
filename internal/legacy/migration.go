@@ -227,8 +227,8 @@ func (m *Legacy) finishApply(ctx context.Context, uploadID uuid.UUID, results []
 	if len(failures) == 0 {
 		if err := m.db.DeleteStaged(ctx, uploadID); err != nil {
 			// Staging ages out on the next stage anyway; a failed sweep is
-			// not an apply failure.
-			_ = err
+			// not an apply failure (the apply is already recorded above).
+			m.logger().Warn("failed to delete staged rows after successful apply; staging ages out on next stage", "upload_id", uploadID.String(), "err", err)
 		}
 	}
 	return view, nil

@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	gopath "path/filepath"
 	"sort"
@@ -50,6 +52,16 @@ type legacyCache struct {
 	mu  sync.Mutex
 	m   legacyCacheManifest
 	now func() time.Time
+	// log is set by job call sites after load; nil falls back to
+	// slog.Default() via logger() (tests load the cache directly).
+	log *slog.Logger
+}
+
+func (c *legacyCache) logger() *slog.Logger {
+	if c.log != nil {
+		return c.log
+	}
+	return slog.Default()
 }
 
 func cacheManifestPath(dir string) string { return gopath.Join(dir, "cache-manifest.json") }
@@ -211,7 +223,9 @@ func (c *legacyCache) evictDeleted(current map[string]bool) int {
 		}
 		parts := strings.SplitN(ck, "/", 2)
 		if len(parts) == 2 {
-			_ = os.Remove(c.detailFile(parts[0], parts[1]))
+			if err := os.Remove(c.detailFile(parts[0], parts[1])); err != nil && !errors.Is(err, os.ErrNotExist) {
+				c.logger().Debug("legacy cache evict remove failed", "key", ck, "err", err)
+			}
 		}
 		delete(c.m.Details, ck)
 		evicted++
@@ -225,7 +239,9 @@ func materialize(src, dst string) error {
 	if err := mkdirAll0700(gopath.Dir(dst)); err != nil {
 		return err
 	}
-	_ = os.Remove(dst)
+	if err := os.Remove(dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Default().Debug("legacy cache materialize pre-remove failed", "dst", dst, "err", err)
+	}
 	if err := os.Link(src, dst); err == nil {
 		return nil
 	}

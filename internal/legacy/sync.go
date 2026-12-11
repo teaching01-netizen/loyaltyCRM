@@ -297,7 +297,7 @@ func (c *legacyClient) loginLocked(ctx context.Context) error {
 		return fmt.Errorf("legacy login transport: %w", err)
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
+	_, _ = io.Copy(io.Discard, resp.Body) // drain only; the login outcome is the status/final-path check below
 	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Request.URL.Path, "/admin/Home") {
 		return fmt.Errorf("legacy login failed: status=%d final_path=%s", resp.StatusCode, resp.Request.URL.Path)
 	}
@@ -1493,7 +1493,7 @@ func (m *Legacy) StartSync(ctx context.Context, actorID uuid.UUID) (int64, error
 }
 
 func (m *Legacy) runSyncJob(jobID int64, lakeDir string, started time.Time) {
-	r := &jobRunner{m: m, jobID: jobID, timeout: 30 * time.Minute, panicPrefix: "sync panicked"}
+	r := &jobRunner{m: m, kind: "sync", jobID: jobID, timeout: 30 * time.Minute, panicPrefix: "sync panicked"}
 	r.run(func(ctx context.Context) {
 		fail := func(stage string, err error) { r.fail(ctx, stage, err) }
 		progress := func(stage string) { r.progress(ctx, stage) }
@@ -1522,12 +1522,17 @@ func (m *Legacy) runSyncJob(jobID int64, lakeDir string, started time.Time) {
 			fail("starting", err)
 			return
 		}
+		cache.log = m.logger()
 		progress("harvesting lists")
 		if err := client.harvestListsCached(ctx, lakeDir, progress, cache); err != nil {
 			fail("harvesting lists", err)
 			return
 		}
-		_ = cache.save()
+		// Best-effort: the cache is re-derivable from the legacy site, so a
+		// failed save costs the next run extra downloads, not correctness.
+		if err := cache.save(); err != nil {
+			m.logger().Warn("legacy cache save failed; continuing (cache is re-derivable)", "err", err)
+		}
 		progress("harvesting movements")
 		// Movements window-delta (doc 10 phase 6, spike-proven): fetch only
 		// [snapshot-48h .. today] and splice into the cached full snapshot;
@@ -1574,7 +1579,11 @@ func (m *Legacy) runSyncJob(jobID int64, lakeDir string, started time.Time) {
 			return
 		}
 		report, err := m.diffReport(ctx, uploadID, parseNotes)
-		_ = m.db.DeleteStaged(ctx, uploadID)
+		// Best-effort cleanup of the throwaway diff staging rows: the job
+		// outcome below does not depend on it (uploadID is per-job).
+		if err := m.db.DeleteStaged(ctx, uploadID); err != nil {
+			m.logger().Warn("failed to delete staged diff rows after diffReport", "upload_id", uploadID.String(), "err", err)
+		}
 		if err != nil {
 			fail("diffing", err)
 			return
@@ -1585,18 +1594,36 @@ func (m *Legacy) runSyncJob(jobID int64, lakeDir string, started time.Time) {
 			summary += " · movements window-delta"
 		}
 		syncReport := service.SyncReportView{Entities: report.Entities, Quarantine: report.Quarantine, Summary: summary, Harvest: &hv}
+		// The watermark bounds the next delta sync: if it cannot be recorded
+		// the job must fail, not complete (a completed row without a
+		// watermark would silently re-delta from a stale point). It is set
+		// before the completed-row write so fail() can still mark the job.
+		if err := m.db.SetWatermark(ctx, started, manifestHash); err != nil {
+			fail("recording watermark", fmt.Errorf("set watermark: %w", err))
+			return
+		}
+		// Audit the completed run (actor read back from the job row) before
+		// marking completed, so an audit failure fails the job instead of
+		// leaving an unaudited completion.
+		job, jerr := m.db.GetSyncJob(ctx, jobID)
+		if jerr != nil {
+			fail("auditing", fmt.Errorf("read sync job for audit: %w", jerr))
+			return
+		}
+		if job.ActorID != nil {
+			if err := m.db.InTx(ctx, func(tx pgx.Tx) error {
+				return noteAudit(ctx, tx, job.ActorID, service.ActMigrationSync, "migration", fmt.Sprint(jobID), nil,
+					map[string]any{"lake_dir": lakeDir, "manifest_hash": manifestHash})
+			}); err != nil {
+				fail("auditing", fmt.Errorf("write sync audit: %w", err))
+				return
+			}
+		}
 		if err := m.db.UpdateSyncJob(ctx, jobID, "completed", "completed", syncReport, "", true); err != nil {
 			fail("diffing", err)
 			return
 		}
-		_ = m.db.SetWatermark(ctx, started, manifestHash)
-		// Audit the completed run (actor read back from the job row).
-		if job, jerr := m.db.GetSyncJob(ctx, jobID); jerr == nil && job.ActorID != nil {
-			_ = m.db.InTx(ctx, func(tx pgx.Tx) error {
-				return noteAudit(ctx, tx, job.ActorID, service.ActMigrationSync, "migration", fmt.Sprint(jobID), nil,
-					map[string]any{"lake_dir": lakeDir, "manifest_hash": manifestHash})
-			})
-		}
+		m.logger().Info("legacy sync job completed", "job_id", jobID, "entities", len(report.Entities), "quarantine", len(report.Quarantine))
 	})
 }
 

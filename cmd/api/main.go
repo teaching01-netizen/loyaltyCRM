@@ -132,7 +132,7 @@ func run() error {
 			HarvestWorkers: cfg.HarvestWorkers, HarvestRPS: cfg.HarvestRPS,
 			MediaWorkers: cfg.MediaWorkers, CacheTTLHours: cfg.CacheTTLHours,
 			MediaBaseURL: cfg.MediaBaseURL, FullSyncTargetDatabaseURL: cfg.FullSyncTargetDatabaseURL,
-		})),
+		}, slog.Default())),
 		Hub:     hub,
 		QR:      gen,
 		Started: started,
