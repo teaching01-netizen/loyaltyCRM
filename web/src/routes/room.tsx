@@ -18,14 +18,21 @@ export function RoomRoute() {
   const params = useParams()
   const sessionId = Number(params.sessionId)
 
+  // The stream hook runs before the query: its open state chooses between
+  // pushed updates and the 10s poll below, so the chip and the fetching
+  // behaviour can never disagree about whether anything is live.
+  const streamOpen = useRoomStream(sessionId, Number.isFinite(sessionId))
+
   const room = useQuery({
     queryKey: qk.room(sessionId),
     queryFn: () => getRoom(sessionId),
     enabled: Number.isFinite(sessionId),
     staleTime: 5_000,
+    // While the stream is down (connecting, reconnecting or closed) the
+    // roster would otherwise freeze, so poll slowly until it reopens.
+    // A healthy stream disables polling outright: no refetch chatter.
+    refetchInterval: streamOpen ? false : 10_000,
   })
-
-  useRoomStream(sessionId, Number.isFinite(sessionId))
 
   const queryClient = useQueryClient()
   const [ending, setEnding] = useState(false)
@@ -94,7 +101,7 @@ export function RoomRoute() {
           {session.campaign.limit_per_student ? ` · max ${session.campaign.limit_per_student}` : ''}
         </p>
         <div className="flex-1" />
-        <ConnectionState online={room.isFetching === false} />
+        <ConnectionState streamOpen={streamOpen} />
         <Link
           to={`/rooms/${sessionId}/absences`}
           className={buttonClass({ variant: 'secondary', size: 'xs' })}
@@ -168,6 +175,7 @@ function StudentRow({
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [manualOpen, setManualOpen] = useState(false)
+  const [undoConfirmOpen, setUndoConfirmOpen] = useState(false)
   const [undoError, setUndoError] = useState<string | null>(null)
   const checkedIn = entry.checked_in
 
@@ -176,6 +184,7 @@ function StudentRow({
       removeRoomCheckIn(sessionId, entry.student_id),
     onSuccess: () => {
       setUndoError(null)
+      setUndoConfirmOpen(false)
       void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
     },
     onError: (err) => {
@@ -243,7 +252,7 @@ function StudentRow({
               className="shrink-0"
               pending={undo.isPending}
               pendingLabel="Removing"
-              onClick={() => undo.mutate()}
+              onClick={() => setUndoConfirmOpen(true)}
               aria-label={`Remove manual check-in for ${entry.full_name}`}
             >
               Undo
@@ -277,9 +286,27 @@ function StudentRow({
           entry={entry}
           sessionId={sessionId}
         />
+        <ConfirmDialog
+          open={undoConfirmOpen}
+          title={`Remove ${entry.full_name}'s check-in?`}
+          description={
+            <>
+              This removes {entry.full_name}'s attendance record for this class. The student will
+              show as not checked in until they check in again or you mark them present.
+            </>
+          }
+          confirmLabel="Remove check-in"
+          busy={undo.isPending}
+          error={undoError}
+          onConfirm={() => {
+            setUndoError(null)
+            undo.mutate()
+          }}
+          onClose={() => setUndoConfirmOpen(false)}
+        />
       </li>
 
-      {undoError ? (
+      {undoError && !undoConfirmOpen ? (
         <li role="alert" className="border-b border-line py-1.5 text-sub text-red">
           {undoError}
         </li>
@@ -309,6 +336,7 @@ function AwardSheet({
   // What this student may still receive this class. Null means the class
   // sets no per-class cap; the global per-award ceiling (1000) still binds.
   const remaining = sessionLimit != null ? Math.max(0, sessionLimit - entry.points_awarded) : null
+  const cap = remaining ?? 1000
 
   useEffect(() => {
     if (open) {
@@ -355,6 +383,7 @@ awardRoomPoints(sessionId, entry.student_id, points),
               type="number"
               min={1}
               max={remaining ?? 1000}
+              disabled={award.isPending}
               value={points}
               onChange={(event) => setPoints(Number(event.target.value))}
               className="num h-11 md:h-10 w-24 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
@@ -375,7 +404,7 @@ awardRoomPoints(sessionId, entry.student_id, points),
               className="flex-1"
               pending={award.isPending}
               pendingLabel="Awarding"
-              disabled={points < 1}
+              disabled={!(points >= 1 && points <= cap)}
               onClick={() => {
                 setServerError(null)
                 award.mutate()
@@ -449,6 +478,7 @@ manualRoomCheckIn(sessionId, entry.student_id, note.trim()),
             id={`manual-note-${entry.student_id}`}
             type="text"
             value={note}
+            disabled={mark.isPending}
             onChange={(event) => setNote(event.target.value)}
             placeholder="Phone battery dead"
             className="mt-2 h-11 md:h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
@@ -539,11 +569,11 @@ function QrPanel({
   rotateRef.current = rotate.mutate
 
   useEffect(() => {
-    if (exhausted || remaining > 0 || rotation < 0) {
+    if (rotate.isPending || exhausted || remaining > 0 || rotation < 0) {
       return
     }
     rotateRef.current()
-  }, [exhausted, remaining, rotation])
+  }, [exhausted, remaining, rotation, rotate.isPending])
 
   if (exhausted) {
     return (
@@ -600,14 +630,17 @@ function QrPanel({
   )
 }
 
-function ConnectionState({ online }: { online: boolean }) {
+// Live only while the stream is open. Any other state (connecting,
+// reconnecting, closed) is shown as reconnecting, backed by the room
+// query's 10s poll — never by how recently a fetch happened to finish.
+function ConnectionState({ streamOpen }: { streamOpen: boolean }) {
   return (
     <span className="flex items-center gap-1.5 text-sub text-secondary">
       <span
         aria-hidden="true"
-        className={['h-1.5 w-1.5 rounded-full', online ? 'bg-teal' : 'bg-muted'].join(' ')}
+        className={['h-1.5 w-1.5 rounded-full', streamOpen ? 'bg-teal' : 'bg-muted'].join(' ')}
       />
-      {online ? 'Live' : 'Updating every 10s'}
+      {streamOpen ? 'Live' : 'Reconnecting · updating every 10s'}
     </span>
   )
 }
@@ -627,12 +660,16 @@ function RoomSkeleton() {
 }
 
 // useRoomStream opens one EventSource per room and patches the cache from it.
-// Patching, not refetching: that is what makes a scan land in 240ms.
+// Patching, not refetching: that is what makes a scan land in 240ms. It also
+// returns whether the stream is open, which drives both the connection chip
+// and the room query's polling fallback in RoomRoute.
 function useRoomStream(sessionId: number, enabled: boolean) {
   const queryClient = useQueryClient()
+  const [streamOpen, setStreamOpen] = useState(false)
 
   useEffect(() => {
     if (!enabled) {
+      setStreamOpen(false)
       return
     }
 
@@ -705,16 +742,32 @@ function useRoomStream(sessionId: number, enabled: boolean) {
       void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
     })
 
-    // EventSource reconnects itself. While it is down, the query falls back to
-    // a slow poll and the connection chip says so.
+    // EventSource reconnects itself after an error (readyState returns to
+    // CONNECTING); a CLOSED readyState is terminal, so close the source.
+    // Either way the stream is not open: mark it down so the chip stops
+    // claiming "Live" and the room query polls every 10s until onopen
+    // marks it live again and polling stops.
+    const markOpen = () => setStreamOpen(true)
+    const markDown = () => setStreamOpen(false)
+    source.onopen = markOpen
     source.onerror = () => {
+      markDown()
       if (source.readyState === EventSource.CLOSED) {
         source.close()
       }
     }
+    source.addEventListener('close', markDown)
 
-    return () => source.close()
+    return () => {
+      source.onopen = null
+      source.onerror = null
+      source.removeEventListener('close', markDown)
+      source.close()
+      setStreamOpen(false)
+    }
   }, [enabled, queryClient, sessionId])
+
+  return streamOpen
 }
 
 function secondsLeft(expiresAt: string): number {
