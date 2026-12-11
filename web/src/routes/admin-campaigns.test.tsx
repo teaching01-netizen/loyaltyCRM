@@ -140,4 +140,33 @@ describe('AdminCampaigns dialogs', () => {
     expect(screen.getByText('Beta campaign')).toBeInTheDocument()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
+
+  it('shows the campaign code first and status as a pill', async () => {
+    stubCampaigns()
+    renderCampaigns()
+    const alphaName = await screen.findByText('Alpha campaign')
+
+    const alphaCode = screen.getByText('C0001')
+    // Code leads the row: it precedes the name in document order and no
+    // longer rides in the type subline.
+    expect(alphaCode.compareDocumentPosition(alphaName) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getAllByText('C0001')).toHaveLength(1)
+    expect(alphaName.nextElementSibling?.textContent).toBe('Normal')
+    expect(screen.queryByText(/Normal · C0001/)).not.toBeInTheDocument()
+
+    const activePills = screen.getAllByText('Active')
+    expect(activePills).toHaveLength(2)
+    for (const pill of activePills) {
+      expect(pill.className).toContain('rounded-pill')
+      expect(pill.className).toContain('bg-tealsoft')
+      expect(pill.className).toContain('text-tealdeep')
+    }
+
+    const inactive = screen.getByText('Inactive')
+    expect(inactive.className).toContain('rounded-pill')
+    expect(inactive.className).toContain('bg-subtle')
+    expect(inactive.className).toContain('text-secondary')
+    expect(inactive.className).not.toContain('bg-tealsoft')
+    expect(screen.queryByText('Off')).not.toBeInTheDocument()
+  })
 })
