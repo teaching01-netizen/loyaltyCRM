@@ -24,6 +24,7 @@ import (
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/qr"
 	"github.com/warwick/checkin/internal/store"
+	"github.com/warwick/checkin/internal/testdb"
 	"github.com/warwick/checkin/internal/xlsx"
 )
 
@@ -36,7 +37,7 @@ import (
 // and queue their writes; releasing the lock lets them commit in queue
 // order -- the exact production interleaving, on demand.
 func TestReproRedemptionDeliverVsRefundRace(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	db := store.New(pool)
 	ledger := NewLedger(db, nil)
 	rewardsSvc := NewRewards(db, ledger)
@@ -149,7 +150,7 @@ func TestReproRedemptionDeliverVsRefundRace(t *testing.T) {
 // retries nothing (added=0 stops the award loop). This simulates the crash
 // aftermath directly: enrollment row present, award never ran.
 func TestReproEnrollRetryCompletesCrashedAward(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newParityFixture(t, pool)
 	db := store.New(pool)
 	admin := NewAdmin(db, NewLedger(db, nil))
@@ -176,7 +177,7 @@ func TestReproEnrollRetryCompletesCrashedAward(t *testing.T) {
 // check-in insert. Today the scan still reports success (AwardOutcome is
 // log-only): the check-in stands, points are silently lost.
 func TestReproScanAwardFailureIsNotSilentSuccess(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	one := int32(1)
 	fx := newRaceFixture(t, pool, &one)
 	ctx := context.Background()
@@ -212,7 +213,7 @@ func TestReproScanAwardFailureIsNotSilentSuccess(t *testing.T) {
 // students with no batch evidence. Invariant: if any row landed, a batch
 // record must exist.
 func TestReproInterruptedImportLeavesBatchRecord(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newParityFixture(t, pool)
 	db := store.New(pool)
 	ledger := NewLedger(db, nil)
@@ -257,7 +258,7 @@ func TestReproInterruptedImportLeavesBatchRecord(t *testing.T) {
 // locks out every legitimate staff member, from any IP, with correct
 // passwords.
 func TestReproStaffLoginLimiterGlobalLockout(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	ctx := context.Background()
 	users := store.NewUsers(pool)
 	auth := NewAuth(users, 12*time.Hour, 7*24*time.Hour)
@@ -292,7 +293,7 @@ func TestReproStaffLoginLimiterGlobalLockout(t *testing.T) {
 // filters on it, while TouchSession only moves last_seen_at. An active
 // session seen 1 minute ago at age 13h must still authenticate.
 func TestReproStaffSessionIdleSemantics(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	ctx := context.Background()
 	users := store.NewUsers(pool)
 	auth := NewAuth(users, 12*time.Hour, 7*24*time.Hour)
@@ -352,7 +353,7 @@ func TestReproStudentLimiterSharedIPLockout(t *testing.T) {
 // field refusal judged on the locked balance, not the balance>=0 check
 // constraint surfacing as a raw 500.
 func TestLedgerCorrectBelowZeroIsNamedRefusal(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newRaceFixture(t, pool, nil)
 	ledger := NewLedger(store.New(pool), nil)
 	ctx := context.Background()
@@ -392,7 +393,7 @@ func TestLedgerCorrectBelowZeroIsNamedRefusal(t *testing.T) {
 // for anyone holding a photo of the QR. Now: throttled per IP+W-code, and
 // one uniform refusal.
 func TestScanDoorIsThrottledAndUniform(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	ctx := context.Background()
 	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
 	svc := capabilityService(t, pool, clock)
@@ -431,7 +432,7 @@ func TestScanDoorIsThrottledAndUniform(t *testing.T) {
 // Uploads that no course/reward/avatar references (abandoned forms) must
 // be collectable; referenced images must never be touched, however old.
 func TestMediaOrphanGarbageCollection(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newParityFixture(t, pool)
 	db := store.New(pool)
 	media := NewMediaService(db)

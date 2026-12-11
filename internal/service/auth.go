@@ -90,8 +90,9 @@ func (s *Auth) SignIn(ctx context.Context, email, password, ip, userAgent string
 		if store.IsNotFound(err) {
 			// Burn the same time as a real verification so the response time
 			// does not reveal whether the account exists.
-			_, _ = verifyPassword(password, dummyHash)
-			_ = s.users.RecordLoginAttempt(ctx, email, ip, false)
+			_, dummyErr := verifyPassword(password, dummyHash)
+			logContinue("auth: dummy password verify", dummyErr)
+			logContinue("auth: record login attempt", s.users.RecordLoginAttempt(ctx, email, ip, false))
 			return Session{}, errs.BadCredentials()
 		}
 		return Session{}, errs.Internal(err)
@@ -102,7 +103,7 @@ func (s *Auth) SignIn(ctx context.Context, email, password, ip, userAgent string
 		return Session{}, errs.Internal(err)
 	}
 	if !ok || !user.IsActive {
-		_ = s.users.RecordLoginAttempt(ctx, email, ip, false)
+		logContinue("auth: record login attempt", s.users.RecordLoginAttempt(ctx, email, ip, false))
 		return Session{}, errs.BadCredentials()
 	}
 
@@ -127,7 +128,7 @@ func (s *Auth) SignIn(ctx context.Context, email, password, ip, userAgent string
 		return Session{}, errs.Internal(err)
 	}
 
-	_ = s.users.RecordLoginAttempt(ctx, email, ip, true)
+	logContinue("auth: record login attempt", s.users.RecordLoginAttempt(ctx, email, ip, true))
 
 	return Session{ID: sessionID, CSRFToken: csrf, User: user, ExpiresAt: expires}, nil
 }
@@ -161,7 +162,7 @@ func (s *Auth) Authenticate(ctx context.Context, sessionID string) (domain.User,
 	now := s.now()
 	absoluteDeadline := sess.CreatedAt.Add(s.maxTTL)
 	if now.After(sess.LastSeenAt.Add(s.idleTTL)) || now.After(absoluteDeadline) {
-		_ = s.users.DeleteSession(ctx, sess.ID)
+		logContinue("auth: delete expired session", s.users.DeleteSession(ctx, sess.ID))
 		return domain.User{}, "", "", errs.Unauthenticated()
 	}
 
@@ -169,7 +170,7 @@ func (s *Auth) Authenticate(ctx context.Context, sessionID string) (domain.User,
 	if absoluteDeadline.Before(expiresAt) {
 		expiresAt = absoluteDeadline
 	}
-	_ = s.users.TouchSession(ctx, sess.ID, now, expiresAt, now.Add(-sessionTouchInterval))
+	logContinue("auth: touch session", s.users.TouchSession(ctx, sess.ID, now, expiresAt, now.Add(-sessionTouchInterval)))
 
 	return user, sess.CSRFToken, sess.ID, nil
 }

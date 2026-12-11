@@ -30,6 +30,23 @@ func TestOpenSkipsWithoutEnv(t *testing.T) {
 	}
 }
 
+// The MaxConns value itself is only reachable with a real database;
+// without TEST_DATABASE_URL this pins the skip semantics OpenWithMaxConns
+// shares with Open.
+func TestOpenWithMaxConnsSkipsWithoutEnv(t *testing.T) {
+	if os.Getenv(probeEnv) == "openmax" {
+		OpenWithMaxConns(t, 24)
+		t.Fatal("OpenWithMaxConns returned a pool with the test database URL unset")
+	}
+	out, err := runProbe(t, "openmax", "TestOpenWithMaxConnsSkipsWithoutEnv")
+	if err != nil {
+		t.Fatalf("probe child: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "--- SKIP") || !strings.Contains(out, "TEST_DATABASE_URL not set") {
+		t.Fatalf("probe child did not report a skip:\n%s", out)
+	}
+}
+
 func TestRequireFailsWithoutEnv(t *testing.T) {
 	if os.Getenv(probeEnv) == "require" {
 		Require(t)

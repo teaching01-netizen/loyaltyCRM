@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"github.com/warwick/checkin/internal/qr"
 	"github.com/warwick/checkin/internal/realtime"
 	"github.com/warwick/checkin/internal/store"
+	"github.com/warwick/checkin/internal/testdb"
 )
 
 // The award limit is the one rule the Warwick documents call a trap. A count
@@ -31,34 +31,6 @@ import (
 // students and ledger rows behind, and the ledger is immutable by trigger, so
 // nothing can delete them. A test that pollutes a working database is a test
 // nobody runs twice.
-func testPool(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL is not set; the race test needs a real database")
-	}
-	cfg, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	// Enough connections that racers really run at once. With a small pool they
-	// queue behind each other, and a race that never overlaps proves nothing.
-	cfg.MaxConns = 24
-	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(pool.Close)
-
-	// A W-code is six digits, so a random fixture eventually collides with an
-	// earlier run. A sequence makes every fixture unique for a million runs and
-	// keeps a repeated local suite from failing for the wrong reason.
-	if _, err := pool.Exec(context.Background(), `create sequence if not exists test_wcode_seq`); err != nil {
-		t.Fatalf("wcode sequence: %v", err)
-	}
-	return pool
-}
-
 // raceFixture creates one class with a limit-of-one attendance campaign and one
 // enrolled student, all under unique codes so repeated runs do not collide.
 type raceFixture struct {
@@ -159,7 +131,7 @@ func raceLedger(pool *pgxpool.Pool) *Ledger {
 // through. Without the row lock, two transactions read a count of zero and both
 // insert, and the rounds catch it.
 func TestAwardLimitIsRaceSafe(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	one := int32(1)
 
 	const rounds = 20
@@ -216,7 +188,7 @@ func TestAwardLimitIsRaceSafe(t *testing.T) {
 // TestClassCapIsRaceSafe races awards against a per-class participation cap of
 // 10 when each award is 10. Only one may land in each round.
 func TestClassCapIsRaceSafe(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	ctx := context.Background()
 
 	const rounds = 20
@@ -264,7 +236,7 @@ func TestClassCapIsRaceSafe(t *testing.T) {
 // unique index (points_ledger_one_per_campaign) both have to hold: exactly one
 // award may land per round.
 func TestCampaignAwardLimitIsRaceSafe(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	ctx := context.Background()
 
 	const rounds = 20
@@ -324,7 +296,7 @@ func TestCampaignAwardLimitIsRaceSafe(t *testing.T) {
 // refuses a second campaign award for a limit-of-one campaign, even when code
 // bypasses the service. This is the guard the index was built for.
 func TestPartialUniqueIndexRefusesSecondCampaignRow(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	ctx := context.Background()
 	fx := newRaceFixture(t, pool, nil)
 
@@ -359,7 +331,7 @@ func TestPartialUniqueIndexRefusesSecondCampaignRow(t *testing.T) {
 // cannot: a limit of three. The index only guards a limit of one, so for three
 // the service's row lock is the only guard, and racing it is the only proof.
 func TestCampaignLimitAboveOneIsRaceSafe(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	ctx := context.Background()
 
 	const limit = 3

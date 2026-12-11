@@ -42,13 +42,13 @@ func (s *Store) InTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
 	}
 	defer func() {
 		if p := recover(); p != nil {
-			_ = tx.Rollback(ctx)
+			logContinue("store: rollback", tx.Rollback(ctx))
 			panic(p)
 		}
 	}()
 
 	if err := fn(tx); err != nil {
-		_ = tx.Rollback(ctx)
+		logContinue("store: rollback", tx.Rollback(ctx))
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

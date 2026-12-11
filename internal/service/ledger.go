@@ -631,7 +631,7 @@ func (l *Ledger) Refund(ctx context.Context, studentID uuid.UUID, redemptionID i
 		}
 		row, err := l.rewards.RedemptionForStudent(ctx, tx, redemptionID, studentID)
 		if err != nil {
-			if err == store.ErrNotYours || store.IsNotFound(err) {
+			if errors.Is(err, store.ErrNotYours) || store.IsNotFound(err) {
 				// One message for "not yours" and "does not exist", so a
 				// student cannot enumerate other students' redemptions.
 				return errs.NotFound("redemption")

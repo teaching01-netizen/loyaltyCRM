@@ -9,6 +9,7 @@ import (
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
+	"github.com/warwick/checkin/internal/testdb"
 )
 
 // TestCourseDetailProgressCountsTheTerm pins the server-side progress
@@ -16,7 +17,7 @@ import (
 // cancelled; upcoming = the rest that is not cancelled; attended and points
 // earned come from the student's own check-ins and class ledger rows.
 func TestCourseDetailProgressCountsTheTerm(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
 	clock := &testClock{at: now}

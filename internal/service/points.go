@@ -169,7 +169,7 @@ func (p *Points) DeletePreset(ctx context.Context, id int64, actor domain.User) 
 			strconv.FormatInt(id, 10), map[string]any{"deleted": true}, nil)
 	})
 	if err != nil {
-		if err == store.ErrNoRows {
+		if store.IsNotFound(err) {
 			return errs.NotFound("preset")
 		}
 		return errs.Internal(err)

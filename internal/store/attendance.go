@@ -110,7 +110,7 @@ func (r *Attendance) CheckIn(ctx context.Context, q Querier, sessionID int64, st
 		values ($1, $2, $3, $4, $5, $6)
 		on conflict (session_id, student_id) do nothing
 		returning id`, sessionID, studentID, source, rotation, actorID, note).Scan(&id)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, ErrNoRows) {
 		return 0, true, nil
 	}
 	if err != nil {
