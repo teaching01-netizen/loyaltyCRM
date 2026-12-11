@@ -222,6 +222,43 @@ type LedgerView struct {
 	Total   int32
 }
 
+// MonthEntries is one student's ledger entries for a calendar month, with
+// the month window resolved in the ledger's location. Points owns the
+// window: callers pass a month string and never compute instants.
+type MonthEntries struct {
+	Entries []domain.LedgerEntry
+	Month   string
+	Months  []string
+}
+
+// EntriesForMonth returns one student's entries for month (YYYY-MM, empty
+// meaning the current month in the ledger's location). The range is
+// computed in that location and passed to the store as two instants, so
+// the boundary is identical for every client, whatever the host's zone.
+func (p *Points) EntriesForMonth(ctx context.Context, studentID uuid.UUID, month string) (MonthEntries, error) {
+	now := p.now().In(p.loc)
+	if month == "" {
+		month = now.Format("2006-01")
+	}
+
+	parsed, ok := domain.ParseMonth(month)
+	if !ok {
+		return MonthEntries{}, errs.FieldValidation("month", "That month is not valid.")
+	}
+
+	from, to := domain.MonthRange(parsed.Year(), parsed.Month(), p.loc)
+	entries, err := p.points.LedgerMonth(ctx, studentID, from, to)
+	if err != nil {
+		return MonthEntries{}, errs.Internal(err)
+	}
+
+	return MonthEntries{
+		Entries: entries,
+		Month:   month,
+		Months:  domain.RecentMonths(now, 6),
+	}, nil
+}
+
 // StudentLedger returns one month of movements. The month range is computed in
 // Bangkok time and passed as two instants, so the boundary is identical for
 // every client.
@@ -234,32 +271,21 @@ func (p *Points) StudentLedger(ctx context.Context, studentID uuid.UUID, month s
 		return LedgerView{}, errs.Internal(err)
 	}
 
-	now := p.now().In(p.loc)
-	if month == "" {
-		month = now.Format("2006-01")
-	}
-
-	parsed, ok := domain.ParseMonth(month)
-	if !ok {
-		return LedgerView{}, errs.FieldValidation("month", "That month is not valid.")
-	}
-
-	from, to := domain.MonthRange(parsed.Year(), parsed.Month(), p.loc)
-	entries, err := p.points.LedgerMonth(ctx, studentID, from, to)
+	me, err := p.EntriesForMonth(ctx, studentID, month)
 	if err != nil {
-		return LedgerView{}, errs.Internal(err)
+		return LedgerView{}, err
 	}
 
 	var total int32
-	for _, e := range entries {
+	for _, e := range me.Entries {
 		total += e.Points
 	}
 
 	return LedgerView{
 		Student: student,
-		Month:   month,
-		Months:  domain.RecentMonths(now, 6),
-		Entries: entries,
+		Month:   me.Month,
+		Months:  me.Months,
+		Entries: me.Entries,
 		Total:   total,
 	}, nil
 }

@@ -110,16 +110,18 @@ func run() error {
 	attend := service.NewAttendance(db, db.Courses(), db.Students(), db.Attendance(), eligibility, hub, gen, cfg.QRRotations, 480, ledger, capability)
 	adminSvc := service.NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), ledger)
 
+	pointsSvc := service.NewPoints(db, db.Points(), db.Presets(), db.Students(), cfg.BangkokLocation, ledger)
+
 	deps := httpapi.Deps{
 		Config:     &cfg,
 		Log:        log,
 		DB:         db,
 		Auth:       service.NewAuth(db.Users(), cfg.SessionIdleTTL, cfg.SessionMaxTTL),
 		Attend:     attend,
-		Points:     service.NewPoints(db, db.Points(), db.Presets(), db.Students(), cfg.BangkokLocation, ledger),
+		Points:     pointsSvc,
 		Rewards:    service.NewRewards(db, db.Rewards(), ledger),
 		Catalog:    service.NewCatalog(db.Courses(), db.Students()),
-		Students:   service.NewStudent(db.Students(), db.Rewards(), db.Attendance(), db.Points(), db.Courses(), ledger, time.Now),
+		Students:   service.NewStudent(db.Students(), db.Rewards(), db.Attendance(), pointsSvc, db.Courses(), ledger, time.Now),
 		Capability: capability,
 		Ledger:     ledger,
 		Audit:      service.NewAudit(db.Audit()),
