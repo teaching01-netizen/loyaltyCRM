@@ -448,14 +448,14 @@ type BagRowView struct {
 
 // SessionState is this student in this class.
 type SessionState struct {
-	SessionID    int64
-	SessionName  string
-	CourseID     int64
-	CourseName   string
-	CheckedIn    bool
-	CheckedInAt  *time.Time
-	Source       string
-	PointsEarned int32
+	SessionID    int64      `json:"session_id"`
+	SessionName  string     `json:"session_name"`
+	CourseID     int64      `json:"course_id"`
+	CourseName   string     `json:"course_name"`
+	CheckedIn    bool       `json:"checked_in"`
+	CheckedInAt  *time.Time `json:"checked_in_at,omitempty"`
+	Source       string     `json:"source,omitempty"`
+	PointsEarned int32      `json:"points_earned"`
 }
 
 // Me returns the student's own profile. session is the class the scan token

@@ -49,7 +49,7 @@ var clientTypes = []clientType{
 	{studentRewardRow{}, "StudentReward"},
 	{catalogueResponse{}, "StudentCatalogue"},
 	{bagRow{}, "StudentBagRow"},
-	{sessionStateRow{}, "StudentSessionState"},
+	{service.SessionState{}, "StudentSessionState"},
 	{profileResponse{}, "StudentProfile"},
 	{classRow{}, "StudentClass"},
 	{homeResponse{}, "StudentHome"},

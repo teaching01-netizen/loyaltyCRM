@@ -62,40 +62,13 @@ type bagRow struct {
 	Reason       string                  `json:"reason"`
 }
 
-type sessionStateRow struct {
-	SessionID    int64      `json:"session_id"`
-	SessionName  string     `json:"session_name"`
-	CourseID     int64      `json:"course_id"`
-	CourseName   string     `json:"course_name"`
-	CheckedIn    bool       `json:"checked_in"`
-	CheckedInAt  *time.Time `json:"checked_in_at,omitempty"`
-	Source       string     `json:"source,omitempty"`
-	PointsEarned int32      `json:"points_earned"`
-}
-
-func toSessionState(s *service.SessionState) *sessionStateRow {
-	if s == nil {
-		return nil
-	}
-	return &sessionStateRow{
-		SessionID:    s.SessionID,
-		SessionName:  s.SessionName,
-		CourseID:     s.CourseID,
-		CourseName:   s.CourseName,
-		CheckedIn:    s.CheckedIn,
-		CheckedInAt:  s.CheckedInAt,
-		Source:       s.Source,
-		PointsEarned: s.PointsEarned,
-	}
-}
-
 type profileResponse struct {
-	Student studentRow       `json:"student"`
-	Months  []string         `json:"months"`
-	Month   string           `json:"month"`
-	Entries []ledgerRow      `json:"entries"`
-	Bag     []bagRow         `json:"bag"`
-	You     *sessionStateRow `json:"you"`
+	Student studentRow            `json:"student"`
+	Months  []string              `json:"months"`
+	Month   string                `json:"month"`
+	Entries []ledgerRow           `json:"entries"`
+	Bag     []bagRow              `json:"bag"`
+	You     *service.SessionState `json:"you"`
 	// The school's pickup words, from operator config (see config.Load).
 	// Empty when unset: the bag then asks the student to ask at the office
 	// rather than printing hours nobody confirmed.
@@ -121,7 +94,7 @@ func toProfile(p service.Profile, collectionPlace, collectionHours string) profi
 		Month:           p.Month,
 		Entries:         toLedgerRows(p.Entries),
 		Bag:             bag,
-		You:             toSessionState(p.You),
+		You:             p.You,
 		CollectionPlace: collectionPlace,
 		CollectionHours: collectionHours,
 	}
