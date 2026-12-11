@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { problemDetail } from '../shared/api/client'
@@ -8,6 +8,7 @@ import type { Absence } from '../shared/api/types'
 import { queryGate } from '../shared/ui/async'
 import { Button } from '../shared/ui/button'
 import { BackLink, ExportLink, TextLink } from '../shared/ui/link'
+import { BottomDialog } from '../shared/ui/dialog'
 
 // The absence report. Warwick had no such screen; this one is the reason a
 // teacher opens the app the morning after a class.
@@ -23,7 +24,12 @@ export function AbsencesRoute() {
   })
 
   if (!Number.isFinite(sessionId)) {
-    return <p className="text-base text-ink">That class address is not valid.</p>
+    return (
+      <section>
+        <BackLink to="/courses">Back to courses</BackLink>
+        <p className="mt-4 text-base text-ink">That class address is not valid.</p>
+      </section>
+    )
   }
 
   if (report.isPending || report.isError) {
@@ -81,8 +87,10 @@ export function AbsencesRoute() {
 
       {noting ? (
         <NoteSheet
+          key={noting.student_id}
           sessionId={sessionId}
           absence={noting}
+          onClose={() => setNoting(null)}
           onDone={() => {
             setNoting(null)
             void queryClient.invalidateQueries({ queryKey: qk.absences(sessionId) })
@@ -96,14 +104,17 @@ export function AbsencesRoute() {
 function NoteSheet({
   sessionId,
   absence,
+  onClose,
   onDone,
 }: {
   sessionId: number
   absence: Absence
+  onClose: () => void
   onDone: () => void
 }) {
   const [note, setNote] = useState(absence.note ?? '')
   const [error, setError] = useState<string | null>(null)
+  const noteRef = useRef<HTMLTextAreaElement>(null)
 
   const save = useMutation({
     mutationFn: () => saveAbsenceNote(sessionId, absence.student_id, note),
@@ -114,51 +125,62 @@ function NoteSheet({
   })
 
   return (
-    <form
-      className="mt-6 rounded-lg border border-line bg-surface p-5"
-      onSubmit={(event) => {
+    <BottomDialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !save.isPending) {
+          onClose()
+        }
+      }}
+      title={absence.full_name}
+      description="An absence note is an annotation, not a check-in."
+      onOpenAutoFocus={(event) => {
         event.preventDefault()
-        setError(null)
-        save.mutate()
+        noteRef.current?.focus()
       }}
     >
-      <h2 className="text-md font-semibold text-ink">{absence.full_name}</h2>
-      <p className="mt-1 text-sub text-secondary">
-        An absence note is an annotation, not a check-in.
-      </p>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          setError(null)
+          save.mutate()
+        }}
+      >
+        <label htmlFor="absence-note" className="mt-4 block text-sub font-medium text-ink">
+          Note
+        </label>
+        <textarea
+          ref={noteRef}
+          id="absence-note"
+          rows={3}
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          placeholder="Called in sick"
+          className="mt-1.5 w-full rounded-md border border-line bg-surface p-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
+        />
+        <p className="mt-2 text-sub text-secondary">At least 2 characters.</p>
 
-      <label htmlFor="absence-note" className="mt-4 block text-sub font-medium text-ink">
-        Note
-      </label>
-      <textarea
-        id="absence-note"
-        rows={3}
-        value={note}
-        onChange={(event) => setNote(event.target.value)}
-        placeholder="Called in sick"
-        className="mt-1.5 w-full rounded-md border border-line bg-surface p-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
-      />
+        {error ? (
+          <p role="alert" className="mt-2 text-sub text-red">
+            {error}
+          </p>
+        ) : null}
 
-      {error ? (
-        <p role="alert" className="mt-2 text-sub text-red">
-          {error}
-        </p>
-      ) : null}
-
-      <div className="mt-4 flex items-center gap-3">
-        <Button
-          type="submit"
-          size="sm"
-          pending={save.isPending}
-          pendingLabel="Saving"
-          disabled={note.trim().length < 2}
-        >
-          Save note
-        </Button>
-        <Button variant="quiet" size="sm" onClick={onDone}>
-          Cancel
-        </Button>
-      </div>
-    </form>
+        <div className="mt-4 flex items-center gap-3">
+          <Button
+            type="submit"
+            size="sm"
+            pending={save.isPending}
+            pendingLabel="Saving"
+            disabled={note.trim().length < 2}
+          >
+            Save note
+          </Button>
+          <Button variant="quiet" size="sm" disabled={save.isPending} onClick={onClose}>
+            Cancel
+          </Button>
+        </div>
+      </form>
+    </BottomDialog>
   )
 }
