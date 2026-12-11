@@ -168,10 +168,16 @@ func (s *Server) Router() http.Handler {
 	// Health, unauthenticated and outside the timeout.
 	mount(r, s.healthRoutes())
 
+	// Uploaded images, public by design (see mediaRoutes). Mounted at the
+	// root, not under /api/v1: stored image_url values are /media/<uuid>.
+	mount(r, s.mediaRoutes())
+
 	r.Route("/api/v1", func(r chi.Router) {
 		// The staff door. Login is throttled inside the service.
 		mount(r, s.authRoutes())
-		// Uploaded images, public by design (see mediaRoutes).
+		// Same public images under the API prefix: MediaURL issues
+		// /api/v1/media/<uuid> for uploads, while legacy-synced rows carry
+		// /media/<uuid> (mounted at the root above). Both forms are stored.
 		mount(r, s.mediaRoutes())
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireSession)

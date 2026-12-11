@@ -54,6 +54,7 @@ var documentedRoutes = []string{
 	"GET /api/v1/courses/{courseID}/enrollments",
 	"GET /api/v1/redemptions",
 	"GET /api/v1/media/{mediaID}",
+	"GET /media/{mediaID}",
 	"GET /api/v1/migration/jobs",
 	"GET /api/v1/migration/sync/{jobID}",
 	"GET /api/v1/points/balances",
