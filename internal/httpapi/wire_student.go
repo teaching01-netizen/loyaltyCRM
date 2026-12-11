@@ -153,38 +153,16 @@ type studentCourseDetailCourseRow struct {
 	ImageURL    string `json:"image_url"`
 }
 
-type studentCourseDetailSessionRow struct {
-	SessionID    int64      `json:"session_id"`
-	Seq          int16      `json:"seq"`
-	SessionName  string     `json:"session_name"`
-	Status       string     `json:"status"`
-	StartsAt     *time.Time `json:"starts_at,omitempty"`
-	EndsAt       *time.Time `json:"ends_at,omitempty"`
-	Points       int32      `json:"points"`
-	CheckedIn    bool       `json:"checked_in"`
-	PointsEarned int32      `json:"points_earned"`
-}
-
 type studentCourseDetailResponse struct {
-	Course   studentCourseDetailCourseRow    `json:"course"`
-	Progress service.CourseProgress          `json:"progress"`
-	Sessions []studentCourseDetailSessionRow `json:"sessions"`
+	Course   studentCourseDetailCourseRow  `json:"course"`
+	Progress service.CourseProgress        `json:"progress"`
+	Sessions []service.CourseDetailSession `json:"sessions"`
 }
 
 func toStudentCourseDetail(d service.CourseDetail) studentCourseDetailResponse {
-	sessions := make([]studentCourseDetailSessionRow, 0, len(d.Sessions))
-	for _, sess := range d.Sessions {
-		sessions = append(sessions, studentCourseDetailSessionRow{
-			SessionID:    sess.SessionID,
-			Seq:          sess.Seq,
-			SessionName:  sess.SessionName,
-			Status:       sess.Status,
-			StartsAt:     sess.StartsAt,
-			EndsAt:       sess.EndsAt,
-			Points:       sess.Points,
-			CheckedIn:    sess.CheckedIn,
-			PointsEarned: sess.PointsEarned,
-		})
+	sessions := d.Sessions
+	if sessions == nil {
+		sessions = []service.CourseDetailSession{}
 	}
 	return studentCourseDetailResponse{
 		Course: studentCourseDetailCourseRow{

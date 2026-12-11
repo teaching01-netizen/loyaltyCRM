@@ -260,15 +260,15 @@ func nextIsEarlier(cand *HomeNext, _ int16, current *HomeNext) bool {
 // sees it on the course page: every status, past and future, because the
 // page's job is the whole term, not only what can be checked into now.
 type CourseDetailSession struct {
-	SessionID    int64
-	Seq          int16
-	SessionName  string
-	Status       string
-	StartsAt     *time.Time
-	EndsAt       *time.Time
-	Points       int32
-	CheckedIn    bool
-	PointsEarned int32
+	SessionID    int64      `json:"session_id"`
+	Seq          int16      `json:"seq"`
+	SessionName  string     `json:"session_name"`
+	Status       string     `json:"status"`
+	StartsAt     *time.Time `json:"starts_at,omitempty"`
+	EndsAt       *time.Time `json:"ends_at,omitempty"`
+	Points       int32      `json:"points"`
+	CheckedIn    bool       `json:"checked_in"`
+	PointsEarned int32      `json:"points_earned"`
 }
 
 // CourseProgress is the term so far, counted here once so every screen
