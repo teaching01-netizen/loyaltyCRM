@@ -1,0 +1,115 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
+import { describe, expect, it } from 'vitest'
+import { stubFetch, problem } from '../test/fetch-stub'
+import { PointsRoute } from './points'
+
+const JANUARY = {
+  entry_id: 1,
+  student_id: 'stu-1',
+  wcode: 'W240001',
+  full_name: 'Payton Rodboon',
+  points: 10,
+  origin: 'campaign',
+  campaign_name: '',
+  course_name: '',
+  description: 'January award',
+  adjusted: false,
+  actor_name: '',
+  created_at: '2026-01-15T10:00:00Z',
+}
+
+const MARCH = {
+  ...JANUARY,
+  entry_id: 2,
+  description: 'March award',
+  created_at: '2026-03-15T10:00:00Z',
+}
+
+function stubPoints() {
+  return stubFetch((path, method) => {
+    if (method === 'GET' && path.startsWith('/points/balances')) {
+      return {
+        status: 200,
+        body: {
+          students: [
+            { student_id: 'stu-1', wcode: 'W240001', full_name: 'Payton Rodboon', nickname: 'Pay', balance: 120, is_active: true },
+            { student_id: 'stu-2', wcode: 'W240002', full_name: 'Mina Chai', balance: 40, is_active: true },
+          ],
+        },
+      }
+    }
+    if (method === 'GET' && path.startsWith('/points/movement')) {
+      const params = new URLSearchParams(path.split('?')[1] ?? '')
+      const inJanuary = params.get('from') === '2026-01-01' && params.get('to') === '2026-01-31'
+      return { status: 200, body: { entries: inJanuary ? [JANUARY] : [MARCH, JANUARY] } }
+    }
+    if (method === 'GET' && path.startsWith('/points/presets')) {
+      return { status: 200, body: { presets: [] } }
+    }
+    if (method === 'GET' && path.startsWith('/campaigns')) {
+      return { status: 200, body: { campaigns: [] } }
+    }
+    if (method === 'GET' && path.startsWith('/courses')) {
+      return { status: 200, body: { courses: [] } }
+    }
+    return problem(404, 'not stubbed')
+  })
+}
+
+function renderPoints() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={['/points']}>
+        <PointsRoute />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
+describe('Points balances', () => {
+  it('shows each student nickname, with the dash marker when blank, in balance order', async () => {
+    stubPoints()
+    renderPoints()
+
+    const payton = await screen.findByRole('link', { name: 'Payton Rodboon' })
+    expect(payton).toHaveAttribute('href', '/students/stu-1')
+    expect(payton.closest('li')).toHaveTextContent('Pay')
+
+    const mina = await screen.findByRole('link', { name: 'Mina Chai' })
+    expect(mina.closest('li')).toHaveTextContent('—')
+
+    // Balance-descending order comes from the server and is not re-sorted here.
+    const names = screen.getAllByRole('link').map((a) => a.textContent).filter((n) => n !== 'Export CSV')
+    expect(names).toEqual(['Payton Rodboon', 'Mina Chai'])
+  })
+})
+
+describe('Points movement date range', () => {
+  it('sends from/to to the movement endpoint, narrows the rows, and carries the range into the CSV export', async () => {
+    const { calls } = stubPoints()
+    renderPoints()
+
+    expect(await screen.findByText('March award')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-01-01' } })
+    fireEvent.change(screen.getByLabelText('To'), { target: { value: '2026-01-31' } })
+
+    await waitFor(() => expect(screen.queryByText('March award')).not.toBeInTheDocument(), { timeout: 3000 })
+    expect(screen.getByText('January award')).toBeInTheDocument()
+
+    const movementCall = calls.find(
+      (c) =>
+        c.path.startsWith('/points/movement') &&
+        c.path.includes('from=2026-01-01') &&
+        c.path.includes('to=2026-01-31'),
+    )
+    expect(movementCall).toBeDefined()
+
+    const exportLink = screen.getByRole('link', { name: 'Export CSV' })
+    expect(exportLink.getAttribute('href')).toContain('from=2026-01-01')
+    expect(exportLink.getAttribute('href')).toContain('to=2026-01-31')
+  })
+})
