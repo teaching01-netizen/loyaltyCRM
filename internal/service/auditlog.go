@@ -56,12 +56,19 @@ const (
 
 // Audit is the read side. Writes go through note, which every mutation calls
 // inside its own transaction, so an act and its record commit together.
-type Audit struct {
-	store *store.Audit
+// auditReader is the consumer interface for Audit: exactly the read methods
+// it calls, copied from the store repository.
+type auditReader interface {
+	List(ctx context.Context, f store.ListFilter) ([]store.Entry, error)
+	Actions(ctx context.Context) ([]string, error)
 }
 
-func NewAudit(db *store.Store) *Audit {
-	return &Audit{store: store.NewAudit(db.Pool())}
+type Audit struct {
+	store auditReader
+}
+
+func NewAudit(repo auditReader) *Audit {
+	return &Audit{store: repo}
 }
 
 // note writes one row inside the transaction that performed the act. It is a
@@ -76,7 +83,7 @@ func note(ctx context.Context, q pgx.Tx, actor *uuid.UUID, action, entity, entit
 	if actor != nil && *actor == uuid.Nil {
 		actor = nil
 	}
-	return store.NewAudit(nil).Write(ctx, q, actor, action, entity, entityID, before, after)
+	return store.WriteAudit(ctx, q, actor, action, entity, entityID, before, after)
 }
 
 // ListFilter is the screen's filter, mirrored from the store.

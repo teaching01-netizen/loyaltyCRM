@@ -31,6 +31,27 @@ func (r *Attendance) CurrentRotation(ctx context.Context, sessionID int64) (int1
 	return rotation, err
 }
 
+// DeleteRotations removes every issued QR rotation for a session. The room
+// calls it when a closed class reopens and when a spent cycle restarts, so a
+// new cycle never resurrects codes from the old one.
+func (r *Attendance) DeleteRotations(ctx context.Context, sessionID int64) error {
+	_, err := r.db.Exec(ctx, `
+		delete from qr_rotations where session_id = $1`, sessionID)
+	return err
+}
+
+// InsertRotation records a newly issued QR rotation, expiring at expiresAt.
+// Idempotent: issuing the same rotation twice keeps the first row, matching
+// the room's reopen path re-issuing rotation 0.
+func (r *Attendance) InsertRotation(ctx context.Context, sessionID int64, rotation int16, expiresAt time.Time, actorID uuid.UUID) error {
+	_, err := r.db.Exec(ctx, `
+		insert into qr_rotations (session_id, rotation, expires_at, issued_by)
+		values ($1, $2, $3, $4)
+		on conflict (session_id, rotation) do nothing`,
+		sessionID, rotation, expiresAt, actorID)
+	return err
+}
+
 // Roster returns every enrolled student with their check-in state and the two
 // counts the award rules read, in one round trip.
 //

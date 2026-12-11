@@ -11,17 +11,28 @@ import (
 
 // Catalog reads courses, classes and students. It is the read surface the room
 // and the search field sit on.
+// Consumer interfaces for Catalog: exactly the repository methods it calls.
+type catalogCourses interface {
+	List(ctx context.Context, q string, limit int, includeArchived ...bool) ([]store.CourseRow, error)
+	Count(ctx context.Context, q string, includeArchived ...bool) (int, error)
+	ByID(ctx context.Context, id int64) (domain.Course, []domain.Session, error)
+}
+
+type catalogStudents interface {
+	Search(ctx context.Context, q string, limit int) ([]domain.Student, error)
+}
+
 type Catalog struct {
-	courses  *store.Courses
-	students *store.Students
+	courses  catalogCourses
+	students catalogStudents
 	now      func() time.Time
 }
 
-// NewCatalog wires the catalogue.
-func NewCatalog(db *store.Store) *Catalog {
+// NewCatalog wires the catalogue over injected repositories.
+func NewCatalog(courses catalogCourses, students catalogStudents) *Catalog {
 	return &Catalog{
-		courses:  store.NewCourses(db.Pool()),
-		students: store.NewStudents(db.Pool()),
+		courses:  courses,
+		students: students,
 		now:      time.Now,
 	}
 }

@@ -54,15 +54,15 @@ func TestStudentMutationRequiresCSRFToken(t *testing.T) {
 
 	db := store.New(pool)
 	cfg := &config.Config{Env: "dev"}
-	capability := service.NewCapability(db, qr.New(make([]byte, 32), 45*time.Second),
-		store.NewAttendance(pool), 30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, time.Now)
+	capability := service.NewCapability(db.Students(), db.StudentSessions(), db.Courses(), qr.New(make([]byte, 32), 45*time.Second),
+		db.Attendance(), 30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, time.Now)
 	srv := New(Deps{
 		Config:     cfg,
 		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 		DB:         db,
 		Capability: capability,
-		Students:   service.NewStudent(db, service.NewLedger(db, nil), time.Now),
-		Ledger:     service.NewLedger(db, nil),
+		Students:   service.NewStudent(db.Students(), db.Rewards(), db.Attendance(), db.Points(), db.Courses(), service.NewLedger(db, db.Points(), db.Attendance(), db.Courses(), db.Rewards(), db.Admin(), db.Students(), service.NewEligibility(db.Points(), db.Attendance()), nil), time.Now),
+		Ledger:     service.NewLedger(db, db.Points(), db.Attendance(), db.Courses(), db.Rewards(), db.Admin(), db.Students(), service.NewEligibility(db.Points(), db.Attendance()), nil),
 		Started:    time.Now(),
 	})
 	router := srv.Router()

@@ -114,7 +114,7 @@ func TestEligibilityModuleAgreesWithRoster(t *testing.T) {
 	svc := newRaceAttendance(pool)
 	fx := newRaceFixture(t, pool, &one)
 	ctx := context.Background()
-	elig := NewEligibility(store.New(pool))
+	elig := testEligibility(store.New(pool))
 
 	session, err := store.NewCourses(pool).CourseSessionsForAward(ctx, pool, fx.sessionID)
 	if err != nil {
@@ -194,8 +194,8 @@ func TestCorrectionDoesNotReopenEligibility(t *testing.T) {
 	fx := newRaceFixture(t, pool, &one)
 	ctx := context.Background()
 	db := store.New(pool)
-	ledger := NewLedger(db, nil)
-	elig := NewEligibility(db)
+	ledger := testLedger(db, nil)
+	elig := testEligibility(db)
 
 	res, err := ledger.AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor)
 	if err != nil {

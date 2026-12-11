@@ -33,10 +33,10 @@ type Admin struct {
 // split into two transactions so a refused award never un-enrols a student.
 func NewAdmin(db *store.Store, ledger *Ledger) *Admin {
 	return &Admin{
-		admin:    store.NewAdmin(db.Pool()),
-		course:   store.NewCourses(db.Pool()),
-		sessions: store.NewStudentSessions(db.Pool()),
-		users:    store.NewUsers(db.Pool()),
+		admin:    db.Admin(),
+		course:   db.Courses(),
+		sessions: db.StudentSessions(),
+		users:    db.Users(),
 		db:       db,
 		ledger:   ledger,
 		now:      time.Now,

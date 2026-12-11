@@ -51,6 +51,14 @@ func (r *Audit) Write(ctx context.Context, q Querier, actor *uuid.UUID, action, 
 	return err
 }
 
+// WriteAudit appends one audit row through q. It is Write without a
+// repository instance, for the service note helper that runs inside the
+// caller's transaction and owns no repository of its own: Write touches
+// only q, never the receiver's database.
+func WriteAudit(ctx context.Context, q Querier, actor *uuid.UUID, action, entity, entityID string, before, after any) error {
+	return (&Audit{}).Write(ctx, q, actor, action, entity, entityID, before, after)
+}
+
 // ListFilter narrows the log. Every field is optional, so one screen can answer
 // "what happened to this student" and "what did this person do".
 type ListFilter struct {

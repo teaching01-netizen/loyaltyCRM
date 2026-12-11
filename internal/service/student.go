@@ -19,29 +19,56 @@ import (
 //
 // A student is not a staff member with fewer permissions. Nothing here can
 // read a roster, award points or reach a staff route.
+// Consumer interfaces for Student: exactly the repository methods it calls.
+type studentStudents interface {
+	IsEnrolled(ctx context.Context, courseID int64, studentID uuid.UUID) (bool, error)
+	ClassPoints(ctx context.Context, studentID uuid.UUID) (int32, error)
+}
+
+type studentRewards interface {
+	MyBag(ctx context.Context, studentID uuid.UUID) ([]store.RedemptionRow, error)
+	RewardsForStudent(ctx context.Context, studentID uuid.UUID, now time.Time) ([]store.StudentReward, error)
+}
+
+type studentAttendance interface {
+	MyClasses(ctx context.Context, studentID uuid.UUID) ([]store.ClassRow, error)
+	HomeCourseSummaries(ctx context.Context, studentID uuid.UUID) ([]store.HomeCourseRow, error)
+	CourseSessionsForStudent(ctx context.Context, courseID int64, studentID uuid.UUID) ([]store.CourseDetailRow, error)
+	SessionPoints(ctx context.Context, sessionID int64) (int32, error)
+	SessionState(ctx context.Context, sessionID int64, studentID uuid.UUID) (checkedIn bool, at *time.Time, source string, points int32, err error)
+}
+
+type studentPoints interface {
+	LedgerMonth(ctx context.Context, studentID uuid.UUID, from, to time.Time) ([]domain.LedgerEntry, error)
+}
+
+type studentCourses interface {
+	Course(ctx context.Context, id int64) (domain.Course, error)
+}
+
 type Student struct {
-	students *store.Students
-	rewards  *store.Rewards
-	attend   *store.Attendance
-	points   *store.Points
-	courses  *store.Courses
+	students studentStudents
+	rewards  studentRewards
+	attend   studentAttendance
+	points   studentPoints
+	courses  studentCourses
 	ledger   *Ledger
 	now      func() time.Time
 }
 
-// NewStudent wires the pocket module. now may be nil, meaning the real
-// clock; tests pass a fake so term-progress dates are asserted against time
-// itself.
-func NewStudent(db *store.Store, ledger *Ledger, now func() time.Time) *Student {
+// NewStudent wires the pocket module over injected repositories. now may
+// be nil, meaning the real clock; tests pass a fake so term-progress dates
+// are asserted against time itself.
+func NewStudent(students studentStudents, rewards studentRewards, attend studentAttendance, points studentPoints, courses studentCourses, ledger *Ledger, now func() time.Time) *Student {
 	if now == nil {
 		now = time.Now
 	}
 	return &Student{
-		students: store.NewStudents(db.Pool()),
-		rewards:  store.NewRewards(db.Pool()),
-		attend:   store.NewAttendance(db.Pool()),
-		points:   store.NewPoints(db.Pool()),
-		courses:  store.NewCourses(db.Pool()),
+		students: students,
+		rewards:  rewards,
+		attend:   attend,
+		points:   points,
+		courses:  courses,
 		ledger:   ledger,
 		now:      now,
 	}

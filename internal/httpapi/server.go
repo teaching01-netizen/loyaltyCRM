@@ -172,8 +172,11 @@ func (s *Server) Router() http.Handler {
 		})
 	})
 
-	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
-		writeProblem(w, r, errs.Validation("That method is not allowed here."))
+	r.MethodNotAllowed(func(w http.ResponseWriter, req *http.Request) {
+		if allow := allowHeader(r, req); allow != "" {
+			w.Header().Set("Allow", allow)
+		}
+		writeProblem(w, req, errs.MethodNotAllowed("That method is not allowed here."))
 	})
 
 	// Mounted last, so its catch-all is the one that survives: a client route
@@ -181,6 +184,60 @@ func (s *Server) Router() http.Handler {
 	s.mountStatic(r)
 
 	return r
+}
+
+// allowHeader enumerates, from the route table, the methods the request
+// path accepts: chi reports that a path exists but not for this method and
+// sets no Allow header of its own, so the 405 handler derives it by walking
+// every registered pattern and matching the path against those for its own
+// path. A 405 is a rare, client-error response, so the walk per request is
+// fine and keeps the allowance from drifting from the tables.
+func allowHeader(routes chi.Routes, req *http.Request) string {
+	present := make(map[string]struct{})
+	_ = chi.Walk(routes, func(method, pattern string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		if matchPattern(pattern, req.URL.Path) {
+			present[method] = struct{}{}
+		}
+		return nil
+	})
+	order := []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions}
+	var methods []string
+	for _, m := range order {
+		if _, ok := present[m]; ok {
+			methods = append(methods, m)
+			delete(present, m)
+		}
+	}
+	for m := range present {
+		methods = append(methods, m)
+	}
+	return strings.Join(methods, ", ")
+}
+
+// matchPattern reports whether a chi route pattern matches a request path:
+// equal segment counts, static segments equal, and a {param} segment (or a
+// catch-all) matching any single segment.
+func matchPattern(pattern, path string) bool {
+	psegs := strings.Split(pattern, "/")
+	asegs := strings.Split(path, "/")
+	for i, p := range psegs {
+		if p == "*" {
+			return true
+		}
+		if i >= len(asegs) {
+			return false
+		}
+		switch {
+		case p == asegs[i]:
+		case strings.Contains(p, "{"):
+			if asegs[i] == "" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return len(psegs) == len(asegs)
 }
 
 // permission is a small helper so route registration reads clearly.

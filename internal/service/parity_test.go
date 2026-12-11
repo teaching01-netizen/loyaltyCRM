@@ -109,7 +109,7 @@ func newParityFixture(t *testing.T, pool *pgxpool.Pool) parityFixture {
 func TestEnrollAwardsEnrollmentCampaignOnce(t *testing.T) {
 	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
-	ledger := NewLedger(store.New(pool), nil)
+	ledger := testLedger(store.New(pool), nil)
 	admin := NewAdmin(store.New(pool), ledger)
 	ctx := context.Background()
 
@@ -140,7 +140,7 @@ func TestEnrollAwardsEnrollmentCampaignOnce(t *testing.T) {
 func TestClassAwardCampaignLimitIsPerClass(t *testing.T) {
 	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
-	ledger := NewLedger(store.New(pool), nil)
+	ledger := testLedger(store.New(pool), nil)
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx, `insert into enrollments (course_id, student_id) values ($1,$2)`,
 		fx.courseID, fx.studentID); err != nil {
@@ -200,8 +200,8 @@ func TestRoleCreateDeleteGuards(t *testing.T) {
 func TestAdjustByPreset(t *testing.T) {
 	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
-	ledger := NewLedger(store.New(pool), nil)
-	points := NewPoints(store.New(pool), timeBangkok(t), ledger)
+	ledger := testLedger(store.New(pool), nil)
+	points := NewPoints(store.New(pool), store.NewPoints(pool), store.NewPresets(pool), store.NewStudents(pool), timeBangkok(t), ledger)
 	ctx := context.Background()
 
 	preset, err := points.CreatePreset(ctx, "Parity helpful", 15, fx.actor)
@@ -236,7 +236,7 @@ func timeBangkok(t *testing.T) *time.Location {
 func TestSpecifyCampaignRequiresLinkedEnrollment(t *testing.T) {
 	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
-	ledger := NewLedger(store.New(pool), nil)
+	ledger := testLedger(store.New(pool), nil)
 	ctx := context.Background()
 
 	var specifyID int64
@@ -273,9 +273,9 @@ func TestSpecifyCampaignRequiresLinkedEnrollment(t *testing.T) {
 func TestImportStudentsEnrollmentsAndAwards(t *testing.T) {
 	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
-	ledger := NewLedger(store.New(pool), nil)
+	ledger := testLedger(store.New(pool), nil)
 	admin := NewAdmin(store.New(pool), ledger)
-	imp := NewImporter(store.New(pool), admin, ledger)
+	imp := NewImporter(store.New(pool), store.NewStudents(pool), store.NewImports(pool), admin, ledger)
 	ctx := context.Background()
 
 	wcode := nextWCode(t, pool)
@@ -320,7 +320,7 @@ func TestImportStudentsEnrollmentsAndAwards(t *testing.T) {
 func TestMediaUploadValidation(t *testing.T) {
 	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
-	media := NewMediaService(store.New(pool))
+	media := NewMediaService(store.NewMediaStore(pool))
 	ctx := context.Background()
 
 	if _, err := media.Upload(ctx, []byte("not an image"), "x.png", fx.actor); err == nil {
@@ -354,9 +354,9 @@ func TestMediaUploadValidation(t *testing.T) {
 func TestImportCampaignsCoursesAndAwards(t *testing.T) {
 	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
-	ledger := NewLedger(store.New(pool), nil)
+	ledger := testLedger(store.New(pool), nil)
 	admin := NewAdmin(store.New(pool), ledger)
-	imp := NewImporter(store.New(pool), admin, ledger)
+	imp := NewImporter(store.New(pool), store.NewStudents(pool), store.NewImports(pool), admin, ledger)
 	ctx := context.Background()
 	tag := uuid.NewString()[:6]
 

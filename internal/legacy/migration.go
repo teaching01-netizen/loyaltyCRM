@@ -147,7 +147,7 @@ func (m *Legacy) stagedExists(ctx context.Context, uploadID uuid.UUID) (bool, er
 		fmt.Fprintf(&sb, "exists(select 1 from mig2.%s where upload_id = $1)", sp.Table)
 	}
 	var ok bool
-	err := m.db.Pool().QueryRow(ctx, sb.String(), uploadID).Scan(&ok)
+	err := m.db.QueryRow(ctx, sb.String(), uploadID).Scan(&ok)
 	return ok, err
 }
 
@@ -201,7 +201,7 @@ func (m *Legacy) finishApply(ctx context.Context, uploadID uuid.UUID, results []
 	defer cancel()
 	var batchID int64
 	if bundle {
-		id, err := m.imports.Start(dctx, m.db.Pool(), "bundle", "bundle-"+uploadID.String()[:8]+".zip", totalRows, &actorID)
+		id, err := m.imports.Start(dctx, m.db, "bundle", "bundle-"+uploadID.String()[:8]+".zip", totalRows, &actorID)
 		if err != nil {
 			return service.ApplyResultView{}, errs.Internal(err)
 		}

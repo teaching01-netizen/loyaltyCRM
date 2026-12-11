@@ -14,24 +14,42 @@ import (
 )
 
 // Points is the ledger: a student's history and the two manual origins.
-type Points struct {
-	points    *store.Points
-	presets   *store.Presets
-	campaigns *store.Admin
-	students  *store.Students
-	db        *store.Store
-	ledger    *Ledger
-	now       func() time.Time
-	loc       *time.Location
+// Consumer interfaces for Points: exactly the repository methods it calls.
+type pointsPoints interface {
+	Movement(ctx context.Context, f store.MovementFilter) ([]store.MovementRow, error)
+	Balances(ctx context.Context, q string, limit int) ([]domain.Student, error)
+	LedgerMonth(ctx context.Context, studentID uuid.UUID, from, to time.Time) ([]domain.LedgerEntry, error)
+	BalanceDrift(ctx context.Context) (int, error)
 }
 
-// NewPoints wires the ledger service.
-func NewPoints(db *store.Store, loc *time.Location, ledger *Ledger) *Points {
+type pointsPresets interface {
+	List(ctx context.Context) ([]store.AdjustmentPreset, error)
+	ByID(ctx context.Context, id int64) (store.AdjustmentPreset, error)
+	Create(ctx context.Context, q store.Querier, reason string, points int32, actorID uuid.UUID) (store.AdjustmentPreset, error)
+	Delete(ctx context.Context, q store.Querier, id int64) error
+}
+
+type pointsStudents interface {
+	ByID(ctx context.Context, id uuid.UUID) (domain.Student, error)
+}
+
+type Points struct {
+	points   pointsPoints
+	presets  pointsPresets
+	students pointsStudents
+	db       TxRunner
+	ledger   *Ledger
+	now      func() time.Time
+	loc      *time.Location
+}
+
+// NewPoints wires the ledger service over injected repositories.
+func NewPoints(tx TxRunner, points pointsPoints, presets pointsPresets, students pointsStudents, loc *time.Location, ledger *Ledger) *Points {
 	return &Points{
-		points:   store.NewPoints(db.Pool()),
-		presets:  store.NewPresets(db.Pool()),
-		students: store.NewStudents(db.Pool()),
-		db:       db,
+		points:   points,
+		presets:  presets,
+		students: students,
+		db:       tx,
 		ledger:   ledger,
 		now:      time.Now,
 		loc:      loc,

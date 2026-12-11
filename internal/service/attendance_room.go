@@ -67,8 +67,7 @@ func (a *Room) Open(ctx context.Context, sessionID int64, actor domain.User) (Ro
 	if wasClosed {
 		// A reopened class starts a fresh code cycle: the old rotations
 		// are expired or spent, and opening must not resurrect them.
-		if _, err := a.db.Pool().Exec(ctx,
-			`delete from qr_rotations where session_id = $1`, sessionID); err != nil {
+		if err := a.attend.DeleteRotations(ctx, sessionID); err != nil {
 			return RoomView{}, errs.Internal(err)
 		}
 	}
@@ -136,8 +135,7 @@ func (a *Room) Restart(ctx context.Context, sessionID int64, actor domain.User) 
 		return QRPayload{}, errs.SessionClosed()
 	}
 
-	if _, err := a.db.Pool().Exec(ctx,
-		`delete from qr_rotations where session_id = $1`, sessionID); err != nil {
+	if err := a.attend.DeleteRotations(ctx, sessionID); err != nil {
 		return QRPayload{}, errs.Internal(err)
 	}
 	if err := a.issueRotation(ctx, sessionID, 0, actor.ID); err != nil {
@@ -190,11 +188,7 @@ func (a *Room) State(ctx context.Context, sessionID int64) (RoomView, error) {
 // issueRotation writes a rotation row and returns nothing, because the token is
 // derived from the secret and the index.
 func (a *Room) issueRotation(ctx context.Context, sessionID int64, rotation int16, actorID uuid.UUID) error {
-	_, err := a.db.Pool().Exec(ctx, `
-		insert into qr_rotations (session_id, rotation, expires_at, issued_by)
-		values ($1, $2, $3, $4)
-		on conflict (session_id, rotation) do nothing`,
-		sessionID, rotation, a.now().Add(a.qr.TTL()), actorID)
+	err := a.attend.InsertRotation(ctx, sessionID, rotation, a.now().Add(a.qr.TTL()), actorID)
 	if err != nil {
 		return errs.Internal(err)
 	}

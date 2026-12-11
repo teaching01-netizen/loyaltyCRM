@@ -16,15 +16,96 @@ import (
 )
 
 // Store is the entry point. It owns the pool and offers a transaction helper.
+// Sub-repositories are constructed once here and handed out through the
+// accessors below, so the composition root wires each service with the same
+// repository instances and nobody reaches for the pool directly.
 type Store struct {
 	pool *pgxpool.Pool
+
+	users           *Users
+	students        *Students
+	points          *Points
+	presets         *Presets
+	attendance      *Attendance
+	courses         *Courses
+	rewards         *Rewards
+	admin           *Admin
+	studentSessions *StudentSessions
+	audit           *Audit
+	imports         *Imports
+	media           *MediaStore
 }
 
-// New wraps a pool.
-func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+// New wraps a pool, constructing every sub-repository once over it.
+func New(pool *pgxpool.Pool) *Store {
+	s := &Store{pool: pool}
+	s.users = NewUsers(pool)
+	s.students = NewStudents(pool)
+	s.points = NewPoints(pool)
+	s.presets = NewPresets(pool)
+	s.attendance = NewAttendance(pool)
+	s.courses = NewCourses(pool)
+	s.rewards = NewRewards(pool)
+	s.admin = NewAdmin(pool)
+	s.studentSessions = NewStudentSessions(pool)
+	s.audit = NewAudit(pool)
+	s.imports = NewImports(pool)
+	s.media = NewMediaStore(pool)
+	return s
+}
 
-// Pool exposes the pool for the readiness check.
-func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+// Users returns the user repository.
+func (s *Store) Users() *Users { return s.users }
+
+// Students returns the student repository.
+func (s *Store) Students() *Students { return s.students }
+
+// Points returns the points ledger repository.
+func (s *Store) Points() *Points { return s.points }
+
+// Presets returns the adjustment preset repository.
+func (s *Store) Presets() *Presets { return s.presets }
+
+// Attendance returns the attendance repository.
+func (s *Store) Attendance() *Attendance { return s.attendance }
+
+// Courses returns the course repository.
+func (s *Store) Courses() *Courses { return s.courses }
+
+// Rewards returns the reward repository.
+func (s *Store) Rewards() *Rewards { return s.rewards }
+
+// Admin returns the admin repository.
+func (s *Store) Admin() *Admin { return s.admin }
+
+// StudentSessions returns the student session repository.
+func (s *Store) StudentSessions() *StudentSessions { return s.studentSessions }
+
+// Audit returns the audit repository.
+func (s *Store) Audit() *Audit { return s.audit }
+
+// Imports returns the import batch repository.
+func (s *Store) Imports() *Imports { return s.imports }
+
+// MediaStore returns the media repository.
+func (s *Store) MediaStore() *MediaStore { return s.media }
+
+// Exec runs a statement on the pool. It makes *Store a Querier, so callers
+// that need a pool-backed Querier (outside any transaction) can pass the
+// Store itself instead of reaching for the pool.
+func (s *Store) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return s.pool.Exec(ctx, sql, args...)
+}
+
+// Query runs a query on the pool. See Exec.
+func (s *Store) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return s.pool.Query(ctx, sql, args...)
+}
+
+// QueryRow runs a single-row query on the pool. See Exec.
+func (s *Store) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return s.pool.QueryRow(ctx, sql, args...)
+}
 
 // Querier is satisfied by both the pool and a transaction, so every repository
 // method works inside or outside one.

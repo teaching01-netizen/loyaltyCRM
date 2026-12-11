@@ -48,6 +48,50 @@ type EventPublisher interface {
 	PublishCheckin(ev CheckinEvent)
 }
 
+// TxRunner is the transaction seam services write through: it runs a
+// function inside one transaction and, being a store.Querier, also serves
+// as the pool for reads outside one. *store.Store satisfies it; services
+// depend on this interface, never the concrete store.
+type TxRunner interface {
+	store.Querier
+	InTx(ctx context.Context, fn func(pgx.Tx) error) error
+}
+
+// Consumer interfaces for the Ledger module: exactly the repository methods
+// it calls, copied from the store repositories.
+type ledgerPoints interface {
+	AppendEntry(ctx context.Context, q store.Querier, e domain.LedgerEntry) (int64, error)
+	AddToBalance(ctx context.Context, q store.Querier, studentID uuid.UUID, delta int32) (int32, error)
+	EntryByID(ctx context.Context, q store.Querier, id int64) (domain.LedgerEntry, error)
+	ExistsCorrectionForEntry(ctx context.Context, q store.Querier, entryID int64) (bool, error)
+	EnrollmentAwardPaid(ctx context.Context, q store.Querier, studentID uuid.UUID, campaignID, courseID int64) (bool, error)
+}
+
+type ledgerAttendance interface {
+	LockBalance(ctx context.Context, q store.Querier, studentID uuid.UUID) (int32, error)
+	CampaignByID(ctx context.Context, q store.Querier, id int64) (domain.Campaign, error)
+}
+
+type ledgerCourses interface {
+	CourseSessionsForAward(ctx context.Context, q store.Querier, sessionID int64) (domain.Session, error)
+}
+
+type ledgerRewards interface {
+	RewardByIDTx(ctx context.Context, q store.Querier, id int64) (store.Reward, error)
+	RedemptionForStudent(ctx context.Context, q store.Querier, id int64, studentID uuid.UUID) (store.RedemptionRow, error)
+	CreateRedemption(ctx context.Context, q store.Querier, studentID uuid.UUID, rewardID int64, points int32) (int64, error)
+	SpendEntryID(ctx context.Context, q store.Querier, redemptionID int64) (int64, error)
+	SetRedemptionStatus(ctx context.Context, q store.Querier, id int64, status domain.RedemptionStatus, reason string, actorID *uuid.UUID) error
+}
+
+type ledgerAdmin interface {
+	CampaignCourseIDs(ctx context.Context, q store.Querier, campaignID int64) ([]int64, error)
+}
+
+type ledgerStudents interface {
+	IsEnrolledQ(ctx context.Context, q store.Querier, courseID int64, studentID uuid.UUID) (bool, error)
+}
+
 type hubPublisher struct{ hub *realtime.Hub }
 
 func (p hubPublisher) PublishCheckin(ev CheckinEvent) {
@@ -103,30 +147,31 @@ type ScanResult struct {
 // concurrent use: every method runs its own transaction and keeps per-call
 // state inside it.
 type Ledger struct {
-	db          *store.Store
-	points      *store.Points
-	attend      *store.Attendance
-	courses     *store.Courses
-	rewards     *store.Rewards
-	admin       *store.Admin
-	students    *store.Students
+	db          TxRunner
+	points      ledgerPoints
+	attend      ledgerAttendance
+	courses     ledgerCourses
+	rewards     ledgerRewards
+	admin       ledgerAdmin
+	students    ledgerStudents
 	eligibility *Eligibility
 	pub         EventPublisher
 	now         func() time.Time
 }
 
-// NewLedger wires the module. pub may be nil where the caller publishes
-// itself (the scan check-in event belongs to the check-in, not the award).
-func NewLedger(db *store.Store, pub EventPublisher) *Ledger {
+// NewLedger wires the module over injected repositories and transaction
+// runner. pub may be nil where the caller publishes itself (the scan
+// check-in event belongs to the check-in, not the award).
+func NewLedger(tx TxRunner, points ledgerPoints, attend ledgerAttendance, courses ledgerCourses, rewards ledgerRewards, admin ledgerAdmin, students ledgerStudents, eligibility *Eligibility, pub EventPublisher) *Ledger {
 	return &Ledger{
-		db:          db,
-		points:      store.NewPoints(db.Pool()),
-		attend:      store.NewAttendance(db.Pool()),
-		courses:     store.NewCourses(db.Pool()),
-		rewards:     store.NewRewards(db.Pool()),
-		admin:       store.NewAdmin(db.Pool()),
-		students:    store.NewStudents(db.Pool()),
-		eligibility: NewEligibility(db),
+		db:          tx,
+		points:      points,
+		attend:      attend,
+		courses:     courses,
+		rewards:     rewards,
+		admin:       admin,
+		students:    students,
+		eligibility: eligibility,
 		pub:         pub,
 		now:         time.Now,
 	}

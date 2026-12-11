@@ -32,23 +32,31 @@ type ImportResult struct {
 
 // Importer runs spreadsheet imports through the same service writes the
 // screens use, so an imported student is validated exactly like a typed one.
-type Importer struct {
-	db       *store.Store
-	admin    *Admin
-	ledger   *Ledger
-	students *store.Students
-	imports  *store.Imports
-	audit    *Audit
+// Consumer interfaces for Importer: exactly the repository methods it calls.
+type importerStudents interface {
+	ByWCode(ctx context.Context, wcode string) (domain.Student, error)
 }
 
-func NewImporter(db *store.Store, admin *Admin, ledger *Ledger) *Importer {
+type importerImports interface {
+	Start(ctx context.Context, q store.Querier, kind, filename string, total int, actorID *uuid.UUID) (int64, error)
+	Finish(ctx context.Context, q store.Querier, id int64, total, succeeded int, failures []store.ImportFailure, status string) error
+}
+
+type Importer struct {
+	db       TxRunner
+	admin    *Admin
+	ledger   *Ledger
+	students importerStudents
+	imports  importerImports
+}
+
+func NewImporter(tx TxRunner, students importerStudents, imports importerImports, admin *Admin, ledger *Ledger) *Importer {
 	return &Importer{
-		db:       db,
+		db:       tx,
 		admin:    admin,
 		ledger:   ledger,
-		students: store.NewStudents(db.Pool()),
-		imports:  store.NewImports(db.Pool()),
-		audit:    NewAudit(db),
+		students: students,
+		imports:  imports,
 	}
 }
 
@@ -171,7 +179,7 @@ func detachedCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 func (imp *Importer) startBatch(ctx context.Context, kind, filename string, total int, actor domain.User) (int64, error) {
 	dctx, cancel := detachedCtx(ctx)
 	defer cancel()
-	id, err := imp.imports.Start(dctx, imp.db.Pool(), kind, filename, total, &actor.ID)
+	id, err := imp.imports.Start(dctx, imp.db, kind, filename, total, &actor.ID)
 	if err != nil {
 		return 0, errs.Internal(err)
 	}
