@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -86,5 +87,63 @@ func TestLoadCollectionUnsetIsEmpty(t *testing.T) {
 	}
 	if cfg.CollectionPlace != "" || cfg.CollectionHours != "" {
 		t.Fatalf("unset collection config must stay empty, got %q/%q", cfg.CollectionPlace, cfg.CollectionHours)
+	}
+}
+
+func TestLoadRejectsInvalidAppEnv(t *testing.T) {
+	for _, value := range []string{"production", "test", "PROD", "local"} {
+		loadForTest(t)
+		t.Setenv("APP_ENV", value)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "APP_ENV") {
+			t.Fatalf("APP_ENV=%q: got %v, want boot error naming APP_ENV", value, err)
+		}
+	}
+}
+
+func TestLoadAppEnvAcceptedAndUnsetDefaultsDev(t *testing.T) {
+	for _, value := range []string{"dev", "staging", "prod"} {
+		loadForTest(t)
+		t.Setenv("APP_ENV", value)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("APP_ENV=%q: load: %v", value, err)
+		}
+		if cfg.Env != value {
+			t.Fatalf("APP_ENV=%q: Env = %q, want %q", value, cfg.Env, value)
+		}
+		if cfg.IsDev() != (value == "dev") {
+			t.Fatalf("APP_ENV=%q: IsDev() = %v, want %v", value, cfg.IsDev(), value == "dev")
+		}
+	}
+	loadForTest(t)
+	t.Setenv("APP_ENV", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unset APP_ENV: load: %v", err)
+	}
+	if cfg.Env != "dev" || !cfg.IsDev() {
+		t.Fatalf("unset APP_ENV: Env = %q IsDev() = %v, want dev/true", cfg.Env, cfg.IsDev())
+	}
+}
+
+func TestLoadSecretsNotMarshaled(t *testing.T) {
+	loadForTest(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	out, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	s := string(out)
+	if strings.Contains(s, "DatabaseURL") || strings.Contains(s, "QRSecret") {
+		t.Fatalf("marshaled config leaks secret field names: %s", s)
+	}
+	if cfg.DatabaseURL != "" && strings.Contains(s, cfg.DatabaseURL) {
+		t.Fatalf("marshaled config leaks DatabaseURL value: %s", s)
+	}
+	if secretB64 := base64.StdEncoding.EncodeToString(cfg.QRSecret); strings.Contains(s, secretB64) {
+		t.Fatalf("marshaled config leaks QRSecret value: %s", s)
 	}
 }
