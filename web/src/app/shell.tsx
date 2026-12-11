@@ -81,7 +81,7 @@ export function AppShell() {
           {can('reward') || can('redemption') ? (
             <RailGroup label="Rewards" expanded={expanded}>
               {can('reward') ? (
-                <RailItem to="/rewards" expanded={expanded} label="Rewards" icon={<GiftIcon />} />
+                <RailItem to="/rewards" end expanded={expanded} label="Rewards" icon={<GiftIcon />} />
               ) : null}
               {can('redemption') ? (
                 <RailItem to="/rewards/redemptions" expanded={expanded} label="Redemptions" icon={<InboxIcon />} />
@@ -321,7 +321,7 @@ function MobileBar({ can, signedIn }: { can: (p: Permission) => boolean; signedI
             {can('reward') || can('redemption') ? (
               <MobileGroup label="Rewards">
                 {can('reward') ? (
-                  <Item to="/rewards" compact>
+                  <Item to="/rewards" end compact>
                     Rewards
                   </Item>
                 ) : null}

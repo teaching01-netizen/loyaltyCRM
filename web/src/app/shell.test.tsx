@@ -126,10 +126,17 @@ describe('AppShell rail active states', () => {
     expect(within(rail).getByRole('link', { name: 'Class Attendance' })).toHaveAttribute('aria-current', 'page')
   })
 
-  it('lights Rewards on the redemptions route', async () => {
+  it('lights Rewards only on the catalogue, not on the redemptions route', async () => {
+    const catalogue = renderShell('/rewards', okMe)
+    await screen.findByRole('heading', { name: 'Rewards page' })
+    const catalogueRail = catalogue.container.querySelector('aside') as HTMLElement
+    expect(within(catalogueRail).getByRole('link', { name: 'Rewards' })).toHaveAttribute('aria-current', 'page')
+    catalogue.unmount()
+
     const { container } = renderShell('/rewards/redemptions', okMe)
     await screen.findByRole('heading', { name: 'Redemptions page' })
     const rail = container.querySelector('aside') as HTMLElement
-    expect(within(rail).getByRole('link', { name: 'Rewards' })).toHaveAttribute('aria-current', 'page')
+    expect(within(rail).getByRole('link', { name: 'Redemptions' })).toHaveAttribute('aria-current', 'page')
+    expect(within(rail).getByRole('link', { name: 'Rewards' })).not.toHaveAttribute('aria-current')
   })
 })
