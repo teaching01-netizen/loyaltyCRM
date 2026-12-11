@@ -126,13 +126,13 @@ func run() error {
 		Admin:      adminSvc,
 		Media:      service.NewMediaService(db.MediaStore()),
 		Importer:   service.NewImporter(db, db.Students(), db.Imports(), adminSvc, ledger),
-		Migration: service.NewMigration(legacy.New(db, service.MigrationConfig{
+		Migration: legacy.New(db, service.MigrationConfig{
 			OldSiteBaseURL: cfg.OldSiteBaseURL, OldSiteUsername: cfg.OldSiteUsername,
 			OldSitePassword: cfg.OldSitePassword, DataDir: cfg.DataDir, Bangkok: cfg.BangkokLocation,
 			HarvestWorkers: cfg.HarvestWorkers, HarvestRPS: cfg.HarvestRPS,
 			MediaWorkers: cfg.MediaWorkers, CacheTTLHours: cfg.CacheTTLHours,
 			MediaBaseURL: cfg.MediaBaseURL, FullSyncTargetDatabaseURL: cfg.FullSyncTargetDatabaseURL,
-		}, slog.Default())),
+		}, slog.Default()),
 		Hub:     hub,
 		QR:      gen,
 		Started: started,

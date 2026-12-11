@@ -75,7 +75,7 @@ func TestMigrationBundleRoundtripAndConflict(t *testing.T) {
 
 	db := store.New(pool)
 	loc, _ := time.LoadLocation("Asia/Bangkok")
-	mig := service.NewMigration(legacy.New(db, service.MigrationConfig{Bangkok: loc}, nil))
+	mig := legacy.New(db, service.MigrationConfig{Bangkok: loc}, nil)
 	actor := domain.User{ID: fx.actorID}
 
 	nowBKK := time.Now().In(loc)
