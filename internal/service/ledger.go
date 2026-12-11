@@ -47,17 +47,6 @@ type EventPublisher interface {
 	PublishCheckin(ev CheckinEvent)
 }
 
-// TxRunner is the transaction seam the sibling services still write
-// through: it runs a function inside one transaction and, being a
-// store.Querier, also serves as the pool for reads outside one.
-// *store.Store satisfies it; services depend on this interface, never
-// the concrete store. The Ledger module itself does not use it: it holds
-// the narrower private txRunner below.
-type TxRunner interface {
-	store.Querier
-	InTx(ctx context.Context, fn func(store.Querier) error) error
-}
-
 // txRunner is the Ledger module's private transaction seam: it runs a
 // function inside one transaction. The Ledger never reads outside a
 // transaction, so no Querier crosses it.
