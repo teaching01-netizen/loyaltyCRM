@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { problemDetail } from '../shared/api/client'
 import { getStudentLedger } from '../shared/api/ops/ledger'
 import { adjustStudent, listPresets } from '../shared/api/ops/points'
@@ -23,6 +23,7 @@ export function LedgerRoute() {
   const ledger = useQuery({
     queryKey: qk.ledger(studentId, month),
     queryFn: () => getStudentLedger(studentId, month),
+    placeholderData: keepPreviousData,
     enabled: studentId.length > 0,
   })
 
@@ -30,7 +31,7 @@ export function LedgerRoute() {
     return <p className="text-base text-ink">That student address is not valid.</p>
   }
 
-  if (ledger.isPending || ledger.isError) {
+  if (!ledger.data && (ledger.isPending || ledger.isError)) {
     return queryGate(ledger, 'the ledger', { pending: <LedgerSkeleton /> })
   }
 
@@ -58,7 +59,13 @@ export function LedgerRoute() {
           label="Month"
           value={month || data.month}
           options={monthNames.map((m) => ({ value: m, label: monthLabel(m) }))}
-          onChange={setMonth}
+          onChange={(next) => {
+            // Already-displayed month (data.month while month state is ''): no new key, no refetch.
+            if (next === (month || ledger.data?.month)) {
+              return
+            }
+            setMonth(next)
+          }}
         />
 
         <div className="flex-1" />
@@ -79,20 +86,31 @@ export function LedgerRoute() {
         />
       ) : null}
 
-      <p className="mt-4 text-sub text-secondary">
-        <span className="num text-ink">{data.total}</span> in this month,{' '}
-        {data.entries.length} {plural(data.entries.length, 'movement')}
-      </p>
+      {ledger.isPlaceholderData ? (
+        <p className="mt-4 text-sub text-secondary" role="status">
+          Loading {monthLabel(month || data.month)}…
+        </p>
+      ) : (
+        <p className="mt-4 text-sub text-secondary">
+          <span className="num text-ink">{data.total}</span> in this month,{' '}
+          {data.entries.length} {plural(data.entries.length, 'movement')}
+        </p>
+      )}
 
-      <ul className="mt-4 border-t border-line">
-        {data.entries.map((entry) => (
-          <LedgerRow key={entry.entry_id} entry={entry} />
-        ))}
-      </ul>
+      <div
+        aria-busy={ledger.isPlaceholderData}
+        className={ledger.isPlaceholderData ? 'opacity-50 transition-opacity' : 'transition-opacity'}
+      >
+        <ul className="mt-4 border-t border-line">
+          {data.entries.map((entry) => (
+            <LedgerRow key={entry.entry_id} entry={entry} />
+          ))}
+        </ul>
 
-      {data.entries.length === 0 ? (
-        <p className="mt-6 text-base text-ink">No points yet this month.</p>
-      ) : null}
+        {data.entries.length === 0 && !ledger.isPlaceholderData ? (
+          <p className="mt-6 text-base text-ink">No points yet this month.</p>
+        ) : null}
+      </div>
     </section>
   )
 }
