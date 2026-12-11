@@ -7,6 +7,7 @@ import (
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/store"
+	"github.com/warwick/checkin/internal/testdb"
 )
 
 // rowFor finds one student's row in the room.
@@ -26,7 +27,7 @@ func rowFor(t *testing.T, room RoomView, studentID interface{ String() string })
 // limit-one attendance campaign kept an enabled stepper whose award the service
 // then refused. The row and the award must answer one rule.
 func TestRosterEligibilityFollowsTheCampaignLimit(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	one := int32(1)
 	svc := newRaceAttendance(pool)
 	fx := newRaceFixture(t, pool, &one)
@@ -65,7 +66,7 @@ func TestRosterEligibilityFollowsTheCampaignLimit(t *testing.T) {
 // The per-class cap is the other half: the row must agree with a full class,
 // and it must agree with a class that still has room.
 func TestRosterEligibilityFollowsTheClassCap(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	svc := newRaceAttendance(pool)
 	fx := newRaceFixture(t, pool, nil)
 	ctx := context.Background()
@@ -108,7 +109,7 @@ func TestRosterEligibilityFollowsTheClassCap(t *testing.T) {
 // agreement property lives in the module now; this test crosses its interface
 // instead of trusting callers to assemble the same counts.
 func TestEligibilityModuleAgreesWithRoster(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	one := int32(1)
 	svc := newRaceAttendance(pool)
 	fx := newRaceFixture(t, pool, &one)
@@ -150,7 +151,7 @@ func TestEligibilityModuleAgreesWithRoster(t *testing.T) {
 // class does not block the next class of the same course and Campaign, and
 // exhausting it there blocks again.
 func TestCampaignLimitIsPerSession(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	one := int32(1)
 	svc := newRaceAttendance(pool)
 	fx := newRaceFixture(t, pool, &one)
@@ -188,7 +189,7 @@ func TestCampaignLimitIsPerSession(t *testing.T) {
 // A Correction reverses Balance but does not reopen eligibility: the
 // corrected award still counts toward the Campaign limit.
 func TestCorrectionDoesNotReopenEligibility(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	one := int32(1)
 	fx := newRaceFixture(t, pool, &one)
 	ctx := context.Background()

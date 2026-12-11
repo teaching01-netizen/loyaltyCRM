@@ -13,25 +13,27 @@ import (
 type Code string
 
 const (
-	CodeValidation      Code = "VALIDATION"
-	CodeUnauthenticated Code = "UNAUTHENTICATED"
-	CodeForbidden       Code = "FORBIDDEN"
-	CodeNotFound        Code = "NOT_FOUND"
-	CodeConflict        Code = "CONFLICT"
-	CodeLimitReached    Code = "LIMIT_REACHED"
-	CodeAlreadyAwarded  Code = "ALREADY_AWARDED"
-	CodeAlreadyChecked  Code = "ALREADY_CHECKED_IN"
-	CodeSessionClosed   Code = "SESSION_CLOSED"
-	CodeQRExpired       Code = "QR_EXPIRED"
-	CodeQRExhausted     Code = "QR_CYCLE_EXHAUSTED"
-	CodeInvalidToken    Code = "INVALID_TOKEN"
-	CodeNotEnrolled     Code = "NOT_ENROLLED"
-	CodeTerminated      Code = "STUDENT_TERMINATED"
-	CodeAccountExpired  Code = "ACCOUNT_EXPIRED"
-	CodeInsufficient    Code = "INSUFFICIENT_POINTS"
-	CodeIdemMismatch    Code = "IDEMPOTENCY_MISMATCH"
-	CodeRateLimited     Code = "RATE_LIMITED"
-	CodeInternal        Code = "INTERNAL"
+	CodeValidation       Code = "VALIDATION"
+	CodeUnauthenticated  Code = "UNAUTHENTICATED"
+	CodeForbidden        Code = "FORBIDDEN"
+	CodeNotFound         Code = "NOT_FOUND"
+	CodeConflict         Code = "CONFLICT"
+	CodeLimitReached     Code = "LIMIT_REACHED"
+	CodeAlreadyAwarded   Code = "ALREADY_AWARDED"
+	CodeAlreadyChecked   Code = "ALREADY_CHECKED_IN"
+	CodeSessionClosed    Code = "SESSION_CLOSED"
+	CodeQRExpired        Code = "QR_EXPIRED"
+	CodeQRExhausted      Code = "QR_CYCLE_EXHAUSTED"
+	CodeInvalidToken     Code = "INVALID_TOKEN"
+	CodeNotEnrolled      Code = "NOT_ENROLLED"
+	CodeTerminated       Code = "STUDENT_TERMINATED"
+	CodeAccountExpired   Code = "ACCOUNT_EXPIRED"
+	CodeInsufficient     Code = "INSUFFICIENT_POINTS"
+	CodeIdemMismatch     Code = "IDEMPOTENCY_MISMATCH"
+	CodeRateLimited      Code = "RATE_LIMITED"
+	CodeInternal         Code = "INTERNAL"
+	CodeUnavailable      Code = "SERVICE_UNAVAILABLE"
+	CodeMethodNotAllowed Code = "METHOD_NOT_ALLOWED"
 )
 
 // Error carries everything a response needs, including the sentence the UI
@@ -117,7 +119,16 @@ func Conflict(detail string) *Error {
 // ServiceUnavailable is a configured-but-inert capability (e.g. legacy sync
 // with no OLD_SITE_* credentials): the route exists, the feature is off.
 func ServiceUnavailable(detail string) *Error {
-	return newError(CodeInternal, http.StatusServiceUnavailable, "Not configured", detail)
+	return newError(CodeUnavailable, http.StatusServiceUnavailable, "Not configured", detail)
+}
+
+// MethodNotAllowed is a 405 for a path that exists but not for this
+// method. Wave 3 (server.go) wires the router refusal to it.
+func MethodNotAllowed(detail string) *Error {
+	if detail == "" {
+		detail = "That method is not allowed here."
+	}
+	return newError(CodeMethodNotAllowed, http.StatusMethodNotAllowed, "Method not allowed", detail)
 }
 
 func LimitReached() *Error {

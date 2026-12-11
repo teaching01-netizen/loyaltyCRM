@@ -160,7 +160,8 @@ func (c *Capability) IssueLogin(ctx context.Context, wcode, phone, ip, userAgent
 	// browser was holding rather than leaving a second live row beside it.
 	// Best effort: a stale scan row dies in half an hour anyway, and refusing
 	// the login over its cleanup would be the worse failure.
-	_, _ = c.sessions.DeleteForStudent(ctx, student.ID, store.SessionScan)
+	_, derr := c.sessions.DeleteForStudent(ctx, student.ID, store.SessionScan)
+	logContinue("capability: delete scan sessions on login", derr)
 
 	identified.Student = student
 	return identified, nil

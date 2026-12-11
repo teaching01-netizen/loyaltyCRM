@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/warwick/checkin/internal/domain"
+	"github.com/warwick/checkin/internal/testdb"
 )
 
 // TestRewardsPerClassPoints pins the catalogue's class-distance value:
@@ -16,7 +17,7 @@ import (
 // catalogue answers 0 (unknown) so the UI names points instead of
 // inventing a class count. It also pins the bag image_url round-trip.
 func TestRewardsPerClassPoints(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
 	clock := &testClock{at: now}

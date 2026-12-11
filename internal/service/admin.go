@@ -137,7 +137,7 @@ func (a *Admin) UpdateCourse(ctx context.Context, id int64, d CourseDraft, actor
 
 	err := a.db.InTx(ctx, func(tx pgx.Tx) error {
 		if err := a.admin.UpdateCourse(ctx, tx, id, in); err != nil {
-			if err == store.ErrNoRows {
+			if store.IsNotFound(err) {
 				return errs.NotFound("course")
 			}
 			return err
@@ -208,7 +208,7 @@ func (a *Admin) SetCourseActive(ctx context.Context, id int64, active bool, acto
 			map[string]any{"is_active": active})
 	})
 	if err != nil {
-		if err == store.ErrNoRows {
+		if store.IsNotFound(err) {
 			return errs.NotFound("course")
 		}
 		return errs.Internal(err)
@@ -354,7 +354,7 @@ func (a *Admin) UpdateCampaign(ctx context.Context, id int64, d CampaignDraft, a
 			map[string]any{"name": d.Name, "kind": string(d.Kind), "points": d.Points})
 	})
 	if err != nil {
-		if err == store.ErrNoRows {
+		if store.IsNotFound(err) {
 			return errs.NotFound("campaign")
 		}
 		if store.IsUniqueViolation(err, "campaigns_code_key") {
@@ -437,7 +437,7 @@ func (a *Admin) UpdateStudent(ctx context.Context, id uuid.UUID, d StudentDraft,
 			map[string]any{"wcode": d.WCode})
 	})
 	if err != nil {
-		if err == store.ErrNoRows {
+		if store.IsNotFound(err) {
 			return errs.NotFound("student")
 		}
 		if store.IsUniqueViolation(err, "students_wcode_key") {
@@ -467,7 +467,7 @@ func (a *Admin) Terminate(ctx context.Context, id uuid.UUID, actor domain.User) 
 			map[string]any{"is_active": true}, map[string]any{"is_active": false})
 	})
 	if err != nil {
-		if err == store.ErrNoRows {
+		if store.IsNotFound(err) {
 			return errs.Conflict("That student is already terminated.")
 		}
 		return errs.Internal(err)
@@ -485,7 +485,7 @@ func (a *Admin) Reactivate(ctx context.Context, id uuid.UUID, actor domain.User)
 			map[string]any{"is_active": false}, map[string]any{"is_active": true})
 	})
 	if err != nil {
-		if err == store.ErrNoRows {
+		if store.IsNotFound(err) {
 			return errs.NotFound("student")
 		}
 		return errs.Internal(err)
@@ -537,7 +537,7 @@ func (a *Admin) UpdateReward(ctx context.Context, id int64, d RewardDraft, actor
 			map[string]any{"name": d.Name, "points": d.Points})
 	})
 	if err != nil {
-		if err == store.ErrNoRows {
+		if store.IsNotFound(err) {
 			return errs.NotFound("reward")
 		}
 		return errs.Internal(err)

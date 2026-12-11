@@ -55,6 +55,8 @@ func writeProblem(w http.ResponseWriter, r *http.Request, err error) {
 	w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(e.Status)
+	// Headers are already sent: an encode failure here can only be a
+	// disconnected client, and no other response can be sent instead.
 	_ = json.NewEncoder(w).Encode(p)
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/store"
+	"github.com/warwick/checkin/internal/testdb"
 )
 
 // The ledger write module is tested through its interface, with real
@@ -111,7 +112,7 @@ func race[T any](n int, fn func() (T, error)) (successes int, results []T, errsL
 }
 
 func TestLedgerAdjustRaceNeverBelowZero(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newRaceFixture(t, pool, nil)
 	ledger := NewLedger(store.New(pool), nil)
 	seedLedgerBalance(t, pool, fx.studentID, 10, fx.actor.ID)
@@ -129,7 +130,7 @@ func TestLedgerAdjustRaceNeverBelowZero(t *testing.T) {
 }
 
 func TestLedgerCorrectExactlyOnce(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newRaceFixture(t, pool, nil)
 	ledger := NewLedger(store.New(pool), nil)
 
@@ -150,7 +151,7 @@ func TestLedgerCorrectExactlyOnce(t *testing.T) {
 }
 
 func TestLedgerAwardScanOutcomes(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	ledger := NewLedger(store.New(pool), nil)
 	ctx := context.Background()
 
@@ -190,7 +191,7 @@ func TestLedgerAwardScanOutcomes(t *testing.T) {
 }
 
 func TestLedgerSpendAndRefundRace(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newRaceFixture(t, pool, nil)
 	ledger := NewLedger(store.New(pool), nil)
 	ctx := context.Background()
@@ -241,7 +242,7 @@ func TestLedgerSpendAndRefundRace(t *testing.T) {
 }
 
 func TestLedgerFailedAuditRollsBack(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newRaceFixture(t, pool, nil)
 	ledger := NewLedger(store.New(pool), nil)
 	ctx := context.Background()
@@ -265,7 +266,7 @@ func TestLedgerFailedAuditRollsBack(t *testing.T) {
 }
 
 func TestLedgerAwardClassPublishesOnce(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	one := int32(1)
 	fx := newRaceFixture(t, pool, &one)
 	rec := &recordingPublisher{}
@@ -284,7 +285,7 @@ func TestLedgerAwardClassPublishesOnce(t *testing.T) {
 }
 
 func TestRewardsRejectAuditIsAtomic(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newRaceFixture(t, pool, nil)
 	ctx := context.Background()
 
@@ -333,7 +334,7 @@ func TestRewardsRejectAuditIsAtomic(t *testing.T) {
 // Award delegate): a per-class cap of 10 with awards of 10 lets exactly one
 // through, and every loser is LIMIT_REACHED, not a success or a 500.
 func TestLedgerAwardClassCapRace(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newRaceFixture(t, pool, nil)
 	ledger := NewLedger(store.New(pool), nil)
 	ctx := context.Background()
@@ -368,7 +369,7 @@ func TestLedgerAwardClassCapRace(t *testing.T) {
 // a limit of one lets exactly one campaign award through, the amount is the
 // campaign's (10), and losers are ALREADY_AWARDED.
 func TestLedgerAwardCampaignRace(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newRaceFixture(t, pool, nil)
 	ledger := NewLedger(store.New(pool), nil)
 	ctx := context.Background()

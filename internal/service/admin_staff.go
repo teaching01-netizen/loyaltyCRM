@@ -123,7 +123,7 @@ func (a *Admin) SetStaffActive(ctx context.Context, id uuid.UUID, active bool, a
 			map[string]any{"is_active": active})
 	})
 	if err != nil {
-		if err == store.ErrNoRows {
+		if store.IsNotFound(err) {
 			return errs.NotFound("account")
 		}
 		return errs.Internal(err)
@@ -144,7 +144,7 @@ func (a *Admin) SetStaffRole(ctx context.Context, id uuid.UUID, roleID int64, ac
 			map[string]any{"role_id": roleID})
 	})
 	if err != nil {
-		if err == store.ErrNoRows {
+		if store.IsNotFound(err) {
 			return errs.NotFound("account")
 		}
 		if store.IsForeignKeyViolation(err) {
@@ -283,7 +283,7 @@ func (a *Admin) DeleteRole(ctx context.Context, id int64, actor domain.User) err
 			map[string]any{"name": before.Name, "permissions": before.Permissions}, nil)
 	})
 	if err != nil {
-		if err == store.ErrNoRows {
+		if store.IsNotFound(err) {
 			return errs.NotFound("role")
 		}
 		return errs.Internal(err)
@@ -306,7 +306,7 @@ func (a *Admin) ResetStaffPassword(ctx context.Context, id uuid.UUID, password s
 	}
 	err = a.db.InTx(ctx, func(tx pgx.Tx) error {
 		if err := a.admin.SetStaffPassword(ctx, tx, id, hash); err != nil {
-			if err == store.ErrNoRows {
+			if store.IsNotFound(err) {
 				return errs.NotFound("account")
 			}
 			return err

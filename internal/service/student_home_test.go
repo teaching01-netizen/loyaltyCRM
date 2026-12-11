@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/warwick/checkin/internal/domain"
+	"github.com/warwick/checkin/internal/testdb"
 )
 
 // TestHomeCoursesAggregateTheTerm pins the Home per-course summary to the
@@ -14,7 +15,7 @@ import (
 // live/closed/past-start not cancelled; cancelled excluded from counts
 // and dots; next is the earliest live-or-upcoming session.
 func TestHomeCoursesAggregateTheTerm(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
 	clock := &testClock{at: now}
