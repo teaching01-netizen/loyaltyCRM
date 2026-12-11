@@ -3,6 +3,8 @@ package httpapi
 import (
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/service"
 )
@@ -212,4 +214,42 @@ func toPublicCheckIn(outcome service.CheckInOutcome) publicCheckInResponse {
 
 type campaignListResponse struct {
 	Campaigns []domain.Campaign `json:"campaigns"`
+}
+
+// --- Campaign recipients ----------------------------------------------------
+
+type campaignRecipientRow struct {
+	EntryID   int64     `json:"entry_id"`
+	StudentID uuid.UUID `json:"student_id"`
+	WCode     string    `json:"wcode"`
+	FullName  string    `json:"full_name"`
+	Points    int32     `json:"points"`
+	By        string    `json:"by"`
+	At        time.Time `json:"at"`
+}
+
+type campaignRecipientListResponse struct {
+	Recipients []campaignRecipientRow `json:"recipients"`
+	NextCursor *int64                 `json:"next_cursor"`
+}
+
+func toCampaignRecipients(rows []service.MovementView) campaignRecipientListResponse {
+	out := make([]campaignRecipientRow, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, campaignRecipientRow{
+			EntryID:   row.ID,
+			StudentID: row.StudentID,
+			WCode:     row.WCode,
+			FullName:  row.FullName,
+			Points:    row.Points,
+			By:        row.ActorName,
+			At:        row.CreatedAt,
+		})
+	}
+	var next *int64
+	if len(rows) > 0 {
+		last := rows[len(rows)-1].ID
+		next = &last
+	}
+	return campaignRecipientListResponse{Recipients: out, NextCursor: next}
 }

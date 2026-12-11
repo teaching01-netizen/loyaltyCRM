@@ -1,7 +1,10 @@
 package httpapi
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -320,6 +323,73 @@ func (s *Server) handleUpdateCampaign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleCampaignRecipients lists one campaign's ledger awards, newest
+// first, for the Give-points sheet's recipients history. All origins count:
+// the ledger rows carrying this campaign_id are the history, however they
+// were earned.
+func (s *Server) handleCampaignRecipients(w http.ResponseWriter, r *http.Request) {
+	campaignID, err := pathInt(r, "campaignID")
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+
+	afterID, err := queryInt(r, "after")
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	limit := 0
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, perr := strconv.Atoi(raw)
+		if perr != nil {
+			writeProblem(w, r, errs.FieldValidation("limit", "That limit is not a number."))
+			return
+		}
+		limit = n
+	}
+
+	// A campaign that does not exist has no recipients to list; say so the
+	// way the award path does instead of an empty page that looks like
+	// "nobody has been awarded yet". The wired AdminCourses always answers;
+	// the guard only keeps a Points-only test server from panicking here.
+	if s.AdminCourses != nil {
+		campaigns, err := s.AdminCourses.Campaigns(r.Context(), "")
+		if err != nil {
+			writeProblem(w, r, err)
+			return
+		}
+		found := false
+		for _, campaign := range campaigns {
+			if campaign.ID == campaignID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			writeProblem(w, r, errs.NotFound("campaign"))
+			return
+		}
+	}
+
+	// pointsSvc (server.go) does not yet name CampaignRecipients; the wired
+	// Points offers it, and a Points without it must fail loud rather than
+	// answer with a list it did not produce.
+	svc, ok := s.Points.(interface {
+		CampaignRecipients(ctx context.Context, campaignID int64, afterID *int64, limit int) ([]service.MovementView, error)
+	})
+	if !ok {
+		writeProblem(w, r, errs.Internal(errors.New("points service does not support campaign recipients")))
+		return
+	}
+	rows, err := svc.CampaignRecipients(r.Context(), campaignID, afterID, limit)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toCampaignRecipients(rows))
 }
 
 type studentDraftRequest struct {
