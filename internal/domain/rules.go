@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -86,17 +87,13 @@ func withinCaps(session Session, alreadyThisSession, alreadyFromCampaign, points
 	return AwardDecision{Allowed: true}
 }
 
+// wCodePattern is the one W-code shape in Go. The SQL in
+// store/migrationdiff.go mirrors it; keep the two in sync.
+var wCodePattern = regexp.MustCompile("^W[0-9]{6}$")
+
 // ValidWCode reports whether a string is a well-formed student number.
 func ValidWCode(s string) bool {
-	if len(s) != 7 || s[0] != 'W' {
-		return false
-	}
-	for _, r := range s[1:] {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
+	return wCodePattern.MatchString(s)
 }
 
 // NormalizeWCode trims and upper-cases, so a scan or a paste of "w240567" is
@@ -146,4 +143,129 @@ func EvaluateCampaignAward(c Campaign, alreadyFromCampaign int32, points int32) 
 		return AwardDecision{Code: "ALREADY_AWARDED", Detail: "This student already has these points."}
 	}
 	return AwardDecision{Allowed: true}
+}
+
+// ---------------------------------------------------------------------------
+// Admin-record validation. Pure checks beside the points rules: each returns
+// the field and the sentence for the form, and the service maps that onto
+// its error type so the wire copy and codes stay in one place. Domain
+// imports nothing of ours, so these take primitives, not store inputs.
+// ---------------------------------------------------------------------------
+
+// ValidationError is one refused field: which input, and what to do about it.
+type ValidationError struct {
+	Field   string
+	Message string
+}
+
+func (e *ValidationError) Error() string { return e.Message }
+
+// ValidateCourse checks a course create or edit.
+func ValidateCourse(name string, startsOn, endsOn time.Time, classCount int, attendanceCampaign *int64, limitPoints *int32) *ValidationError {
+	if len(strings.TrimSpace(name)) < 3 {
+		return &ValidationError{Field: "name", Message: "Give the course a name."}
+	}
+	if endsOn.Before(startsOn) {
+		return &ValidationError{Field: "ends_on", Message: "The end date is before the start date."}
+	}
+	if classCount < 0 || classCount > 100 {
+		return &ValidationError{Field: "class_count", Message: "Choose between 0 and 100 classes."}
+	}
+	if classCount > 0 && attendanceCampaign == nil {
+		return &ValidationError{Field: "attendance_campaign_id", Message: "Choose an attendance campaign before generating classes."}
+	}
+	if limitPoints != nil && *limitPoints <= 0 {
+		return &ValidationError{Field: "limit_participation_points", Message: "A limit is a positive number, or blank."}
+	}
+	return nil
+}
+
+// ValidateCampaign checks a point rule.
+func ValidateCampaign(name string, kind CampaignKind, points int32, limitPerStudent *int32) *ValidationError {
+	if len(strings.TrimSpace(name)) < 3 {
+		return &ValidationError{Field: "name", Message: "Give the campaign a name."}
+	}
+	if !kind.Valid() {
+		return &ValidationError{Field: "kind", Message: "Choose one of the four campaign kinds."}
+	}
+	if points <= 0 {
+		return &ValidationError{Field: "points", Message: "Points are a positive number."}
+	}
+	if points > MaxAwardPoints {
+		return &ValidationError{Field: "points", Message: "That is more than one award allows."}
+	}
+	if limitPerStudent != nil && *limitPerStudent <= 0 {
+		return &ValidationError{Field: "limit_per_student", Message: "A limit is a positive number, or blank for unlimited."}
+	}
+	return nil
+}
+
+// phoneDigitCount counts the digits a person typed, ignoring the spaces and
+// dashes the service strips before storing.
+func phoneDigitCount(s string) int {
+	n := 0
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			n++
+		}
+	}
+	return n
+}
+
+// ValidateStudent checks a student record. The W-code is normalised before
+// the shape check, so "w240567" is accepted as before.
+func ValidateStudent(wcode, firstNameEN, lastNameEN, phone, parentPhone string) *ValidationError {
+	if !ValidWCode(NormalizeWCode(wcode)) {
+		return &ValidationError{Field: "wcode", Message: "A W-code is W and six digits, like W240567."}
+	}
+	if strings.TrimSpace(firstNameEN) == "" {
+		return &ValidationError{Field: "first_name_en", Message: "Add the first name."}
+	}
+	if strings.TrimSpace(lastNameEN) == "" {
+		return &ValidationError{Field: "last_name_en", Message: "Add the last name."}
+	}
+	if d := phoneDigitCount(phone); d != 0 && d != 10 {
+		return &ValidationError{Field: "phone", Message: "A phone number is ten digits."}
+	}
+	if d := phoneDigitCount(parentPhone); d != 0 && d != 10 {
+		return &ValidationError{Field: "parent_phone", Message: "A phone number is ten digits."}
+	}
+	return nil
+}
+
+// ValidateReward checks a catalogue entry.
+func ValidateReward(name string, points int32, startsOn, endsOn time.Time) *ValidationError {
+	if len(strings.TrimSpace(name)) < 3 {
+		return &ValidationError{Field: "name", Message: "Give the reward a name."}
+	}
+	if points <= 0 {
+		return &ValidationError{Field: "points", Message: "A reward costs a positive number of points."}
+	}
+	if endsOn.Before(startsOn) {
+		return &ValidationError{Field: "ends_on", Message: "The end date is before the start date."}
+	}
+	return nil
+}
+
+// ValidatePermissions checks a permission list against the fixed ten and
+// de-duplicates it. An unknown flag is refused rather than stored, because a
+// typo would silently grant nothing.
+func ValidatePermissions(permissions []Permission) ([]string, map[Permission]bool, *ValidationError) {
+	known := make(map[Permission]bool, len(AllPermissions))
+	for _, p := range AllPermissions {
+		known[p] = true
+	}
+	seen := make(map[Permission]bool, len(permissions))
+	flags := make([]string, 0, len(permissions))
+	for _, p := range permissions {
+		if !known[p] {
+			return nil, nil, &ValidationError{Field: "permissions", Message: "That permission does not exist."}
+		}
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		flags = append(flags, string(p))
+	}
+	return flags, seen, nil
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
+	"github.com/google/uuid"
 
 	"github.com/warwick/checkin/internal/config"
 	"github.com/warwick/checkin/internal/domain"
@@ -39,6 +40,41 @@ type dbPinger interface {
 	Ping(ctx context.Context) error
 }
 
+// AdminService is the admin write surface the handlers call, defined
+// here (the consumer) rather than taken as the concrete service type:
+// the facade in service satisfies it, and the handlers below read only
+// these methods.
+type AdminService interface {
+	CreateCourse(ctx context.Context, d service.CourseDraft, actor domain.User) (int64, error)
+	UpdateCourse(ctx context.Context, id int64, d service.CourseDraft, actor domain.User) error
+	SetCourseActive(ctx context.Context, id int64, active bool, actor domain.User) error
+	Enroll(ctx context.Context, courseID int64, studentIDs []uuid.UUID, actor domain.User) (service.EnrollResult, error)
+	Unenroll(ctx context.Context, courseID int64, studentID uuid.UUID, actor domain.User) error
+	EnrolledStudents(ctx context.Context, courseID int64) ([]domain.Student, error)
+	CreateCampaign(ctx context.Context, d service.CampaignDraft, actor domain.User) (int64, error)
+	UpdateCampaign(ctx context.Context, id int64, d service.CampaignDraft, actor domain.User) error
+	Campaigns(ctx context.Context, kind string) ([]domain.Campaign, error)
+	Teachers(ctx context.Context) ([]service.TeacherOption, error)
+	CourseCampaigns(ctx context.Context, courseID int64) (service.CourseCampaignLinks, error)
+	CreateStudent(ctx context.Context, d service.StudentDraft, actor domain.User) (uuid.UUID, error)
+	UpdateStudent(ctx context.Context, id uuid.UUID, d service.StudentDraft, actor domain.User) error
+	Terminate(ctx context.Context, id uuid.UUID, actor domain.User) error
+	Reactivate(ctx context.Context, id uuid.UUID, actor domain.User) error
+	CreateReward(ctx context.Context, d service.RewardDraft, actor domain.User) (int64, error)
+	UpdateReward(ctx context.Context, id int64, d service.RewardDraft, actor domain.User) error
+	Staff(ctx context.Context) ([]service.StaffView, error)
+	Roles(ctx context.Context) ([]domain.Role, error)
+	CreateStaff(ctx context.Context, email, fullName, password string, roleID int64, actor domain.User) (uuid.UUID, error)
+	SetStaffActive(ctx context.Context, id uuid.UUID, active bool, actor domain.User) error
+	SetStaffRole(ctx context.Context, id uuid.UUID, roleID int64, actor domain.User) error
+	SetRolePermissions(ctx context.Context, id int64, permissions []domain.Permission, actor domain.User) (domain.Role, error)
+	CreateRole(ctx context.Context, name string, permissions []domain.Permission, actor domain.User) (domain.Role, error)
+	DeleteRole(ctx context.Context, id int64, actor domain.User) error
+	ResetStaffPassword(ctx context.Context, id uuid.UUID, password string, actor domain.User) error
+	MySessions(ctx context.Context, userID uuid.UUID) ([]service.SessionView, error)
+	RevokeSession(ctx context.Context, userID uuid.UUID, sessionID string) (bool, error)
+}
+
 // Server holds every dependency the handlers need.
 type Server struct {
 	cfg        *config.Config
@@ -49,7 +85,7 @@ type Server struct {
 	points     *service.Points
 	rewards    *service.Rewards
 	catalog    *service.Catalog
-	admin      *service.Admin
+	admin      AdminService
 	hub        *realtime.Hub
 	qrGen      *qr.Generator
 	students   *service.Student
@@ -72,7 +108,7 @@ type Deps struct {
 	Points     *service.Points
 	Rewards    *service.Rewards
 	Catalog    *service.Catalog
-	Admin      *service.Admin
+	Admin      AdminService
 	Hub        *realtime.Hub
 	QR         *qr.Generator
 	Students   *service.Student

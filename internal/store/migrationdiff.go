@@ -79,6 +79,7 @@ func diffQueriesFor() []diffQueries {
 			newQ:      `not exists (select 1 from campaigns l where l.id = s.id::bigint)`,
 			changedQ:  `exists (select 1 from campaigns l where l.id = s.id::bigint and (coalesce(l.code,'') <> s.code or l.name <> s.name or l.kind <> s.kind or l.points <> s.points::int or l.limit_per_student is distinct from nullif(s.limit_per_student,'')::int or l.is_active <> s.is_active::boolean))`,
 			conflictQ: `exists (select 1 from campaigns l where l.id = s.id::bigint and (coalesce(l.code,'') <> s.code or l.name <> s.name or l.kind <> s.kind or l.points <> s.points::int or l.limit_per_student is distinct from nullif(s.limit_per_student,'')::int or l.is_active <> s.is_active::boolean) and $2::timestamptz is not null and l.updated_at > $2::timestamptz)`},
+		// keep in sync with domain.ValidWCode
 		{entity: "students",
 			quar: `s.wcode !~ '^W[0-9]{6}$'
 			   or (s.phone <> '' and s.phone !~ '^[0-9]{10}$')
@@ -346,6 +347,7 @@ func applyStmts() []applyStmt {
 			       points = excluded.points, limit_per_student = excluded.limit_per_student,
 			       is_active = excluded.is_active, updated_at = excluded.updated_at
 			where ` + fmt.Sprintf(wm, "campaigns")},
+		// keep in sync with domain.ValidWCode
 		{entity: "students", safe: true, sql: `
 			insert into students (id, wcode, first_name_en, last_name_en, nickname, school, phone, parent_phone,
 			       avatar_url, is_active, terminated_at, expires_at, created_at, updated_at)

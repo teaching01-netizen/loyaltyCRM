@@ -518,7 +518,7 @@ func TestTerminationEndsSessions(t *testing.T) {
 		t.Fatalf("login rows before termination: got %d, want 1", n)
 	}
 
-	admin := NewAdmin(store.New(pool), nil)
+	admin := NewAdmin(store.New(pool), store.NewAdmin(pool), store.NewStudentSessions(pool), store.NewUsers(pool), nil)
 	if err := admin.Terminate(ctx, studentID, domain.User{}); err != nil {
 		t.Fatalf("terminate: %v", err)
 	}

@@ -108,7 +108,7 @@ func run() error {
 	capability := service.NewCapability(db.Students(), db.StudentSessions(), db.Courses(), gen, db.Attendance(),
 		30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, time.Now)
 	attend := service.NewAttendance(db, db.Courses(), db.Students(), db.Attendance(), eligibility, hub, gen, cfg.QRRotations, 480, ledger, capability)
-	adminSvc := service.NewAdmin(db, ledger)
+	adminSvc := service.NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), ledger)
 
 	deps := httpapi.Deps{
 		Config:     &cfg,

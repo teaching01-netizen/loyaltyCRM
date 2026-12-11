@@ -10,8 +10,11 @@ import (
 )
 
 // Admin writes the surfaces a coordinator maintains: courses, campaigns,
-// students and their enrolments. Reads live in the other repositories; these are
-// the mutations, written here so the service has one place to call.
+// and their enrolments here; students in admin_students.go, rewards in
+// admin_rewards.go and staff/roles in admin_staff.go -- one repository
+// type split by file to mirror the service aggregates. Reads live in the
+// other repositories; these are the mutations, written here so the service
+// has one place to call.
 type Admin struct{ db Querier }
 
 func NewAdmin(db Querier) *Admin { return &Admin{db: db} }
@@ -253,132 +256,6 @@ func (r *Admin) Campaigns(ctx context.Context, kind string) ([]domain.Campaign, 
 		out = append(out, c)
 	}
 	return out, rows.Err()
-}
-
-// ---------------------------------------------------------------------------
-// Students
-// ---------------------------------------------------------------------------
-
-// StudentInput is the editable record.
-type StudentInput struct {
-	WCode       string
-	FirstNameEN string
-	LastNameEN  string
-	Nickname    string
-	School      string
-	Phone       string
-	ParentPhone string
-	AvatarURL   string
-}
-
-// CreateStudent inserts a student and returns their id.
-func (r *Admin) CreateStudent(ctx context.Context, q Querier, in StudentInput) (uuid.UUID, error) {
-	var id uuid.UUID
-	err := q.QueryRow(ctx, `
-		insert into students
-			(wcode, first_name_en, last_name_en, nickname, school, phone, parent_phone, avatar_url)
-		values ($1, $2, $3, nullif($4,''), nullif($5,''), nullif($6,''), nullif($7,''), nullif($8,''))
-		returning id`,
-		in.WCode, in.FirstNameEN, in.LastNameEN, in.Nickname, in.School,
-		in.Phone, in.ParentPhone, in.AvatarURL).Scan(&id)
-	return id, err
-}
-
-// UpdateStudent edits a record. The W-code is included because a typo in the
-// source register has to be fixable; the ledger keeps the UUID either way.
-func (r *Admin) UpdateStudent(ctx context.Context, q Querier, id uuid.UUID, in StudentInput) error {
-	tag, err := q.Exec(ctx, `
-		update students set
-			wcode = $2, first_name_en = $3, last_name_en = $4,
-			nickname = nullif($5,''), school = nullif($6,''),
-			phone = nullif($7,''), parent_phone = nullif($8,''),
-			avatar_url = nullif($9,''), updated_at = now()
-		where id = $1`,
-		id, in.WCode, in.FirstNameEN, in.LastNameEN, in.Nickname, in.School,
-		in.Phone, in.ParentPhone, in.AvatarURL)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNoRows
-	}
-	return nil
-}
-
-// Terminate deactivates a student. The record is never deleted: the ledger's
-// foreign key is the audit trail.
-func (r *Admin) Terminate(ctx context.Context, q Querier, id uuid.UUID) error {
-	tag, err := q.Exec(ctx, `
-		update students set
-			is_active = false, terminated_at = now(), expires_at = null,
-			updated_at = now()
-		where id = $1 and is_active`, id)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNoRows
-	}
-	return nil
-}
-
-// Reactivate reverses a termination made in error.
-func (r *Admin) Reactivate(ctx context.Context, q Querier, id uuid.UUID) error {
-	tag, err := q.Exec(ctx, `
-		update students set is_active = true, terminated_at = null, updated_at = now()
-		where id = $1`, id)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNoRows
-	}
-	return nil
-}
-
-// CreateReward and UpdateReward live here so the catalogue is creatable.
-func (r *Admin) CreateReward(ctx context.Context, q Querier, in RewardInput) (int64, error) {
-	var id int64
-	err := q.QueryRow(ctx, `
-		insert into rewards (name, description, image_url, points, starts_on, ends_on, is_active, ordering)
-		values ($1, nullif($2,''), nullif($3,''), $4, $5::date, $6::date, $7, $8)
-		returning id`,
-		in.Name, in.Description, in.ImageURL, in.Points,
-		in.StartsOn.Format("2006-01-02"), in.EndsOn.Format("2006-01-02"),
-		in.IsActive, in.Ordering).Scan(&id)
-	return id, err
-}
-
-// UpdateReward edits a catalogue entry.
-func (r *Admin) UpdateReward(ctx context.Context, q Querier, id int64, in RewardInput) error {
-	tag, err := q.Exec(ctx, `
-		update rewards set
-			name = $2, description = nullif($3,''), image_url = nullif($4,''),
-			points = $5, starts_on = $6::date, ends_on = $7::date,
-			is_active = $8, ordering = $9
-		where id = $1`,
-		id, in.Name, in.Description, in.ImageURL, in.Points,
-		in.StartsOn.Format("2006-01-02"), in.EndsOn.Format("2006-01-02"),
-		in.IsActive, in.Ordering)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNoRows
-	}
-	return nil
-}
-
-// RewardInput is the editable shape of a reward.
-type RewardInput struct {
-	Name        string
-	Description string
-	ImageURL    string
-	Points      int32
-	StartsOn    time.Time
-	EndsOn      time.Time
-	IsActive    bool
-	Ordering    int32
 }
 
 // CourseCampaignLinks is the full link set for the course form: the single
