@@ -110,7 +110,7 @@ func TestEnrollAwardsEnrollmentCampaignOnce(t *testing.T) {
 	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
 	ledger := testLedger(store.New(pool), nil)
-	admin := NewAdmin(store.New(pool), ledger)
+	admin := NewAdmin(store.New(pool), store.NewAdmin(pool), store.NewStudentSessions(pool), store.NewUsers(pool), ledger)
 	ctx := context.Background()
 
 	res, err := admin.Enroll(ctx, fx.courseID, []uuid.UUID{fx.studentID}, fx.actor)
@@ -171,7 +171,7 @@ func TestClassAwardCampaignLimitIsPerClass(t *testing.T) {
 func TestRoleCreateDeleteGuards(t *testing.T) {
 	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
-	admin := NewAdmin(store.New(pool), nil)
+	admin := NewAdmin(store.New(pool), store.NewAdmin(pool), store.NewStudentSessions(pool), store.NewUsers(pool), nil)
 	ctx := context.Background()
 
 	role, err := admin.CreateRole(ctx, "ParityRole-"+fx.actor.ID.String()[:8],
@@ -274,7 +274,7 @@ func TestImportStudentsEnrollmentsAndAwards(t *testing.T) {
 	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
 	ledger := testLedger(store.New(pool), nil)
-	admin := NewAdmin(store.New(pool), ledger)
+	admin := NewAdmin(store.New(pool), store.NewAdmin(pool), store.NewStudentSessions(pool), store.NewUsers(pool), ledger)
 	imp := NewImporter(store.New(pool), store.NewStudents(pool), store.NewImports(pool), admin, ledger)
 	ctx := context.Background()
 
@@ -355,7 +355,7 @@ func TestImportCampaignsCoursesAndAwards(t *testing.T) {
 	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
 	ledger := testLedger(store.New(pool), nil)
-	admin := NewAdmin(store.New(pool), ledger)
+	admin := NewAdmin(store.New(pool), store.NewAdmin(pool), store.NewStudentSessions(pool), store.NewUsers(pool), ledger)
 	imp := NewImporter(store.New(pool), store.NewStudents(pool), store.NewImports(pool), admin, ledger)
 	ctx := context.Background()
 	tag := uuid.NewString()[:6]

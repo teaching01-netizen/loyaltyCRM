@@ -1,0 +1,419 @@
+package service
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/warwick/checkin/internal/domain"
+	"github.com/warwick/checkin/internal/errs"
+	"github.com/warwick/checkin/internal/store"
+)
+
+// adminCourses is the course aggregate of Admin: courses, the campaigns
+// they link to, and enrolments (a course's roster, paid through the ledger
+// by the course's enrolment campaign). The Admin facade delegates here.
+
+// adminCoursesRepo is exactly the store.Admin methods this aggregate calls.
+type adminCoursesRepo interface {
+	CreateCourse(ctx context.Context, q store.Querier, in store.CourseInput) (int64, error)
+	UpdateCourse(ctx context.Context, q store.Querier, id int64, in store.CourseInput) error
+	SetCourseActive(ctx context.Context, q store.Querier, id int64, active bool, actorID uuid.UUID) error
+	Enroll(ctx context.Context, q store.Querier, courseID int64, studentIDs []uuid.UUID, actorID uuid.UUID) ([]uuid.UUID, error)
+	Unenroll(ctx context.Context, courseID int64, studentID uuid.UUID) (bool, error)
+	EnrolledStudents(ctx context.Context, courseID int64) ([]domain.Student, error)
+	CourseCampaignLinksFor(ctx context.Context, courseID int64) (store.CourseCampaignLinks, error)
+	CreateCampaign(ctx context.Context, q store.Querier, in store.CampaignInput) (int64, error)
+	UpdateCampaign(ctx context.Context, q store.Querier, id int64, in store.CampaignInput) error
+	Campaigns(ctx context.Context, kind string) ([]domain.Campaign, error)
+	Staff(ctx context.Context) ([]store.StaffRow, error)
+}
+
+type adminCourses struct {
+	tx     TxRunner
+	repo   adminCoursesRepo
+	ledger *Ledger
+}
+
+// CourseDraft is the validated form of a course create or edit.
+type CourseDraft struct {
+	Name               string
+	Detail             string
+	ImageURL           string
+	TeacherID          *uuid.UUID
+	StartsOn           time.Time
+	EndsOn             time.Time
+	IsActive           bool
+	LimitPoints        *int32
+	EnrollmentCampaign *int64
+	AttendanceCampaign *int64
+	// Clear*Campaign are update-only: remove the link instead of keeping
+	// it. A nil campaign alone cannot say "clear", because on update nil
+	// means "leave it alone" -- the form must be able to say both.
+	ClearEnrollmentCampaign bool
+	ClearAttendanceCampaign bool
+	// OtherCampaignIDs are the course form's Other links (also where a
+	// specify-course campaign attaches). Nil on update leaves the links
+	// alone; a non-nil slice, even empty, replaces them.
+	OtherCampaignIDs []int64
+	ClassCount       int
+}
+
+// CreateCourse writes the course, its campaign links and its classes.
+func (a *adminCourses) CreateCourse(ctx context.Context, d CourseDraft, actor domain.User) (int64, error) {
+	if verr := domain.ValidateCourse(d.Name, d.StartsOn, d.EndsOn, d.ClassCount, d.AttendanceCampaign, d.LimitPoints); verr != nil {
+		return 0, errs.FieldValidation(verr.Field, verr.Message)
+	}
+
+	in := store.CourseInput{
+		Name:        strings.TrimSpace(d.Name),
+		Detail:      strings.TrimSpace(d.Detail),
+		ImageURL:    strings.TrimSpace(d.ImageURL),
+		TeacherID:   d.TeacherID,
+		StartsOn:    d.StartsOn,
+		EndsOn:      d.EndsOn,
+		IsActive:    d.IsActive,
+		LimitPoints: d.LimitPoints,
+		ActorID:     actor.ID,
+		ClassCount:  d.ClassCount,
+	}
+	if d.EnrollmentCampaign != nil {
+		in.Campaigns = append(in.Campaigns, store.CourseCampaign{CampaignID: *d.EnrollmentCampaign, Purpose: "enrollment"})
+	}
+	if d.AttendanceCampaign != nil {
+		in.Campaigns = append(in.Campaigns, store.CourseCampaign{CampaignID: *d.AttendanceCampaign, Purpose: "attendance"})
+	}
+	for _, otherID := range d.OtherCampaignIDs {
+		in.Campaigns = append(in.Campaigns, store.CourseCampaign{CampaignID: otherID, Purpose: "other"})
+	}
+
+	var id int64
+	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		id, err = a.repo.CreateCourse(ctx, tx, in)
+		if err != nil {
+			return err
+		}
+		if err := note(ctx, tx, &actor.ID, ActCourseCreate, "course", strconv.FormatInt(id, 10), nil,
+			map[string]any{"name": in.Name}); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		if store.IsUniqueViolation(err, "") {
+			return 0, errs.FieldValidation("name", "A course with that name already exists this cycle.")
+		}
+		return 0, errs.Internal(err)
+	}
+	return id, nil
+}
+
+// UpdateCourse edits the fields the form owns.
+func (a *adminCourses) UpdateCourse(ctx context.Context, id int64, d CourseDraft, actor domain.User) error {
+	if verr := domain.ValidateCourse(d.Name, d.StartsOn, d.EndsOn, d.ClassCount, d.AttendanceCampaign, d.LimitPoints); verr != nil {
+		return errs.FieldValidation(verr.Field, verr.Message)
+	}
+
+	in := store.CourseInput{
+		Name:        strings.TrimSpace(d.Name),
+		Detail:      strings.TrimSpace(d.Detail),
+		ImageURL:    strings.TrimSpace(d.ImageURL),
+		TeacherID:   d.TeacherID,
+		StartsOn:    d.StartsOn,
+		EndsOn:      d.EndsOn,
+		IsActive:    d.IsActive,
+		LimitPoints: d.LimitPoints,
+		ActorID:     actor.ID,
+	}
+
+	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+		if err := a.repo.UpdateCourse(ctx, tx, id, in); err != nil {
+			if store.IsNotFound(err) {
+				return errs.NotFound("course")
+			}
+			return err
+		}
+		// Only the campaign links are reassignable. The class rows stay, because
+		// a class that already has a check-in cannot silently change its rule.
+		for _, link := range []struct {
+			purpose string
+			id      *int64
+			clear   bool
+		}{
+			{"enrollment", d.EnrollmentCampaign, d.ClearEnrollmentCampaign},
+			{"attendance", d.AttendanceCampaign, d.ClearAttendanceCampaign},
+		} {
+			purpose, campaignID := link.purpose, link.id
+			if campaignID == nil && !link.clear {
+				continue
+			}
+			if _, err := tx.Exec(ctx, `
+				delete from course_campaigns where course_id = $1 and purpose = $2`,
+				id, purpose); err != nil {
+				return err
+			}
+			if campaignID != nil {
+				if _, err := tx.Exec(ctx, `
+					insert into course_campaigns (course_id, campaign_id, purpose)
+					values ($1, $2, $3) on conflict do nothing`,
+					id, *campaignID, purpose); err != nil {
+					return err
+				}
+			}
+		}
+		if d.OtherCampaignIDs != nil {
+			if _, err := tx.Exec(ctx, `
+				delete from course_campaigns where course_id = $1 and purpose = 'other'`,
+				id); err != nil {
+				return err
+			}
+			for _, otherID := range d.OtherCampaignIDs {
+				if _, err := tx.Exec(ctx, `
+					insert into course_campaigns (course_id, campaign_id, purpose)
+					values ($1, $2, 'other') on conflict do nothing`,
+					id, otherID); err != nil {
+					return err
+				}
+			}
+		}
+		return note(ctx, tx, &actor.ID, ActCourseUpdate, "course", strconv.FormatInt(id, 10), nil,
+			map[string]any{"name": in.Name, "is_active": in.IsActive})
+	})
+	if err != nil {
+		return errs.As(err)
+	}
+	return nil
+}
+
+// SetCourseActive is the list's inline toggle.
+func (a *adminCourses) SetCourseActive(ctx context.Context, id int64, active bool, actor domain.User) error {
+	action := ActCourseArchive
+	if active {
+		action = ActCourseUpdate
+	}
+	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+		if err := a.repo.SetCourseActive(ctx, tx, id, active, actor.ID); err != nil {
+			return err
+		}
+		return note(ctx, tx, &actor.ID, action, "course", strconv.FormatInt(id, 10), nil,
+			map[string]any{"is_active": active})
+	})
+	if err != nil {
+		if store.IsNotFound(err) {
+			return errs.NotFound("course")
+		}
+		return errs.Internal(err)
+	}
+	return nil
+}
+
+// Enroll adds students and then pays the course's enrolment campaign to each
+// student who actually joined. The award runs through the ledger after the
+// enrolment transaction commits: a refused award (already at the campaign
+// limit, campaign inactive) is reported per student, never un-enrols anyone.
+func (a *adminCourses) Enroll(ctx context.Context, courseID int64, studentIDs []uuid.UUID, actor domain.User) (EnrollResult, error) {
+	if len(studentIDs) == 0 {
+		return EnrollResult{}, errs.Validation("Choose at least one student.")
+	}
+	if len(studentIDs) > 500 {
+		return EnrollResult{}, errs.Validation("Enrol at most 500 students at a time.")
+	}
+
+	var addedIDs []uuid.UUID
+	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		addedIDs, err = a.repo.Enroll(ctx, tx, courseID, studentIDs, actor.ID)
+		return err
+	})
+	if err != nil {
+		if store.IsForeignKeyViolation(err) {
+			return EnrollResult{}, errs.Validation("One of those students no longer exists.")
+		}
+		return EnrollResult{}, errs.Internal(err)
+	}
+
+	out := EnrollResult{Added: len(addedIDs)}
+	if a.ledger == nil {
+		return out, nil
+	}
+	links, err := a.repo.CourseCampaignLinksFor(ctx, courseID)
+	if err != nil {
+		return EnrollResult{}, errs.Internal(err)
+	}
+	if links.EnrollmentID == nil {
+		return out, nil
+	}
+	// Award every requested student, not only the newly added: the enrolment
+	// rows commit above and the awards follow in their own transactions, so
+	// a crash in between leaves students enrolled but unpaid. Re-running
+	// enrol completes the missing awards, and the ledger's episode probe
+	// (alreadyPaid) keeps students who were paid exactly-once -- including
+	// under unlimited campaigns. Real refusals (limit already reached by a
+	// manual award) still surface per student.
+	for _, studentID := range studentIDs {
+		_, alreadyPaid, err := a.ledger.AwardEnrollment(ctx, *links.EnrollmentID, studentID, actor, courseID)
+		if err != nil {
+			out.AwardFailures = append(out.AwardFailures, BulkFailure{
+				ID:     studentID.String(),
+				Code:   string(errs.As(err).Code),
+				Detail: errs.As(err).Detail,
+			})
+			continue
+		}
+		if !alreadyPaid {
+			out.Awarded++
+		}
+	}
+	if out.AwardFailures == nil {
+		out.AwardFailures = []BulkFailure{}
+	}
+	return out, nil
+}
+
+// Unenroll removes one student.
+func (a *adminCourses) Unenroll(ctx context.Context, courseID int64, studentID uuid.UUID, actor domain.User) error {
+	ok, err := a.repo.Unenroll(ctx, courseID, studentID)
+	if err != nil {
+		return errs.Internal(err)
+	}
+	if !ok {
+		return errs.NotFound("enrolment")
+	}
+	return nil
+}
+
+// EnrolledStudents is the roster the enrolment screen renders.
+func (a *adminCourses) EnrolledStudents(ctx context.Context, courseID int64) ([]domain.Student, error) {
+	rows, err := a.repo.EnrolledStudents(ctx, courseID)
+	if err != nil {
+		return nil, errs.Internal(err)
+	}
+	return rows, nil
+}
+
+// CreateCampaign writes a point rule and its audit row in one transaction.
+func (a *adminCourses) CreateCampaign(ctx context.Context, d CampaignDraft, actor domain.User) (int64, error) {
+	if verr := domain.ValidateCampaign(d.Name, d.Kind, d.Points, d.LimitPerStudent); verr != nil {
+		return 0, errs.FieldValidation(verr.Field, verr.Message)
+	}
+	d.Code = strings.TrimSpace(d.Code)
+	d.Name = strings.TrimSpace(d.Name)
+	var id int64
+	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		id, err = a.repo.CreateCampaign(ctx, tx, d)
+		if err != nil {
+			return err
+		}
+		return note(ctx, tx, &actor.ID, ActCampaignCreate, "campaign", strconv.FormatInt(id, 10), nil,
+			map[string]any{"name": d.Name, "kind": string(d.Kind), "points": d.Points})
+	})
+	if err != nil {
+		if store.IsUniqueViolation(err, "campaigns_code_key") {
+			return 0, errs.FieldValidation("code", "That campaign code is already used.")
+		}
+		return 0, errs.Internal(err)
+	}
+	return id, nil
+}
+
+// UpdateCampaign edits a rule and its audit row in one transaction.
+func (a *adminCourses) UpdateCampaign(ctx context.Context, id int64, d CampaignDraft, actor domain.User) error {
+	if verr := domain.ValidateCampaign(d.Name, d.Kind, d.Points, d.LimitPerStudent); verr != nil {
+		return errs.FieldValidation(verr.Field, verr.Message)
+	}
+	d.Code = strings.TrimSpace(d.Code)
+	d.Name = strings.TrimSpace(d.Name)
+	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+		if err := a.repo.UpdateCampaign(ctx, tx, id, d); err != nil {
+			return err
+		}
+		return note(ctx, tx, &actor.ID, ActCampaignUpdate, "campaign", strconv.FormatInt(id, 10), nil,
+			map[string]any{"name": d.Name, "kind": string(d.Kind), "points": d.Points})
+	})
+	if err != nil {
+		if store.IsNotFound(err) {
+			return errs.NotFound("campaign")
+		}
+		if store.IsUniqueViolation(err, "campaigns_code_key") {
+			return errs.FieldValidation("code", "That campaign code is already used.")
+		}
+		return errs.Internal(err)
+	}
+	return nil
+}
+
+// Campaigns lists rules, optionally one kind.
+func (a *adminCourses) Campaigns(ctx context.Context, kind string) ([]domain.Campaign, error) {
+	if kind != "" && !domain.CampaignKind(kind).Valid() {
+		return nil, errs.FieldValidation("kind", "That campaign kind is not valid.")
+	}
+	rows, err := a.repo.Campaigns(ctx, kind)
+	if err != nil {
+		return nil, errs.Internal(err)
+	}
+	return rows, nil
+}
+
+// Teachers lists the active staff accounts a course can name as its
+// teacher. Deliberately narrower than Staff: the course form needs ids
+// and names only, and it is reachable by roles that may not list accounts.
+func (a *adminCourses) Teachers(ctx context.Context) ([]TeacherOption, error) {
+	rows, err := a.repo.Staff(ctx)
+	if err != nil {
+		return nil, errs.Internal(err)
+	}
+	out := make([]TeacherOption, 0, len(rows))
+	for _, row := range rows {
+		if row.IsActive {
+			out = append(out, TeacherOption{ID: row.ID, FullName: row.FullName})
+		}
+	}
+	return out, nil
+}
+
+// CourseCampaigns returns the campaigns preselected on the edit form.
+func (a *adminCourses) CourseCampaigns(ctx context.Context, courseID int64) (CourseCampaignLinks, error) {
+	out, err := a.repo.CourseCampaignLinksFor(ctx, courseID)
+	if err != nil {
+		return CourseCampaignLinks{}, errs.Internal(err)
+	}
+	return CourseCampaignLinks{
+		EnrollmentID: out.EnrollmentID,
+		AttendanceID: out.AttendanceID,
+		OtherIDs:     out.OtherIDs,
+	}, nil
+}
+
+// CampaignDraft is a validated point rule. It is the store's CampaignInput
+// under the service's name: one shape, not two copies to keep in step.
+type CampaignDraft = store.CampaignInput
+
+// EnrollResult is what an enrolment did: the rows added, the enrolment
+// campaign awards paid, and the students the award refused (the enrolment
+// itself stands either way, exactly like a scan refusal).
+type EnrollResult struct {
+	Added         int
+	Awarded       int
+	AwardFailures []BulkFailure
+}
+
+// TeacherOption is one assignable teacher for the course form picker.
+type TeacherOption struct {
+	ID       uuid.UUID
+	FullName string
+}
+
+// CourseCampaigns returns the campaigns preselected on the edit form.
+// CourseCampaignLinks is a course's campaign links as the edit form needs
+// them: the enrolment, attendance and other campaigns already attached.
+type CourseCampaignLinks struct {
+	EnrollmentID *int64
+	AttendanceID *int64
+	OtherIDs     []int64
+}

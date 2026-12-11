@@ -153,7 +153,7 @@ func TestReproEnrollRetryCompletesCrashedAward(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newParityFixture(t, pool)
 	db := store.New(pool)
-	admin := NewAdmin(db, testLedger(db, nil))
+	admin := NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), testLedger(db, nil))
 	ctx := context.Background()
 
 	if _, err := pool.Exec(ctx, `
@@ -217,7 +217,7 @@ func TestReproInterruptedImportLeavesBatchRecord(t *testing.T) {
 	fx := newParityFixture(t, pool)
 	db := store.New(pool)
 	ledger := testLedger(db, nil)
-	imp := NewImporter(db, db.Students(), db.Imports(), NewAdmin(db, ledger), ledger)
+	imp := NewImporter(db, db.Students(), db.Imports(), NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), ledger), ledger)
 
 	rows := [][]string{{"wcode", "first_name", "last_name"}}
 	wcodes := make([]string, 0, 2000)

@@ -15,8 +15,36 @@ import (
 )
 
 // Staff and role administration: accounts, their roles, password resets
-// and the caller's own signed-in browsers. Split from admin.go (catalogue
-// writes) so each file owns one aggregate; same package, same Admin service.
+// and the caller's own signed-in browsers. This is the staff aggregate
+// behind the Admin facade (admin.go); the facade delegates here.
+
+// adminStaffRepo is exactly the store.Admin methods this aggregate calls.
+type adminStaffRepo interface {
+	Staff(ctx context.Context) ([]store.StaffRow, error)
+	Roles(ctx context.Context) ([]domain.Role, error)
+	CreateStaff(ctx context.Context, q store.Querier, email, fullName, hash string, roleID int64, actorID uuid.UUID) (uuid.UUID, error)
+	SetStaffActive(ctx context.Context, q store.Querier, id uuid.UUID, active bool) error
+	SetStaffRole(ctx context.Context, q store.Querier, id uuid.UUID, roleID int64) error
+	RoleByID(ctx context.Context, id int64) (domain.Role, error)
+	SetRolePermissions(ctx context.Context, q store.Querier, id int64, permissions []string) error
+	CreateRole(ctx context.Context, q store.Querier, name string, permissions []string) (int64, error)
+	DeleteRole(ctx context.Context, q store.Querier, id int64) error
+	RoleUserCount(ctx context.Context, id int64) (int, error)
+	AdministratorRoleCount(ctx context.Context) (int, error)
+	SetStaffPassword(ctx context.Context, q store.Querier, id uuid.UUID, hash string) error
+	StaffSessions(ctx context.Context, userID uuid.UUID) ([]store.Session, error)
+	RevokeSession(ctx context.Context, userID uuid.UUID, sessionID string) (bool, error)
+}
+
+type adminUsers interface {
+	DeleteUserSessionsQ(ctx context.Context, q store.Querier, userID uuid.UUID) error
+}
+
+type adminStaff struct {
+	tx    TxRunner
+	repo  adminStaffRepo
+	users adminUsers
+}
 
 // Staff input and output. Passwords are hashed here, never stored or echoed.
 
@@ -33,8 +61,8 @@ type StaffView struct {
 }
 
 // Staff lists accounts.
-func (a *Admin) Staff(ctx context.Context) ([]StaffView, error) {
-	rows, err := a.admin.Staff(ctx)
+func (a *adminStaff) Staff(ctx context.Context) ([]StaffView, error) {
+	rows, err := a.repo.Staff(ctx)
 	if err != nil {
 		return nil, errs.Internal(err)
 	}
@@ -60,8 +88,8 @@ func (a *Admin) Staff(ctx context.Context) ([]StaffView, error) {
 }
 
 // Roles lists assignable roles.
-func (a *Admin) Roles(ctx context.Context) ([]domain.Role, error) {
-	roles, err := a.admin.Roles(ctx)
+func (a *adminStaff) Roles(ctx context.Context) ([]domain.Role, error) {
+	roles, err := a.repo.Roles(ctx)
 	if err != nil {
 		return nil, errs.Internal(err)
 	}
@@ -70,7 +98,7 @@ func (a *Admin) Roles(ctx context.Context) ([]domain.Role, error) {
 
 // CreateStaff makes an account. The password is the only secret, and it never
 // leaves this call.
-func (a *Admin) CreateStaff(ctx context.Context, email, fullName, password string, roleID int64, actor domain.User) (uuid.UUID, error) {
+func (a *adminStaff) CreateStaff(ctx context.Context, email, fullName, password string, roleID int64, actor domain.User) (uuid.UUID, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	if !strings.Contains(email, "@") || len(email) < 5 {
 		return uuid.Nil, errs.FieldValidation("email", "That email address is not valid.")
@@ -88,9 +116,9 @@ func (a *Admin) CreateStaff(ctx context.Context, email, fullName, password strin
 	}
 
 	var id uuid.UUID
-	err = a.db.InTx(ctx, func(tx pgx.Tx) error {
+	err = a.tx.InTx(ctx, func(tx pgx.Tx) error {
 		var err error
-		id, err = a.admin.CreateStaff(ctx, tx, email, strings.TrimSpace(fullName), hash, roleID, actor.ID)
+		id, err = a.repo.CreateStaff(ctx, tx, email, strings.TrimSpace(fullName), hash, roleID, actor.ID)
 		if err != nil {
 			return err
 		}
@@ -111,12 +139,12 @@ func (a *Admin) CreateStaff(ctx context.Context, email, fullName, password strin
 
 // SetStaffActive enables or disables an account. An administrator cannot disable
 // their own account, which would lock them out of the screen they are on.
-func (a *Admin) SetStaffActive(ctx context.Context, id uuid.UUID, active bool, actor domain.User) error {
+func (a *adminStaff) SetStaffActive(ctx context.Context, id uuid.UUID, active bool, actor domain.User) error {
 	if id == actor.ID && !active {
 		return errs.Validation("You cannot deactivate your own account.")
 	}
-	err := a.db.InTx(ctx, func(tx pgx.Tx) error {
-		if err := a.admin.SetStaffActive(ctx, tx, id, active); err != nil {
+	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+		if err := a.repo.SetStaffActive(ctx, tx, id, active); err != nil {
 			return err
 		}
 		return note(ctx, tx, &actor.ID, ActStaffActive, "user", id.String(), nil,
@@ -132,12 +160,12 @@ func (a *Admin) SetStaffActive(ctx context.Context, id uuid.UUID, active bool, a
 }
 
 // SetStaffRole changes an account's role.
-func (a *Admin) SetStaffRole(ctx context.Context, id uuid.UUID, roleID int64, actor domain.User) error {
+func (a *adminStaff) SetStaffRole(ctx context.Context, id uuid.UUID, roleID int64, actor domain.User) error {
 	if id == actor.ID {
 		return errs.Validation("You cannot change your own role.")
 	}
-	err := a.db.InTx(ctx, func(tx pgx.Tx) error {
-		if err := a.admin.SetStaffRole(ctx, tx, id, roleID); err != nil {
+	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+		if err := a.repo.SetStaffRole(ctx, tx, id, roleID); err != nil {
 			return err
 		}
 		return note(ctx, tx, &actor.ID, ActStaffRole, "user", id.String(), nil,
@@ -157,13 +185,13 @@ func (a *Admin) SetStaffRole(ctx context.Context, id uuid.UUID, roleID int64, ac
 
 // SetRolePermissions replaces the ten flags of a role. It refuses an unknown flag
 // rather than storing it, because a typo would silently grant nothing.
-func (a *Admin) SetRolePermissions(ctx context.Context, id int64, permissions []domain.Permission, actor domain.User) (domain.Role, error) {
-	flags, seen, err := validatePermissions(permissions)
-	if err != nil {
-		return domain.Role{}, err
+func (a *adminStaff) SetRolePermissions(ctx context.Context, id int64, permissions []domain.Permission, actor domain.User) (domain.Role, error) {
+	flags, seen, verr := domain.ValidatePermissions(permissions)
+	if verr != nil {
+		return domain.Role{}, errs.FieldValidation(verr.Field, verr.Message)
 	}
 
-	before, err := a.admin.RoleByID(ctx, id)
+	before, err := a.repo.RoleByID(ctx, id)
 	if err != nil {
 		if store.IsNotFound(err) {
 			return domain.Role{}, errs.NotFound("role")
@@ -178,8 +206,8 @@ func (a *Admin) SetRolePermissions(ctx context.Context, id int64, permissions []
 			"An administrator keeps the role permission, or nobody can change roles again.")
 	}
 
-	err = a.db.InTx(ctx, func(tx pgx.Tx) error {
-		if err := a.admin.SetRolePermissions(ctx, tx, id, flags); err != nil {
+	err = a.tx.InTx(ctx, func(tx pgx.Tx) error {
+		if err := a.repo.SetRolePermissions(ctx, tx, id, flags); err != nil {
 			return err
 		}
 		return note(ctx, tx, &actor.ID, ActRoleUpdate, "role", strconv.FormatInt(id, 10),
@@ -192,47 +220,24 @@ func (a *Admin) SetRolePermissions(ctx context.Context, id int64, permissions []
 		return domain.Role{}, errs.Internal(err)
 	}
 
-	return a.admin.RoleByID(ctx, id)
-}
-
-// validatePermissions checks a permission list against the fixed ten and
-// de-duplicates it. An unknown flag is refused rather than stored, because a
-// typo would silently grant nothing.
-func validatePermissions(permissions []domain.Permission) ([]string, map[domain.Permission]bool, error) {
-	known := make(map[domain.Permission]bool, len(domain.AllPermissions))
-	for _, p := range domain.AllPermissions {
-		known[p] = true
-	}
-	seen := make(map[domain.Permission]bool, len(permissions))
-	flags := make([]string, 0, len(permissions))
-	for _, p := range permissions {
-		if !known[p] {
-			return nil, nil, errs.FieldValidation("permissions", "That permission does not exist.")
-		}
-		if seen[p] {
-			continue
-		}
-		seen[p] = true
-		flags = append(flags, string(p))
-	}
-	return flags, seen, nil
+	return a.repo.RoleByID(ctx, id)
 }
 
 // CreateRole makes a new role with a permission set. The name must be new:
 // two roles with one name would make the staff table unreadable.
-func (a *Admin) CreateRole(ctx context.Context, name string, permissions []domain.Permission, actor domain.User) (domain.Role, error) {
+func (a *adminStaff) CreateRole(ctx context.Context, name string, permissions []domain.Permission, actor domain.User) (domain.Role, error) {
 	name = strings.TrimSpace(name)
 	if len(name) < 2 || len(name) > 80 {
 		return domain.Role{}, errs.FieldValidation("name", "Give the role a name between 2 and 80 characters.")
 	}
-	flags, _, err := validatePermissions(permissions)
-	if err != nil {
-		return domain.Role{}, err
+	flags, _, verr := domain.ValidatePermissions(permissions)
+	if verr != nil {
+		return domain.Role{}, errs.FieldValidation(verr.Field, verr.Message)
 	}
 	var id int64
-	err = a.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
 		var err error
-		id, err = a.admin.CreateRole(ctx, tx, name, flags)
+		id, err = a.repo.CreateRole(ctx, tx, name, flags)
 		if err != nil {
 			return err
 		}
@@ -245,21 +250,21 @@ func (a *Admin) CreateRole(ctx context.Context, name string, permissions []domai
 		}
 		return domain.Role{}, errs.Internal(err)
 	}
-	return a.admin.RoleByID(ctx, id)
+	return a.repo.RoleByID(ctx, id)
 }
 
 // DeleteRole removes a role that no account carries. The last administrator
 // role cannot go: deleting it would strand the system without anyone able
 // to administer it, which is exactly the lockout SetRolePermissions refuses.
-func (a *Admin) DeleteRole(ctx context.Context, id int64, actor domain.User) error {
-	before, err := a.admin.RoleByID(ctx, id)
+func (a *adminStaff) DeleteRole(ctx context.Context, id int64, actor domain.User) error {
+	before, err := a.repo.RoleByID(ctx, id)
 	if err != nil {
 		if store.IsNotFound(err) {
 			return errs.NotFound("role")
 		}
 		return errs.Internal(err)
 	}
-	inUse, err := a.admin.RoleUserCount(ctx, id)
+	inUse, err := a.repo.RoleUserCount(ctx, id)
 	if err != nil {
 		return errs.Internal(err)
 	}
@@ -267,7 +272,7 @@ func (a *Admin) DeleteRole(ctx context.Context, id int64, actor domain.User) err
 		return errs.Conflict("That role is still assigned to accounts. Reassign them first.")
 	}
 	if before.Has(domain.PermAdministrator) {
-		count, err := a.admin.AdministratorRoleCount(ctx)
+		count, err := a.repo.AdministratorRoleCount(ctx)
 		if err != nil {
 			return errs.Internal(err)
 		}
@@ -275,8 +280,8 @@ func (a *Admin) DeleteRole(ctx context.Context, id int64, actor domain.User) err
 			return errs.Conflict("That is the last administrator role. Create another administrator role first.")
 		}
 	}
-	err = a.db.InTx(ctx, func(tx pgx.Tx) error {
-		if err := a.admin.DeleteRole(ctx, tx, id); err != nil {
+	err = a.tx.InTx(ctx, func(tx pgx.Tx) error {
+		if err := a.repo.DeleteRole(ctx, tx, id); err != nil {
 			return err
 		}
 		return note(ctx, tx, &actor.ID, ActRoleDelete, "role", strconv.FormatInt(id, 10),
@@ -296,7 +301,7 @@ func (a *Admin) DeleteRole(ctx context.Context, id int64, actor domain.User) err
 // so a reset account cannot be ridden by a session issued under the old
 // password. There is no email flow in this deployment; an administrator who
 // can sign in can unblock a locked-out colleague.
-func (a *Admin) ResetStaffPassword(ctx context.Context, id uuid.UUID, password string, actor domain.User) error {
+func (a *adminStaff) ResetStaffPassword(ctx context.Context, id uuid.UUID, password string, actor domain.User) error {
 	if len(password) < 10 {
 		return errs.FieldValidation("password", "Use at least 10 characters.")
 	}
@@ -304,8 +309,8 @@ func (a *Admin) ResetStaffPassword(ctx context.Context, id uuid.UUID, password s
 	if err != nil {
 		return errs.Internal(err)
 	}
-	err = a.db.InTx(ctx, func(tx pgx.Tx) error {
-		if err := a.admin.SetStaffPassword(ctx, tx, id, hash); err != nil {
+	err = a.tx.InTx(ctx, func(tx pgx.Tx) error {
+		if err := a.repo.SetStaffPassword(ctx, tx, id, hash); err != nil {
 			if store.IsNotFound(err) {
 				return errs.NotFound("account")
 			}
@@ -334,8 +339,8 @@ type SessionView struct {
 }
 
 // MySessions lists the signed-in browsers of one account.
-func (a *Admin) MySessions(ctx context.Context, userID uuid.UUID) ([]SessionView, error) {
-	rows, err := a.admin.StaffSessions(ctx, userID)
+func (a *adminStaff) MySessions(ctx context.Context, userID uuid.UUID) ([]SessionView, error) {
+	rows, err := a.repo.StaffSessions(ctx, userID)
 	if err != nil {
 		return nil, errs.Internal(err)
 	}
@@ -350,8 +355,8 @@ func (a *Admin) MySessions(ctx context.Context, userID uuid.UUID) ([]SessionView
 }
 
 // RevokeSession ends one of the caller's own sessions.
-func (a *Admin) RevokeSession(ctx context.Context, userID uuid.UUID, sessionID string) (bool, error) {
-	ok, err := a.admin.RevokeSession(ctx, userID, sessionID)
+func (a *adminStaff) RevokeSession(ctx context.Context, userID uuid.UUID, sessionID string) (bool, error) {
+	ok, err := a.repo.RevokeSession(ctx, userID, sessionID)
 	if err != nil {
 		return false, errs.Internal(err)
 	}

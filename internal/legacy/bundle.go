@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
@@ -289,10 +290,7 @@ func equalStrings(a, b []string) bool {
 // (zero ledger points, bad W-code, bad phone), or lacks a required field
 // never reaches staging. Reference/key collisions are the diff's job.
 
-var (
-	wcodeRe = regexp.MustCompile(`^W[0-9]{6}$`)
-	phoneRe = regexp.MustCompile(`^[0-9]{10}$`)
-)
+var phoneRe = regexp.MustCompile(`^[0-9]{10}$`)
 
 var uuidColumns = map[string]bool{
 	"student_id": true, "teacher_id": true, "created_by": true, "updated_by": true,
@@ -448,7 +446,7 @@ func validateBundleRowRules(entity string, idx map[string]int, row []string) str
 	}
 	switch entity {
 	case "students":
-		if !wcodeRe.MatchString(get("wcode")) {
+		if !domain.ValidWCode(get("wcode")) {
 			return "bad W-code"
 		}
 		if get("first_name_en") == "" || get("last_name_en") == "" {
