@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { problemDetail } from '../shared/api/client'
@@ -7,6 +7,7 @@ import { qk } from '../shared/api/keys'
 import type { Student, StudentDraft } from '../shared/api/types'
 import { ConfirmDialog, Field, FormActions, FormError, SearchField, TextInput, useEntityForm } from '../shared/ui/form'
 import { Button } from '../shared/ui/button'
+import { BottomDialog } from '../shared/ui/dialog'
 import { ChevronRight } from '../shared/ui/icons'
 import { ImportButton, TemplateLink } from '../shared/ui/file-controls'
 
@@ -18,7 +19,16 @@ export function AdminStudentsRoute() {
   const [creating, setCreating] = useState(false)
   const [terminating, setTerminating] = useState<Student | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [formPending, setFormPending] = useState(false)
+  const formRef = useRef<HTMLFormElement>(null)
   const queryClient = useQueryClient()
+
+  const formOpen = creating || editing !== null
+  const closeForm = () => {
+    setCreating(false)
+    setEditing(null)
+    setFormPending(false)
+  }
 
   const students = useQuery({
     queryKey: qk.students(query),
@@ -65,6 +75,7 @@ export function AdminStudentsRoute() {
             onClick={() => {
               setCreating(true)
               setEditing(null)
+              setFormPending(false)
             }}
           >
             New student
@@ -76,14 +87,28 @@ export function AdminStudentsRoute() {
         <SearchField label="Search students" value={query} onQueryChange={setQuery} placeholder="W240567 or Payton" />
       </div>
 
-      {creating || editing ? (
-        <StudentForm
-          student={editing}
-          onDone={() => {
-            setCreating(false)
-            setEditing(null)
+      {formOpen ? (
+        <BottomDialog
+          open
+          onOpenChange={(next) => {
+            if (!next && !formPending) {
+              closeForm()
+            }
           }}
-        />
+          title={editing ? 'Edit student' : 'New student'}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault()
+            formRef.current?.querySelector<HTMLInputElement>('[data-first-field]')?.focus()
+          }}
+        >
+          <StudentForm
+            key={editing?.student_id ?? 'new'}
+            student={editing}
+            formRef={formRef}
+            onPendingChange={setFormPending}
+            onDone={closeForm}
+          />
+        </BottomDialog>
       ) : null}
 
       {notice ? (
@@ -119,6 +144,7 @@ export function AdminStudentsRoute() {
               onClick={() => {
                 setEditing(student)
                 setCreating(false)
+                setFormPending(false)
               }}
             >
               Edit
@@ -164,7 +190,17 @@ export function AdminStudentsRoute() {
   )
 }
 
-function StudentForm({ student, onDone }: { student: Student | null; onDone: () => void }) {
+function StudentForm({
+  student,
+  formRef,
+  onPendingChange,
+  onDone,
+}: {
+  student: Student | null
+  formRef: RefObject<HTMLFormElement | null>
+  onPendingChange: (pending: boolean) => void
+  onDone: () => void
+}) {
   const queryClient = useQueryClient()
   const [wcode, setWcode] = useState(student?.wcode ?? '')
   const [first, setFirst] = useState(student?.first_name_en ?? '')
@@ -195,17 +231,17 @@ function StudentForm({ student, onDone }: { student: Student | null; onDone: () 
     },
   })
 
+  useEffect(() => {
+    onPendingChange(pending)
+  }, [pending, onPendingChange])
+
   return (
-    <form
-      className="mt-6 rounded-lg border border-line bg-surface p-6"
-      onSubmit={submit}
-    >
-      <h2 className="text-md font-semibold text-ink">{student ? 'Edit student' : 'New student'}</h2>
+    <form ref={formRef} onSubmit={submit}>
 
       <div className="mt-6 grid gap-5 md:grid-cols-2">
         <Field label="W-code" helper="W and six digits." error={fields.wcode}>
           {(id, invalid) => (
-            <TextInput id={id} invalid={invalid} value={wcode} onChange={(e) => setWcode(e.target.value)} />
+            <TextInput data-first-field id={id} invalid={invalid} value={wcode} onChange={(e) => setWcode(e.target.value)} />
           )}
         </Field>
 
@@ -250,7 +286,15 @@ function StudentForm({ student, onDone }: { student: Student | null; onDone: () 
 
       <div className="mt-6 space-y-4">
         <FormError message={error} />
-        <FormActions submitLabel={student ? 'Save student' : 'Create student'} busy={pending} onCancel={onDone} />
+        <FormActions
+          submitLabel={student ? 'Save student' : 'Create student'}
+          busy={pending}
+          onCancel={() => {
+            if (!pending) {
+              onDone()
+            }
+          }}
+        />
       </div>
     </form>
   )
