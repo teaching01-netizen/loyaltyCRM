@@ -121,13 +121,13 @@ type HomeAttendance struct {
 
 // HomeNext is the earliest live-or-upcoming session of a course.
 type HomeNext struct {
-	SessionID   int64
-	Seq         int16
-	SessionName string
-	StartsAt    *time.Time
-	Points      int32
-	Status      string
-	CheckedIn   bool
+	SessionID   int64      `json:"session_id"`
+	Seq         int16      `json:"seq"`
+	SessionName string     `json:"session_name"`
+	StartsAt    *time.Time `json:"starts_at,omitempty"`
+	Points      int32      `json:"points"`
+	Status      string     `json:"status"`
+	CheckedIn   bool       `json:"checked_in"`
 }
 
 // Home returns the signed-in student's classes, live first.

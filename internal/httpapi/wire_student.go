@@ -117,17 +117,7 @@ type homeCourseRow struct {
 	Upcoming     int32                    `json:"upcoming"`
 	PointsEarned int32                    `json:"points_earned"`
 	Attendance   []service.HomeAttendance `json:"attendance"`
-	Next         *homeNextRow             `json:"next"`
-}
-
-type homeNextRow struct {
-	SessionID   int64      `json:"session_id"`
-	Seq         int16      `json:"seq"`
-	SessionName string     `json:"session_name"`
-	StartsAt    *time.Time `json:"starts_at,omitempty"`
-	Points      int32      `json:"points"`
-	Status      string     `json:"status"`
-	CheckedIn   bool       `json:"checked_in"`
+	Next         *service.HomeNext        `json:"next"`
 }
 
 func toHome(h service.Home) homeResponse {
@@ -147,13 +137,7 @@ func toHome(h service.Home) homeResponse {
 			Attended: c.Attended, Held: c.Held, Upcoming: c.Upcoming,
 			PointsEarned: c.PointsEarned, Attendance: att,
 		}
-		if c.Next != nil {
-			row.Next = &homeNextRow{
-				SessionID: c.Next.SessionID, Seq: c.Next.Seq, SessionName: c.Next.SessionName,
-				StartsAt: c.Next.StartsAt, Points: c.Next.Points,
-				Status: c.Next.Status, CheckedIn: c.Next.CheckedIn,
-			}
-		}
+		row.Next = c.Next
 		courses = append(courses, row)
 	}
 	return homeResponse{Student: toStudentRow(h.Student), Classes: classes, Courses: courses}
