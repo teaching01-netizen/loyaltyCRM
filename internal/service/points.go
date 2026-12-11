@@ -30,6 +30,7 @@ type pointsPresets interface {
 
 type pointsStudents interface {
 	ByID(ctx context.Context, id uuid.UUID) (domain.Student, error)
+	ByWCode(ctx context.Context, wcode string) (domain.Student, error)
 }
 
 // pointsAuditer is the Points module's transaction seam: audited

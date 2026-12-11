@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { problemDetail } from '../shared/api/client'
-import { createPreset, deletePreset, listBalances, listCampaignsForPoints, listCoursesForPoints, listMovement, listPresets } from '../shared/api/ops/points'
+import { createPreset, deletePreset, importStudentsForPreset, listBalances, listCampaignsForPoints, listCoursesForPoints, listMovement, listPresets } from '../shared/api/ops/points'
+import type { BulkAdjustResult } from '../shared/api/ops/points'
 import { qk } from '../shared/api/keys'
 
 import { formatDateTime } from '../shared/format'
@@ -35,9 +36,15 @@ function Balances() {
     placeholderData: keepPreviousData,
   })
 
+  const balancesExportHref = '/api/v1/points/balances.csv' + (q ? '?q=' + encodeURIComponent(q) : '')
+
   return (
     <div className="mt-8">
-      <h2 className="text-md font-semibold text-ink">Balances</h2>
+      <div className="flex flex-wrap items-baseline gap-3">
+        <h2 className="text-md font-semibold text-ink">Balances</h2>
+        <div className="flex-1" />
+        <ExportLink href={balancesExportHref}>Export CSV</ExportLink>
+      </div>
       <div className="mt-4 max-w-sm">
         <SearchField label="Search students" visibleLabel value={q} onQueryChange={setQ} placeholder="W-code, name or nickname" />
       </div>
@@ -227,6 +234,16 @@ function Presets() {
 
   const invalidate = () => void queryClient.invalidateQueries({ queryKey: qk.presets() })
 
+  // A bulk adjustment moves balances and writes movement, so all three
+  // surfaces refetch. The bare ['balances'] / ['movement'] prefixes match
+  // every parameterised key under them (the qk prefix pattern), because
+  // those keys carry the sections' current filters.
+  const invalidateAfterBulk = () => {
+    invalidate()
+    void queryClient.invalidateQueries({ queryKey: ['balances'] })
+    void queryClient.invalidateQueries({ queryKey: ['movement'] })
+  }
+
   const create = useMutation({
     mutationFn: () => createPreset(reason, Number(points)),
     onSuccess: () => {
@@ -285,25 +302,28 @@ function Presets() {
       {queryGate(presets, 'the presets') ?? (
         <ul className="mt-4 border-t border-line">
           {(presets.data?.presets ?? []).map((p) => (
-            <li key={p.preset_id} className="flex items-baseline gap-3 border-b border-line py-2.5">
-              <span className="min-w-0 flex-1 truncate text-base text-ink">{p.reason}</span>
-              <span className="num w-16 text-right text-base text-ink">
-                {p.points > 0 ? `+${p.points}` : p.points}
-              </span>
-              {confirming === p.preset_id ? (
-                <>
-                  <Button variant="danger" size="xs" pending={remove.isPending} pendingLabel="Deleting…" onClick={() => remove.mutate(p.preset_id)}>
-                    Confirm delete
+            <li key={p.preset_id} className="border-b border-line py-2.5">
+              <div className="flex items-baseline gap-3">
+                <span className="min-w-0 flex-1 truncate text-base text-ink">{p.reason}</span>
+                <span className="num w-16 text-right text-base text-ink">
+                  {p.points > 0 ? `+${p.points}` : p.points}
+                </span>
+                {confirming === p.preset_id ? (
+                  <>
+                    <Button variant="danger" size="xs" pending={remove.isPending} pendingLabel="Deleting…" onClick={() => remove.mutate(p.preset_id)}>
+                      Confirm delete
+                    </Button>
+                    <Button variant="secondary" size="xs" disabled={remove.isPending} onClick={() => setConfirming(null)}>
+                      Keep
+                    </Button>
+                  </>
+                ) : (
+                  <Button variant="dangerQuiet" size="xs" onClick={() => setConfirming(p.preset_id)}>
+                    Delete
                   </Button>
-                  <Button variant="secondary" size="xs" disabled={remove.isPending} onClick={() => setConfirming(null)}>
-                    Keep
-                  </Button>
-                </>
-              ) : (
-                <Button variant="dangerQuiet" size="xs" onClick={() => setConfirming(p.preset_id)}>
-                  Delete
-                </Button>
-              )}
+                )}
+              </div>
+              <PresetBulkImport presetId={p.preset_id} presetReason={p.reason} onDone={invalidateAfterBulk} />
             </li>
           ))}
         </ul>
@@ -312,5 +332,73 @@ function Presets() {
         <p className="mt-4 text-base text-ink">No presets yet.</p>
       ) : null}
     </div>
+  )
+}
+
+// PresetBulkImport is one preset's spreadsheet door: the template a staff
+// member fills with one W-code per row, and the upload that applies the
+// preset to every code in it. The hidden input + secondary button pairing
+// mirrors ImportButton (file-controls.tsx); the outcome stays inline under
+// the row — applied count, skipped count and the first few skip reasons —
+// because the staff member is deciding here whether to fix the file.
+function PresetBulkImport({
+  presetId,
+  presetReason,
+  onDone,
+}: {
+  presetId: number
+  presetReason: string
+  onDone: () => void
+}) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<BulkAdjustResult | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  async function onFile(file: File | undefined) {
+    if (!file) return
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await importStudentsForPreset(presetId, file)
+      setResult(res)
+      onDone()
+    } catch (err) {
+      setResult(null)
+      setError(problemDetail(err, 'That import could not be applied.'))
+    } finally {
+      setBusy(false)
+      if (inputRef.current) inputRef.current.value = ''
+    }
+  }
+
+  return (
+    <>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <ExportLink href="/api/v1/points/presets/import-template">Template</ExportLink>
+        <input
+          ref={inputRef}
+          type="file"
+          accept=".xlsx"
+          className="hidden"
+          aria-label={'Import students file for ' + presetReason}
+          onChange={(e) => void onFile(e.target.files?.[0])}
+        />
+        <Button variant="secondary" size="sm" pending={busy} pendingLabel="Importing…" onClick={() => inputRef.current?.click()}>
+          Import students
+        </Button>
+      </div>
+      {result ? (
+        <p className="mt-2 text-sub text-secondary">
+          {'Applied ' + result.applied + ' · Skipped ' + result.skipped.length}
+          {result.skipped.length > 0 ? ': ' + result.skipped.slice(0, 5).map((s) => s.wcode + ' — ' + s.reason).join('; ') + (result.skipped.length > 5 ? ' …' : '') : ''}
+        </p>
+      ) : null}
+      {error ? (
+        <p role="alert" className="mt-2 text-sub text-red">
+          {error}
+        </p>
+      ) : null}
+    </>
   )
 }
