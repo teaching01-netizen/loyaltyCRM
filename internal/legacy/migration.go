@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
@@ -67,7 +66,7 @@ func (m *Legacy) ExportBundle(ctx context.Context, from, to time.Time, fromLabel
 	}
 	dctx, cancel := detachedCtx(ctx)
 	defer cancel()
-	if err := m.db.InTx(dctx, func(tx pgx.Tx) error {
+	if err := m.db.InTx(dctx, func(tx store.Querier) error {
 		return noteAudit(dctx, tx, &actor.ID, service.ActMigrationExport, "migration", fmt.Sprint(jobID), nil,
 			map[string]any{"from": fromLabel, "to": toLabel, "counts": counts})
 	}); err != nil {
@@ -208,7 +207,7 @@ func (m *Legacy) finishApply(ctx context.Context, uploadID uuid.UUID, results []
 		batchID = id
 		view.BatchID = id
 	}
-	err := m.db.InTx(dctx, func(tx pgx.Tx) error {
+	err := m.db.InTx(dctx, func(tx store.Querier) error {
 		if bundle {
 			if err := m.imports.Finish(dctx, tx, batchID, totalRows, succeeded, failures, status); err != nil {
 				return err

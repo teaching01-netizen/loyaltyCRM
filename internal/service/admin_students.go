@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
@@ -51,7 +50,7 @@ func (a *adminStudents) CreateStudent(ctx context.Context, d StudentDraft, actor
 	d.ParentPhone = onlyDigits(d.ParentPhone)
 	d.AvatarURL = strings.TrimSpace(d.AvatarURL)
 	var id uuid.UUID
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.InTx(ctx, func(tx store.Querier) error {
 		var err error
 		id, err = a.repo.CreateStudent(ctx, tx, d)
 		if err != nil {
@@ -85,7 +84,7 @@ func (a *adminStudents) UpdateStudent(ctx context.Context, id uuid.UUID, d Stude
 	d.Phone = onlyDigits(d.Phone)
 	d.ParentPhone = onlyDigits(d.ParentPhone)
 	d.AvatarURL = strings.TrimSpace(d.AvatarURL)
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.InTx(ctx, func(tx store.Querier) error {
 		if err := a.repo.UpdateStudent(ctx, tx, id, d); err != nil {
 			return err
 		}
@@ -112,7 +111,7 @@ func (a *adminStudents) UpdateStudent(ctx context.Context, id uuid.UUID, d Stude
 // without the session wipe in the same commit, a terminated student would
 // keep browsing rewards until the session's own window ended.
 func (a *adminStudents) Terminate(ctx context.Context, id uuid.UUID, actor domain.User) error {
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.InTx(ctx, func(tx store.Querier) error {
 		if err := a.repo.Terminate(ctx, tx, id); err != nil {
 			return err
 		}
@@ -133,7 +132,7 @@ func (a *adminStudents) Terminate(ctx context.Context, id uuid.UUID, actor domai
 
 // Reactivate restores a student and its audit row in one transaction.
 func (a *adminStudents) Reactivate(ctx context.Context, id uuid.UUID, actor domain.User) error {
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.InTx(ctx, func(tx store.Querier) error {
 		if err := a.repo.Reactivate(ctx, tx, id); err != nil {
 			return err
 		}

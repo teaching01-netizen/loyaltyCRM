@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
@@ -196,7 +195,7 @@ func (imp *Importer) finishBatch(ctx context.Context, batchID int64, kind string
 	}
 	dctx, cancel := detachedCtx(ctx)
 	defer cancel()
-	err := imp.db.InTx(dctx, func(tx pgx.Tx) error {
+	err := imp.db.InTx(dctx, func(tx store.Querier) error {
 		if err := imp.imports.Finish(dctx, tx, batchID, total, succeeded, failures, status); err != nil {
 			return err
 		}

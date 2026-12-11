@@ -5,8 +5,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/store"
@@ -39,7 +37,7 @@ func (a *adminRewards) CreateReward(ctx context.Context, d RewardDraft, actor do
 	d.Description = strings.TrimSpace(d.Description)
 	d.ImageURL = strings.TrimSpace(d.ImageURL)
 	var id int64
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.InTx(ctx, func(tx store.Querier) error {
 		var err error
 		id, err = a.repo.CreateReward(ctx, tx, d)
 		if err != nil {
@@ -62,7 +60,7 @@ func (a *adminRewards) UpdateReward(ctx context.Context, id int64, d RewardDraft
 	d.Name = strings.TrimSpace(d.Name)
 	d.Description = strings.TrimSpace(d.Description)
 	d.ImageURL = strings.TrimSpace(d.ImageURL)
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.InTx(ctx, func(tx store.Querier) error {
 		if err := a.repo.UpdateReward(ctx, tx, id, d); err != nil {
 			return err
 		}

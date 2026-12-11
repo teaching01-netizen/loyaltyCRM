@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
@@ -54,7 +53,7 @@ type EventPublisher interface {
 // depend on this interface, never the concrete store.
 type TxRunner interface {
 	store.Querier
-	InTx(ctx context.Context, fn func(pgx.Tx) error) error
+	InTx(ctx context.Context, fn func(store.Querier) error) error
 }
 
 // Consumer interfaces for the Ledger module: exactly the repository methods
@@ -195,7 +194,7 @@ func decisionErr(d domain.AwardDecision) error {
 // appendAndBalance is the shared tail of every write: append the entry, move
 // the cached balance by the same signed delta. The caller audits after it,
 // still inside the transaction.
-func (l *Ledger) appendAndBalance(ctx context.Context, tx pgx.Tx, e domain.LedgerEntry) (int64, int32, error) {
+func (l *Ledger) appendAndBalance(ctx context.Context, tx store.Querier, e domain.LedgerEntry) (int64, int32, error) {
 	entryID, err := l.points.AppendEntry(ctx, tx, e)
 	if err != nil {
 		return 0, 0, err
@@ -207,7 +206,7 @@ func (l *Ledger) appendAndBalance(ctx context.Context, tx pgx.Tx, e domain.Ledge
 	return entryID, balance, nil
 }
 
-func (l *Ledger) lockBalance(ctx context.Context, tx pgx.Tx, studentID uuid.UUID) (int32, error) {
+func (l *Ledger) lockBalance(ctx context.Context, tx store.Querier, studentID uuid.UUID) (int32, error) {
 	balance, err := l.attend.LockBalance(ctx, tx, studentID)
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -223,7 +222,7 @@ func (l *Ledger) lockBalance(ctx context.Context, tx pgx.Tx, studentID uuid.UUID
 // class as it is now, not as a caller loaded it before the transaction.
 func (l *Ledger) AwardClass(ctx context.Context, sessionID int64, studentID uuid.UUID, pts int32, actor domain.User) (Result, error) {
 	var result Result
-	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := l.db.InTx(ctx, func(tx store.Querier) error {
 		session, err := l.courses.CourseSessionsForAward(ctx, tx, sessionID)
 		if err != nil {
 			if store.IsNotFound(err) {
@@ -285,7 +284,7 @@ func (l *Ledger) AwardClass(ctx context.Context, sessionID int64, studentID uuid
 // award, and says so by name instead of by silent nil.
 func (l *Ledger) AwardScan(ctx context.Context, sessionID int64, studentID uuid.UUID) (ScanResult, error) {
 	var result ScanResult
-	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := l.db.InTx(ctx, func(tx store.Querier) error {
 		r, err := l.awardScanTx(ctx, tx, sessionID, studentID)
 		result = r
 		return err
@@ -302,7 +301,7 @@ func (l *Ledger) AwardScan(ctx context.Context, sessionID int64, studentID uuid.
 // (check-in plus any award) or not at all, and the student can simply scan
 // again. Refusals and skips are outcomes, not errors, and commit the
 // check-in alone, exactly as AwardScan always has.
-func (l *Ledger) awardScanTx(ctx context.Context, tx pgx.Tx, sessionID int64, studentID uuid.UUID) (ScanResult, error) {
+func (l *Ledger) awardScanTx(ctx context.Context, tx store.Querier, sessionID int64, studentID uuid.UUID) (ScanResult, error) {
 	session, err := l.courses.CourseSessionsForAward(ctx, tx, sessionID)
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -377,7 +376,7 @@ func (l *Ledger) AwardEnrollment(ctx context.Context, campaignID int64, studentI
 func (l *Ledger) awardCampaign(ctx context.Context, campaignID int64, studentID uuid.UUID, actor domain.User, courseID *int64) (Result, bool, error) {
 	var result Result
 	var alreadyPaid bool
-	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := l.db.InTx(ctx, func(tx store.Querier) error {
 		campaign, err := l.attend.CampaignByID(ctx, tx, campaignID)
 		if err != nil {
 			if store.IsNotFound(err) {
@@ -476,7 +475,7 @@ func (l *Ledger) awardCampaign(ctx context.Context, campaignID int64, studentID 
 // correctors serialise on the student's row and only the first reverses.
 func (l *Ledger) Correct(ctx context.Context, entryID int64, reason string, actor domain.User) (Result, error) {
 	var result Result
-	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := l.db.InTx(ctx, func(tx store.Querier) error {
 		original, err := l.points.EntryByID(ctx, tx, entryID)
 		if err != nil {
 			if store.IsNotFound(err) {
@@ -564,7 +563,7 @@ func (l *Ledger) Adjust(ctx context.Context, studentID uuid.UUID, pts int32, rea
 	}
 
 	var result Result
-	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := l.db.InTx(ctx, func(tx store.Querier) error {
 		current, err := l.lockBalance(ctx, tx, studentID)
 		if err != nil {
 			return err
@@ -615,7 +614,7 @@ func (l *Ledger) Redeem(ctx context.Context, studentID uuid.UUID, rewardID int64
 // both the staff and the student route record the student as the actor.
 func (l *Ledger) Spend(ctx context.Context, studentID uuid.UUID, rewardID int64) (Result, error) {
 	var result Result
-	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := l.db.InTx(ctx, func(tx store.Querier) error {
 		reward, err := l.rewards.RewardByIDTx(ctx, tx, rewardID)
 		if err != nil {
 			if store.IsNotFound(err) {
@@ -670,7 +669,7 @@ func (l *Ledger) Spend(ctx context.Context, studentID uuid.UUID, rewardID int64)
 // it, so a double-cancel serialises and the loser sees the flipped status.
 func (l *Ledger) Refund(ctx context.Context, studentID uuid.UUID, redemptionID int64) (Result, error) {
 	var result Result
-	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := l.db.InTx(ctx, func(tx store.Querier) error {
 		if _, err := l.lockBalance(ctx, tx, studentID); err != nil {
 			return err
 		}

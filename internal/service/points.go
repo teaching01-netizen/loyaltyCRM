@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/store"
@@ -160,7 +159,7 @@ func (p *Points) CreatePreset(ctx context.Context, reason string, points int32, 
 		return PresetView{}, errs.FieldValidation("points", "A preset is a non-zero amount within one adjustment.")
 	}
 	var row store.AdjustmentPreset
-	err := p.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := p.db.InTx(ctx, func(tx store.Querier) error {
 		var err error
 		row, err = p.presets.Create(ctx, tx, reason, points, actor.ID)
 		if err != nil {
@@ -179,7 +178,7 @@ func (p *Points) CreatePreset(ctx context.Context, reason string, points int32, 
 // DeletePreset removes a preset and writes its audit row in one transaction.
 // Entries already written from it stay.
 func (p *Points) DeletePreset(ctx context.Context, id int64, actor domain.User) error {
-	err := p.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := p.db.InTx(ctx, func(tx store.Querier) error {
 		if err := p.presets.Delete(ctx, tx, id); err != nil {
 			return err
 		}

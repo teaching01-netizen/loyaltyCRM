@@ -30,6 +30,12 @@ type Entry struct {
 // Write appends one row. A nil actor is written as null, because an import is
 // not a person.
 func (r *Audit) Write(ctx context.Context, q Querier, actor *uuid.UUID, action, entity, entityID string, before, after any) error {
+	// A student's own act has no staff actor, and a caller may hand us the
+	// zero uuid for one: null it here, or the foreign key refuses the row
+	// and rolls the act back with it.
+	if actor != nil && *actor == uuid.Nil {
+		actor = nil
+	}
 	var beforeJSON, afterJSON []byte
 	var err error
 

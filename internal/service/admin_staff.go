@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
@@ -116,7 +115,7 @@ func (a *adminStaff) CreateStaff(ctx context.Context, email, fullName, password 
 	}
 
 	var id uuid.UUID
-	err = a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err = a.tx.InTx(ctx, func(tx store.Querier) error {
 		var err error
 		id, err = a.repo.CreateStaff(ctx, tx, email, strings.TrimSpace(fullName), hash, roleID, actor.ID)
 		if err != nil {
@@ -143,7 +142,7 @@ func (a *adminStaff) SetStaffActive(ctx context.Context, id uuid.UUID, active bo
 	if id == actor.ID && !active {
 		return errs.Validation("You cannot deactivate your own account.")
 	}
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.InTx(ctx, func(tx store.Querier) error {
 		if err := a.repo.SetStaffActive(ctx, tx, id, active); err != nil {
 			return err
 		}
@@ -164,7 +163,7 @@ func (a *adminStaff) SetStaffRole(ctx context.Context, id uuid.UUID, roleID int6
 	if id == actor.ID {
 		return errs.Validation("You cannot change your own role.")
 	}
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.InTx(ctx, func(tx store.Querier) error {
 		if err := a.repo.SetStaffRole(ctx, tx, id, roleID); err != nil {
 			return err
 		}
@@ -206,7 +205,7 @@ func (a *adminStaff) SetRolePermissions(ctx context.Context, id int64, permissio
 			"An administrator keeps the role permission, or nobody can change roles again.")
 	}
 
-	err = a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err = a.tx.InTx(ctx, func(tx store.Querier) error {
 		if err := a.repo.SetRolePermissions(ctx, tx, id, flags); err != nil {
 			return err
 		}
@@ -235,7 +234,7 @@ func (a *adminStaff) CreateRole(ctx context.Context, name string, permissions []
 		return domain.Role{}, errs.FieldValidation(verr.Field, verr.Message)
 	}
 	var id int64
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.InTx(ctx, func(tx store.Querier) error {
 		var err error
 		id, err = a.repo.CreateRole(ctx, tx, name, flags)
 		if err != nil {
@@ -280,7 +279,7 @@ func (a *adminStaff) DeleteRole(ctx context.Context, id int64, actor domain.User
 			return errs.Conflict("That is the last administrator role. Create another administrator role first.")
 		}
 	}
-	err = a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err = a.tx.InTx(ctx, func(tx store.Querier) error {
 		if err := a.repo.DeleteRole(ctx, tx, id); err != nil {
 			return err
 		}
@@ -309,7 +308,7 @@ func (a *adminStaff) ResetStaffPassword(ctx context.Context, id uuid.UUID, passw
 	if err != nil {
 		return errs.Internal(err)
 	}
-	err = a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err = a.tx.InTx(ctx, func(tx store.Querier) error {
 		if err := a.repo.SetStaffPassword(ctx, tx, id, hash); err != nil {
 			if store.IsNotFound(err) {
 				return errs.NotFound("account")

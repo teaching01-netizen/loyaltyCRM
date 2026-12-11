@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/store"
@@ -76,13 +75,7 @@ func NewAudit(repo auditReader) *Audit {
 //
 // A failure here fails the act: an unaudited points award is exactly the debt
 // this table exists to remove.
-func note(ctx context.Context, q pgx.Tx, actor *uuid.UUID, action, entity, entityID string, before, after any) error {
-	// A student's own act has no staff actor, and a caller may hand us the
-	// zero uuid for one: null it here, exactly as Record does, or the
-	// foreign key refuses the row and rolls the act back with it.
-	if actor != nil && *actor == uuid.Nil {
-		actor = nil
-	}
+func note(ctx context.Context, q store.Querier, actor *uuid.UUID, action, entity, entityID string, before, after any) error {
 	return store.WriteAudit(ctx, q, actor, action, entity, entityID, before, after)
 }
 

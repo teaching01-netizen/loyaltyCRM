@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
@@ -187,7 +186,7 @@ func (r *Rewards) Deliver(ctx context.Context, ids []int64, actor domain.User) (
 		// rolls this row's flip back instead of delivering it unaudited.
 		// Other rows already delivered stand; a retry reports them as
 		// NOT_AWAITING failures rather than double-delivering.
-		err = r.db.InTx(ctx, func(tx pgx.Tx) error {
+		err = r.db.InTx(ctx, func(tx store.Querier) error {
 			if err := r.rewards.SetRedemptionStatus(ctx, tx, id,
 				domain.RedemptionDelivered, "", &actor.ID); err != nil {
 				return err
@@ -221,7 +220,7 @@ func (r *Rewards) Reject(ctx context.Context, id int64, reason string, actor dom
 
 	// The status flip and its audit row commit together. Auditing first (the
 	// old pool write) recorded rejections that then failed to land.
-	err := r.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := r.db.InTx(ctx, func(tx store.Querier) error {
 		row, err := r.rewards.RedemptionByID(ctx, tx, id)
 		if err != nil {
 			if store.IsNotFound(err) {

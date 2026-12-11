@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
@@ -92,7 +91,7 @@ func (a *adminCourses) CreateCourse(ctx context.Context, d CourseDraft, actor do
 	}
 
 	var id int64
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.InTx(ctx, func(tx store.Querier) error {
 		var err error
 		id, err = a.repo.CreateCourse(ctx, tx, in)
 		if err != nil {
@@ -131,7 +130,7 @@ func (a *adminCourses) UpdateCourse(ctx context.Context, id int64, d CourseDraft
 		ActorID:     actor.ID,
 	}
 
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.InTx(ctx, func(tx store.Querier) error {
 		if err := a.repo.UpdateCourse(ctx, tx, id, in); err != nil {
 			if store.IsNotFound(err) {
 				return errs.NotFound("course")
@@ -196,7 +195,7 @@ func (a *adminCourses) SetCourseActive(ctx context.Context, id int64, active boo
 	if active {
 		action = ActCourseUpdate
 	}
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.InTx(ctx, func(tx store.Querier) error {
 		if err := a.repo.SetCourseActive(ctx, tx, id, active, actor.ID); err != nil {
 			return err
 		}
@@ -225,7 +224,7 @@ func (a *adminCourses) Enroll(ctx context.Context, courseID int64, studentIDs []
 	}
 
 	var addedIDs []uuid.UUID
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.InTx(ctx, func(tx store.Querier) error {
 		var err error
 		addedIDs, err = a.repo.Enroll(ctx, tx, courseID, studentIDs, actor.ID)
 		return err
@@ -304,7 +303,7 @@ func (a *adminCourses) CreateCampaign(ctx context.Context, d CampaignDraft, acto
 	d.Code = strings.TrimSpace(d.Code)
 	d.Name = strings.TrimSpace(d.Name)
 	var id int64
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.InTx(ctx, func(tx store.Querier) error {
 		var err error
 		id, err = a.repo.CreateCampaign(ctx, tx, d)
 		if err != nil {
@@ -329,7 +328,7 @@ func (a *adminCourses) UpdateCampaign(ctx context.Context, id int64, d CampaignD
 	}
 	d.Code = strings.TrimSpace(d.Code)
 	d.Name = strings.TrimSpace(d.Name)
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.InTx(ctx, func(tx store.Querier) error {
 		if err := a.repo.UpdateCampaign(ctx, tx, id, d); err != nil {
 			return err
 		}

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
@@ -81,7 +80,7 @@ func (a *CheckIn) ForStudent(ctx context.Context, token string, student domain.S
 // student simply scans again.
 func (a *CheckIn) forScan(ctx context.Context, tok qr.Token, session domain.Session, student domain.Student, source string) (CheckInOutcome, error) {
 	var outcome CheckInOutcome
-	err := a.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.db.InTx(ctx, func(tx store.Querier) error {
 		enrolled, err := a.students.IsEnrolledQ(ctx, tx, session.CourseID, student.ID)
 		if err != nil {
 			return err
@@ -144,7 +143,7 @@ func (a *CheckIn) Manual(ctx context.Context, sessionID int64, studentID uuid.UU
 	// The check-in and its audit row commit together: a manual entry that
 	// landed unaudited would be indistinguishable from a scan.
 	var already bool
-	err = a.db.InTx(ctx, func(tx pgx.Tx) error {
+	err = a.db.InTx(ctx, func(tx store.Querier) error {
 		var err error
 		_, already, err = a.attend.CheckIn(ctx, tx, sessionID, studentID, "manual", nil, &actor.ID, &noteText)
 		if err != nil {
@@ -180,7 +179,7 @@ func (a *CheckIn) Manual(ctx context.Context, sessionID int64, studentID uuid.UU
 // this way, because a scan is the student's own record.
 func (a *CheckIn) Undo(ctx context.Context, sessionID int64, studentID uuid.UUID, actor domain.User) error {
 	var removed bool
-	err := a.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.db.InTx(ctx, func(tx store.Querier) error {
 		var err error
 		removed, err = a.attend.DeleteCheckIn(ctx, tx, sessionID, studentID)
 		if err != nil {

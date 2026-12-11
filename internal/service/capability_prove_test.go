@@ -106,7 +106,7 @@ func (f *proveRotations) CurrentRotation(_ context.Context, _ int64) (int16, err
 
 type proveTx struct{}
 
-func (proveTx) InTx(_ context.Context, fn func(pgx.Tx) error) error { return fn(nil) }
+func (proveTx) InTx(_ context.Context, fn func(store.Querier) error) error { return fn(nil) }
 
 func (proveTx) Exec(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
 	return pgconn.CommandTag{}, nil

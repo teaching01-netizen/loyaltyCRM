@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
@@ -142,7 +141,7 @@ func (m *Legacy) newClient() (*legacyClient, error) {
 // noteAudit writes one audit row inside tx. It mirrors service's unexported
 // note helper exactly (including the zero-uuid actor nulling) because the
 // helper lives in a package legacy cannot call into.
-func noteAudit(ctx context.Context, q pgx.Tx, actor *uuid.UUID, action, entity, entityID string, before, after any) error {
+func noteAudit(ctx context.Context, q store.Querier, actor *uuid.UUID, action, entity, entityID string, before, after any) error {
 	if actor != nil && *actor == uuid.Nil {
 		actor = nil
 	}
