@@ -276,10 +276,10 @@ type CourseDetailSession struct {
 // that has passed) and not cancelled; upcoming is everything not held and
 // not cancelled.
 type CourseProgress struct {
-	Attended     int32
-	Held         int32
-	PointsEarned int32
-	Upcoming     int32
+	Attended     int32 `json:"attended"`
+	Held         int32 `json:"held"`
+	PointsEarned int32 `json:"points_earned"`
+	Upcoming     int32 `json:"upcoming"`
 }
 
 // CourseDetail is one enrolled course with its sessions and its progress.

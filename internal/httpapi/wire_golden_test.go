@@ -120,7 +120,7 @@ func TestWireGoldenZeroValues(t *testing.T) {
 		{"homeCourseRow", homeCourseRow{}, `{"course_id":0,"course_name":"","teacher_name":"","starts_on":"","ends_on":"","attended":0,"held":0,"upcoming":0,"points_earned":0,"attendance":null,"next":null}`},
 		{"service.HomeAttendance", service.HomeAttendance{}, `{"seq":0,"state":""}`},
 		{"service.HomeNext", service.HomeNext{}, `{"session_id":0,"seq":0,"session_name":"","points":0,"status":"","checked_in":false}`},
-		{"studentCourseProgressRow", studentCourseProgressRow{}, progressZero},
+		{"service.CourseProgress", service.CourseProgress{}, progressZero},
 		{"studentCourseDetailCourseRow", studentCourseDetailCourseRow{}, detailCourseZero},
 		{"studentCourseDetailSessionRow", studentCourseDetailSessionRow{}, `{"session_id":0,"seq":0,"session_name":"","status":"","points":0,"checked_in":false,"points_earned":0}`},
 		{"studentCourseDetailResponse", studentCourseDetailResponse{}, `{"course":` + detailCourseZero + `,"progress":` + progressZero + `,"sessions":null}`},
@@ -223,7 +223,7 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 	attOne := service.HomeAttendance{Seq: 1, State: "attended"}
 	nextOne := service.HomeNext{SessionID: 11, Seq: 2, SessionName: "S2", StartsAt: timep(t1), Points: 5, Status: "scheduled"}
 	homeCourse := homeCourseRow{CourseID: 12, CourseName: "Math", TeacherName: "T", StartsOn: "2026-01-01", EndsOn: "2026-03-01", Attended: 3, Held: 4, Upcoming: 5, PointsEarned: 15, Attendance: []service.HomeAttendance{attOne}, Next: &nextOne}
-	progress := studentCourseProgressRow{Attended: 3, Held: 4, PointsEarned: 15, Upcoming: 5}
+	progress := service.CourseProgress{Attended: 3, Held: 4, PointsEarned: 15, Upcoming: 5}
 	detailCourse := studentCourseDetailCourseRow{CourseID: 12, CourseName: "Math", TeacherName: "T", StartsOn: "2026-01-01", EndsOn: "2026-03-01", Detail: "D", ImageURL: "/i.png"}
 	detailSession := studentCourseDetailSessionRow{SessionID: 11, Seq: 1, SessionName: "S1", Status: "closed", StartsAt: timep(t1), EndsAt: timep(t2), Points: 5, CheckedIn: true, PointsEarned: 5}
 	chkPoints := checkInPoints{Awarded: 5, Balance: 90, CampaignName: "Camp"}
@@ -312,7 +312,7 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 		{"homeCourseRow", homeCourse, homeCourseJSON},
 		{"service.HomeAttendance", attOne, attendanceJSON},
 		{"service.HomeNext", nextOne, nextJSON},
-		{"studentCourseProgressRow", progress, progressJSON},
+		{"service.CourseProgress", progress, progressJSON},
 		{"studentCourseDetailCourseRow", detailCourse, detailCourseJSON},
 		{"studentCourseDetailSessionRow", detailSession, detailSessionJSON},
 		{"studentCourseDetailResponse", studentCourseDetailResponse{Course: detailCourse, Progress: progress, Sessions: []studentCourseDetailSessionRow{detailSession}}, `{"course":` + detailCourseJSON + `,"progress":` + progressJSON + `,"sessions":[` + detailSessionJSON + `]}`},

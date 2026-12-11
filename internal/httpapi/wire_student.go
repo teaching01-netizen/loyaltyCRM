@@ -143,13 +143,6 @@ func toHome(h service.Home) homeResponse {
 	return homeResponse{Student: toStudentRow(h.Student), Classes: classes, Courses: courses}
 }
 
-type studentCourseProgressRow struct {
-	Attended     int32 `json:"attended"`
-	Held         int32 `json:"held"`
-	PointsEarned int32 `json:"points_earned"`
-	Upcoming     int32 `json:"upcoming"`
-}
-
 type studentCourseDetailCourseRow struct {
 	CourseID    int64  `json:"course_id"`
 	CourseName  string `json:"course_name"`
@@ -174,7 +167,7 @@ type studentCourseDetailSessionRow struct {
 
 type studentCourseDetailResponse struct {
 	Course   studentCourseDetailCourseRow    `json:"course"`
-	Progress studentCourseProgressRow        `json:"progress"`
+	Progress service.CourseProgress          `json:"progress"`
 	Sessions []studentCourseDetailSessionRow `json:"sessions"`
 }
 
@@ -203,12 +196,7 @@ func toStudentCourseDetail(d service.CourseDetail) studentCourseDetailResponse {
 			Detail:      d.Course.Detail,
 			ImageURL:    d.Course.ImageURL,
 		},
-		Progress: studentCourseProgressRow{
-			Attended:     d.Progress.Attended,
-			Held:         d.Progress.Held,
-			PointsEarned: d.Progress.PointsEarned,
-			Upcoming:     d.Progress.Upcoming,
-		},
+		Progress: d.Progress,
 		Sessions: sessions,
 	}
 }
