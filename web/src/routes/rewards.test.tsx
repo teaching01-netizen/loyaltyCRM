@@ -122,4 +122,55 @@ describe('Rewards dialogs', () => {
       expect(post?.body).toMatchObject({ name: 'Gamma', ordering: 10 })
     })
   })
+
+  it('shows the description rich-text editor in source field order', async () => {
+    stubRewards()
+    renderRewards()
+
+    const row = (await screen.findByText('Beta')).closest('li') as HTMLElement
+    fireEvent.click(within(row).getByRole('button', { name: 'Edit' }))
+
+    const dialog = await screen.findByRole('dialog')
+    const editor = within(dialog).getByRole('textbox', { name: 'Description' })
+    expect(editor).toHaveTextContent('Second reward')
+    expect(within(dialog).getByRole('button', { name: 'Bold' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Video by URL' })).toBeInTheDocument()
+
+    // Source order: Active, Name, Description, Starts, Ends, Image, Points, Display order.
+    const inOrder = [
+      within(dialog).getByLabelText('Active'),
+      within(dialog).getByLabelText('Name'),
+      editor,
+      within(dialog).getByLabelText('Starts on'),
+      within(dialog).getByLabelText('Ends on'),
+      within(dialog).getByLabelText('Reward image'),
+      within(dialog).getByLabelText('Points'),
+      within(dialog).getByLabelText('Display order'),
+    ]
+    for (let i = 1; i < inOrder.length; i++) {
+      const prev = inOrder[i - 1]!
+      const cur = inOrder[i]!
+      expect(prev.compareDocumentPosition(cur) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+  })
+
+  it('saves the edited rich-text HTML as the description', async () => {
+    const { calls } = stubRewards()
+    renderRewards()
+
+    const row = (await screen.findByText('Beta')).closest('li') as HTMLElement
+    fireEvent.click(within(row).getByRole('button', { name: 'Edit' }))
+
+    const dialog = await screen.findByRole('dialog')
+    const editor = within(dialog).getByRole('textbox', { name: 'Description' })
+    editor.innerHTML = '<p>Edited <strong>now</strong></p>'
+    fireEvent.input(editor)
+    fireEvent.submit(dialog.querySelector('form') as HTMLElement)
+
+    await waitFor(() => {
+      const put = calls.find((c) => c.method === 'PUT' && c.path.startsWith('/rewards/'))
+      expect(put).toBeDefined()
+      expect(put?.body).toMatchObject({ description: '<p>Edited <strong>now</strong></p>' })
+    })
+  })
 })
