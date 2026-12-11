@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/service"
@@ -53,10 +54,31 @@ func (s *Server) handleRedemptions(w http.ResponseWriter, r *http.Request) {
 		limit = parsed
 	}
 
+	var from, to *time.Time
+	if raw := r.URL.Query().Get("from"); raw != "" {
+		t, perr := time.ParseInLocation("2006-01-02", raw, s.Config.BangkokLocation)
+		if perr != nil {
+			writeProblem(w, r, errs.FieldValidation("from", "That date is not valid."))
+			return
+		}
+		from = &t
+	}
+	if raw := r.URL.Query().Get("to"); raw != "" {
+		t, perr := time.ParseInLocation("2006-01-02", raw, s.Config.BangkokLocation)
+		if perr != nil {
+			writeProblem(w, r, errs.FieldValidation("to", "That date is not valid."))
+			return
+		}
+		end := t.AddDate(0, 0, 1) // the named day is included
+		to = &end
+	}
+
 	rows, err := s.Rewards.Queue(r.Context(), service.QueueFilter{
 		Status:   r.URL.Query().Get("status"),
 		RewardID: rewardID,
 		Query:    r.URL.Query().Get("q"),
+		From:     from,
+		To:       to,
 		AfterID:  afterID,
 		Limit:    limit,
 	})

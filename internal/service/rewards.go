@@ -90,6 +90,8 @@ type QueueFilter struct {
 	Status   string
 	RewardID *int64
 	Query    string
+	From     *time.Time
+	To       *time.Time
 	AfterID  *int64
 	Limit    int
 }
@@ -115,9 +117,14 @@ type QueueRow struct {
 
 // Queue returns the fulfilment queue.
 func (r *Rewards) Queue(ctx context.Context, f QueueFilter) ([]QueueRow, error) {
+	if f.From != nil && f.To != nil && !f.To.After(*f.From) {
+		return nil, errs.FieldValidation("to", "The end of the range is before its start.")
+	}
 	filter := store.RedemptionFilter{
 		RewardID: f.RewardID,
 		Query:    f.Query,
+		From:     f.From,
+		To:       f.To,
 		AfterID:  f.AfterID,
 		Limit:    f.Limit,
 	}
