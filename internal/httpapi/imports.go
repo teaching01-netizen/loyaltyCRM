@@ -61,7 +61,7 @@ func (s *Server) handleImportStudents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, _ := UserFrom(r.Context())
-	result, err := s.importer.ImportStudents(r.Context(), data, filename, user)
+	result, err := s.Importer.ImportStudents(r.Context(), data, filename, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -76,7 +76,7 @@ func (s *Server) handleImportCampaigns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, _ := UserFrom(r.Context())
-	result, err := s.importer.ImportCampaigns(r.Context(), data, filename, user)
+	result, err := s.Importer.ImportCampaigns(r.Context(), data, filename, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -91,7 +91,7 @@ func (s *Server) handleImportCourses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, _ := UserFrom(r.Context())
-	result, err := s.importer.ImportCourses(r.Context(), data, filename, user)
+	result, err := s.Importer.ImportCourses(r.Context(), data, filename, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -115,7 +115,7 @@ func (s *Server) handleImportEnrollments(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	user, _ := UserFrom(r.Context())
-	result, err := s.importer.ImportEnrollments(r.Context(), *courseID, data, filename, user)
+	result, err := s.Importer.ImportEnrollments(r.Context(), *courseID, data, filename, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -139,7 +139,7 @@ func (s *Server) handleImportCampaignAwards(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	user, _ := UserFrom(r.Context())
-	result, err := s.importer.ImportCampaignAwards(r.Context(), *campaignID, data, filename, user)
+	result, err := s.Importer.ImportCampaignAwards(r.Context(), *campaignID, data, filename, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return

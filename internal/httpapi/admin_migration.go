@@ -27,7 +27,7 @@ func (s *Server) handleMigrationExport(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, err)
 		return
 	}
-	loc := s.cfg.BangkokLocation
+	loc := s.Config.BangkokLocation
 	if loc == nil {
 		loc = time.UTC
 	}
@@ -67,7 +67,7 @@ func (s *Server) handleMigrationExport(w http.ResponseWriter, r *http.Request) {
 	}
 	toExclusive := toDay.AddDate(0, 0, 1)
 	user, _ := UserFrom(r.Context())
-	data, _, err := s.migration.ExportBundle(r.Context(), fromDay.UTC(), toExclusive.UTC(),
+	data, _, err := s.Migration.ExportBundle(r.Context(), fromDay.UTC(), toExclusive.UTC(),
 		fromDay.Format("2006-01-02"), toDay.Format("2006-01-02"), user)
 	if err != nil {
 		writeProblem(w, r, err)
@@ -92,7 +92,7 @@ func (s *Server) handleMigrationUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, _ := UserFrom(r.Context())
-	report, err := s.migration.StageBundle(r.Context(), data, user)
+	report, err := s.Migration.StageBundle(r.Context(), data, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -107,7 +107,7 @@ func (s *Server) handleMigrationApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, _ := UserFrom(r.Context())
-	res, err := s.migration.ApplyBundle(r.Context(), uploadID, user)
+	res, err := s.Migration.ApplyBundle(r.Context(), uploadID, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -117,7 +117,7 @@ func (s *Server) handleMigrationApply(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMigrationSyncStart(w http.ResponseWriter, r *http.Request) {
 	user, _ := UserFrom(r.Context())
-	jobID, err := s.migration.StartSync(r.Context(), user.ID)
+	jobID, err := s.Migration.StartSync(r.Context(), user.ID)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -127,7 +127,7 @@ func (s *Server) handleMigrationSyncStart(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleMigrationFullSyncStart(w http.ResponseWriter, r *http.Request) {
 	user, _ := UserFrom(r.Context())
-	jobID, err := s.migration.StartFullSync(r.Context(), user.ID)
+	jobID, err := s.Migration.StartFullSync(r.Context(), user.ID)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -141,7 +141,7 @@ func (s *Server) handleMigrationSyncJob(w http.ResponseWriter, r *http.Request) 
 		writeProblem(w, r, err)
 		return
 	}
-	job, err := s.migration.GetSyncJob(r.Context(), jobID)
+	job, err := s.Migration.GetSyncJob(r.Context(), jobID)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -156,7 +156,7 @@ func (s *Server) handleMigrationSyncApply(w http.ResponseWriter, r *http.Request
 		return
 	}
 	user, _ := UserFrom(r.Context())
-	res, err := s.migration.ApplySync(r.Context(), jobID, user.ID)
+	res, err := s.Migration.ApplySync(r.Context(), jobID, user.ID)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -174,10 +174,10 @@ func (s *Server) handleMigrationJobs(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	rows, configured, err := s.migration.Jobs(r.Context(), limit)
+	rows, configured, err := s.Migration.Jobs(r.Context(), limit)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toMigrationJobs(rows, configured, s.migration.FullSyncConfigured()))
+	writeJSON(w, http.StatusOK, toMigrationJobs(rows, configured, s.Migration.FullSyncConfigured()))
 }

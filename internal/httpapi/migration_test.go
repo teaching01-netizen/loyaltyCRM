@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -10,58 +9,41 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/warwick/checkin/internal/config"
 	"github.com/warwick/checkin/internal/legacy"
-	"github.com/warwick/checkin/internal/service"
-	"github.com/warwick/checkin/internal/store"
-	"github.com/warwick/checkin/internal/testdb"
 )
 
 // Migration endpoints are administrator-only (doc 09 FR-1/NFR-2): an admin
 // session exports a zip with no-store headers; a teacher session is refused
-// before any bundle code runs. Needs TEST_DATABASE_URL like the CSRF suite.
-
+// before any bundle code runs.
+//
+// Fake split: fakeAuth carries canned users whose Roles hold the real
+// permission strings, so requirePermission's PermAdministrator gate is
+// asserted here; the database role->permission mapping stays tested in
+// the service/store suites. fakeMigration returns a real (empty) bundle
+// zip built by legacy.BuildBundleZip, so the exported bytes still parse
+// under legacy.ParseBundleZip; bundle contents stay legacy-tested.
 func TestMigrationExportPermissionAndHeaders(t *testing.T) {
-	pool := testdb.Open(t)
-	ctx := context.Background()
-
-	mkUser := func(role, email string) (string, string) {
-		hash, err := service.HashPassword("test-password-123")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var id string
-		if err := pool.QueryRow(ctx, `
-			insert into users (email, full_name, password_hash, role_id)
-			select $1, 'Mig HTTP', $2, r.id from roles r where r.name = $3 returning id::text`,
-			email, hash, role).Scan(&id); err != nil {
-			t.Fatalf("user seed %s: %v", role, err)
-		}
-		return email, "test-password-123"
-	}
-	adminEmail, adminPW := mkUser("Administrator", "mig-http-admin-"+randomSuffix()+"@test.local")
-	teacherEmail, teacherPW := mkUser("Teacher", "mig-http-teach-"+randomSuffix()+"@test.local")
-
 	loc, _ := time.LoadLocation("Asia/Bangkok")
-	cfg := &config.Config{Env: "dev", BangkokLocation: loc, SessionIdleTTL: time.Hour, SessionMaxTTL: 24 * time.Hour}
-	db := store.New(pool)
-	auth := service.NewAuth(store.NewUsers(pool), cfg.SessionIdleTTL, cfg.SessionMaxTTL)
-	srv := New(Deps{
-		Config: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: db, Auth: auth,
-		Migration: legacy.New(db, service.MigrationConfig{Bangkok: loc}, nil),
+	cfg := &config.Config{Env: "dev", BangkokLocation: loc}
+	const (
+		teacherSID  = "teacher-session"
+		teacherCSRF = "teacher-csrf"
+		adminSID    = "admin-session"
+		adminCSRF   = "admin-csrf"
+	)
+	srv := &Server{
+		Config: cfg,
+		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Auth: &fakeAuth{bySession: map[string]fakeAuthResult{
+			teacherSID: {user: fakeTeacherUser(), csrf: teacherCSRF, stored: teacherSID},
+			adminSID:   {user: fakeAdminUser(), csrf: adminCSRF, stored: adminSID},
+		}},
+		Migration: &fakeMigration{},
 		Started:   time.Now(),
-	})
+	}
 	router := srv.Router()
 
-	signIn := func(email, pw string) (sid, csrf string) {
-		sess, err := auth.SignIn(ctx, email, pw, "127.0.0.1", "mig-test")
-		if err != nil {
-			t.Fatalf("sign in %s: %v", email, err)
-		}
-		return sess.ID, sess.CSRFToken
-	}
 	doExport := func(sid, csrf string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/migration/export", strings.NewReader(`{}`))
 		req.Header.Set("Content-Type", "application/json")
@@ -72,13 +54,11 @@ func TestMigrationExportPermissionAndHeaders(t *testing.T) {
 		return rec
 	}
 
-	teacherSID, teacherCSRF := signIn(teacherEmail, teacherPW)
 	rec := doExport(teacherSID, teacherCSRF)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("teacher export: got %d, want 403 (body %s)", rec.Code, rec.Body.String())
 	}
 
-	adminSID, adminCSRF := signIn(adminEmail, adminPW)
 	rec = doExport(adminSID, adminCSRF)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("admin export: got %d, want 200 (body %s)", rec.Code, rec.Body.String())
@@ -96,7 +76,7 @@ func TestMigrationExportPermissionAndHeaders(t *testing.T) {
 		t.Fatalf("exported bundle does not parse: %v", err)
 	}
 
-	// Jobs history answers and reports sync unconfigured (no OLD_SITE_* here).
+	// Jobs history answers and reports sync unconfigured.
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/migration/jobs", nil)
 	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: adminSID})
 	rec = httptest.NewRecorder()
@@ -107,8 +87,4 @@ func TestMigrationExportPermissionAndHeaders(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"sync_configured":false`) {
 		t.Fatalf("jobs body = %s, want sync_configured:false", rec.Body.String())
 	}
-}
-
-func randomSuffix() string {
-	return uuid.NewString()[:8]
 }

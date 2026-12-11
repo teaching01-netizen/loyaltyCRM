@@ -39,7 +39,7 @@ type adminUsers interface {
 	DeleteUserSessionsQ(ctx context.Context, q store.Querier, userID uuid.UUID) error
 }
 
-type adminStaff struct {
+type AdminStaff struct {
 	tx    adminAuditer
 	repo  adminStaffRepo
 	users adminUsers
@@ -60,7 +60,7 @@ type StaffView struct {
 }
 
 // Staff lists accounts.
-func (a *adminStaff) Staff(ctx context.Context) ([]StaffView, error) {
+func (a *AdminStaff) Staff(ctx context.Context) ([]StaffView, error) {
 	rows, err := a.repo.Staff(ctx)
 	if err != nil {
 		return nil, errs.Internal(err)
@@ -87,7 +87,7 @@ func (a *adminStaff) Staff(ctx context.Context) ([]StaffView, error) {
 }
 
 // Roles lists assignable roles.
-func (a *adminStaff) Roles(ctx context.Context) ([]domain.Role, error) {
+func (a *AdminStaff) Roles(ctx context.Context) ([]domain.Role, error) {
 	roles, err := a.repo.Roles(ctx)
 	if err != nil {
 		return nil, errs.Internal(err)
@@ -97,7 +97,7 @@ func (a *adminStaff) Roles(ctx context.Context) ([]domain.Role, error) {
 
 // CreateStaff makes an account. The password is the only secret, and it never
 // leaves this call.
-func (a *adminStaff) CreateStaff(ctx context.Context, email, fullName, password string, roleID int64, actor domain.User) (uuid.UUID, error) {
+func (a *AdminStaff) CreateStaff(ctx context.Context, email, fullName, password string, roleID int64, actor domain.User) (uuid.UUID, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	if !strings.Contains(email, "@") || len(email) < 5 {
 		return uuid.Nil, errs.FieldValidation("email", "That email address is not valid.")
@@ -137,7 +137,7 @@ func (a *adminStaff) CreateStaff(ctx context.Context, email, fullName, password 
 
 // SetStaffActive enables or disables an account. An administrator cannot disable
 // their own account, which would lock them out of the screen they are on.
-func (a *adminStaff) SetStaffActive(ctx context.Context, id uuid.UUID, active bool, actor domain.User) error {
+func (a *AdminStaff) SetStaffActive(ctx context.Context, id uuid.UUID, active bool, actor domain.User) error {
 	if id == actor.ID && !active {
 		return errs.Validation("You cannot deactivate your own account.")
 	}
@@ -157,7 +157,7 @@ func (a *adminStaff) SetStaffActive(ctx context.Context, id uuid.UUID, active bo
 }
 
 // SetStaffRole changes an account's role.
-func (a *adminStaff) SetStaffRole(ctx context.Context, id uuid.UUID, roleID int64, actor domain.User) error {
+func (a *AdminStaff) SetStaffRole(ctx context.Context, id uuid.UUID, roleID int64, actor domain.User) error {
 	if id == actor.ID {
 		return errs.Validation("You cannot change your own role.")
 	}
@@ -181,7 +181,7 @@ func (a *adminStaff) SetStaffRole(ctx context.Context, id uuid.UUID, roleID int6
 
 // SetRolePermissions replaces the ten flags of a role. It refuses an unknown flag
 // rather than storing it, because a typo would silently grant nothing.
-func (a *adminStaff) SetRolePermissions(ctx context.Context, id int64, permissions []domain.Permission, actor domain.User) (domain.Role, error) {
+func (a *AdminStaff) SetRolePermissions(ctx context.Context, id int64, permissions []domain.Permission, actor domain.User) (domain.Role, error) {
 	flags, seen, verr := domain.ValidatePermissions(permissions)
 	if verr != nil {
 		return domain.Role{}, errs.FieldValidation(verr.Field, verr.Message)
@@ -227,7 +227,7 @@ func (a *adminStaff) SetRolePermissions(ctx context.Context, id int64, permissio
 
 // CreateRole makes a new role with a permission set. The name must be new:
 // two roles with one name would make the staff table unreadable.
-func (a *adminStaff) CreateRole(ctx context.Context, name string, permissions []domain.Permission, actor domain.User) (domain.Role, error) {
+func (a *AdminStaff) CreateRole(ctx context.Context, name string, permissions []domain.Permission, actor domain.User) (domain.Role, error) {
 	name = strings.TrimSpace(name)
 	if len(name) < 2 || len(name) > 80 {
 		return domain.Role{}, errs.FieldValidation("name", "Give the role a name between 2 and 80 characters.")
@@ -257,7 +257,7 @@ func (a *adminStaff) CreateRole(ctx context.Context, name string, permissions []
 // DeleteRole removes a role that no account carries. The last administrator
 // role cannot go: deleting it would strand the system without anyone able
 // to administer it, which is exactly the lockout SetRolePermissions refuses.
-func (a *adminStaff) DeleteRole(ctx context.Context, id int64, actor domain.User) error {
+func (a *AdminStaff) DeleteRole(ctx context.Context, id int64, actor domain.User) error {
 	before, err := a.repo.RoleByID(ctx, id)
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -305,7 +305,7 @@ func (a *adminStaff) DeleteRole(ctx context.Context, id int64, actor domain.User
 // so a reset account cannot be ridden by a session issued under the old
 // password. There is no email flow in this deployment; an administrator who
 // can sign in can unblock a locked-out colleague.
-func (a *adminStaff) ResetStaffPassword(ctx context.Context, id uuid.UUID, password string, actor domain.User) error {
+func (a *AdminStaff) ResetStaffPassword(ctx context.Context, id uuid.UUID, password string, actor domain.User) error {
 	if len(password) < 10 {
 		return errs.FieldValidation("password", "Use at least 10 characters.")
 	}
@@ -342,7 +342,7 @@ type SessionView struct {
 }
 
 // MySessions lists the signed-in browsers of one account.
-func (a *adminStaff) MySessions(ctx context.Context, userID uuid.UUID) ([]SessionView, error) {
+func (a *AdminStaff) MySessions(ctx context.Context, userID uuid.UUID) ([]SessionView, error) {
 	rows, err := a.repo.StaffSessions(ctx, userID)
 	if err != nil {
 		return nil, errs.Internal(err)
@@ -358,7 +358,7 @@ func (a *adminStaff) MySessions(ctx context.Context, userID uuid.UUID) ([]Sessio
 }
 
 // RevokeSession ends one of the caller's own sessions.
-func (a *adminStaff) RevokeSession(ctx context.Context, userID uuid.UUID, sessionID string) (bool, error) {
+func (a *AdminStaff) RevokeSession(ctx context.Context, userID uuid.UUID, sessionID string) (bool, error) {
 	ok, err := a.repo.RevokeSession(ctx, userID, sessionID)
 	if err != nil {
 		return false, errs.Internal(err)

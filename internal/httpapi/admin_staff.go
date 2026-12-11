@@ -19,13 +19,13 @@ import (
 // --- Staff ----------------------------------------------------------------
 
 func (s *Server) handleStaff(w http.ResponseWriter, r *http.Request) {
-	staff, err := s.admin.Staff(r.Context())
+	staff, err := s.AdminStaff.Staff(r.Context())
 	if err != nil {
 		writeProblem(w, r, err)
 		return
 	}
 
-	roles, err := s.admin.Roles(r.Context())
+	roles, err := s.AdminStaff.Roles(r.Context())
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -49,7 +49,7 @@ func (s *Server) handleCreateStaff(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	id, err := s.admin.CreateStaff(r.Context(), in.Email, in.FullName, in.Password, in.RoleID, user)
+	id, err := s.AdminStaff.CreateStaff(r.Context(), in.Email, in.FullName, in.Password, in.RoleID, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -84,19 +84,19 @@ func (s *Server) handlePatchStaff(w http.ResponseWriter, r *http.Request) {
 
 	user, _ := UserFrom(r.Context())
 	if in.IsActive != nil {
-		if err := s.admin.SetStaffActive(r.Context(), id, *in.IsActive, user); err != nil {
+		if err := s.AdminStaff.SetStaffActive(r.Context(), id, *in.IsActive, user); err != nil {
 			writeProblem(w, r, err)
 			return
 		}
 	}
 	if in.RoleID != nil {
-		if err := s.admin.SetStaffRole(r.Context(), id, *in.RoleID, user); err != nil {
+		if err := s.AdminStaff.SetStaffRole(r.Context(), id, *in.RoleID, user); err != nil {
 			writeProblem(w, r, err)
 			return
 		}
 	}
 	if in.Password != nil {
-		if err := s.admin.ResetStaffPassword(r.Context(), id, *in.Password, user); err != nil {
+		if err := s.AdminStaff.ResetStaffPassword(r.Context(), id, *in.Password, user); err != nil {
 			writeProblem(w, r, err)
 			return
 		}
@@ -129,7 +129,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 		limit = parsed
 	}
 
-	entries, err := s.audit.List(r.Context(), service.ListFilter{
+	entries, err := s.Audit.List(r.Context(), service.ListFilter{
 		Entity:   r.URL.Query().Get("entity"),
 		EntityID: r.URL.Query().Get("entity_id"),
 		ActorID:  actorID,
@@ -146,7 +146,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuditActions(w http.ResponseWriter, r *http.Request) {
-	actions, err := s.audit.Actions(r.Context())
+	actions, err := s.Audit.Actions(r.Context())
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -198,7 +198,7 @@ func (s *Server) handleCampaignAwards(w http.ResponseWriter, r *http.Request) {
 			out.Add(raw, errs.FieldValidation("student_ids", "That student id is not valid."))
 			continue
 		}
-		_, err := s.ledger.AwardCampaign(r.Context(), campaignID, id, user)
+		_, err := s.Ledger.AwardCampaign(r.Context(), campaignID, id, user)
 		out.Add(raw, err)
 	}
 
@@ -210,7 +210,7 @@ func (s *Server) handleCampaignAwards(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (s *Server) handleRoles(w http.ResponseWriter, r *http.Request) {
-	roles, err := s.admin.Roles(r.Context())
+	roles, err := s.AdminStaff.Roles(r.Context())
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -240,7 +240,7 @@ func (s *Server) handleUpdateRole(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	role, err := s.admin.SetRolePermissions(r.Context(), id, in.Permissions, user)
+	role, err := s.AdminStaff.SetRolePermissions(r.Context(), id, in.Permissions, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -261,7 +261,7 @@ func (s *Server) handleCreateRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, _ := UserFrom(r.Context())
-	role, err := s.admin.CreateRole(r.Context(), in.Name, in.Permissions, user)
+	role, err := s.AdminStaff.CreateRole(r.Context(), in.Name, in.Permissions, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -276,7 +276,7 @@ func (s *Server) handleDeleteRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, _ := UserFrom(r.Context())
-	if err := s.admin.DeleteRole(r.Context(), id, user); err != nil {
+	if err := s.AdminStaff.DeleteRole(r.Context(), id, user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -291,7 +291,7 @@ func (s *Server) handleMySessions(w http.ResponseWriter, r *http.Request) {
 	user, _ := UserFrom(r.Context())
 	current := SessionIDFrom(r.Context())
 
-	sessions, err := s.admin.MySessions(r.Context(), user.ID)
+	sessions, err := s.AdminStaff.MySessions(r.Context(), user.ID)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -309,7 +309,7 @@ func (s *Server) handleRevokeMySession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	revoked, err := s.admin.RevokeSession(r.Context(), user.ID, id)
+	revoked, err := s.AdminStaff.RevokeSession(r.Context(), user.ID, id)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -332,7 +332,7 @@ func (s *Server) handleLedgerCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ledger, err := s.points.StudentLedger(r.Context(), studentID, r.URL.Query().Get("month"))
+	ledger, err := s.Points.StudentLedger(r.Context(), studentID, r.URL.Query().Get("month"))
 	if err != nil {
 		writeProblem(w, r, err)
 		return

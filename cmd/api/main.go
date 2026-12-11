@@ -112,22 +112,28 @@ func run() error {
 
 	pointsSvc := service.NewPoints(db, db.Points(), db.Presets(), db.Students(), cfg.BangkokLocation, ledger)
 
-	deps := httpapi.Deps{
-		Config:     &cfg,
-		Log:        log,
-		DB:         db,
-		Auth:       service.NewAuth(db.Users(), cfg.SessionIdleTTL, cfg.SessionMaxTTL),
-		Attend:     attend,
-		Points:     pointsSvc,
-		Rewards:    service.NewRewards(db, db.Rewards(), ledger),
-		Catalog:    service.NewCatalog(db.Courses(), db.Students()),
-		Students:   service.NewStudent(db.Students(), db.Rewards(), db.Attendance(), pointsSvc, db.Courses(), ledger, time.Now),
-		Capability: capability,
-		Ledger:     ledger,
-		Audit:      service.NewAudit(db.Audit()),
-		Admin:      adminSvc,
-		Media:      service.NewMediaService(db.MediaStore()),
-		Importer:   service.NewImporter(db, db.Students(), db.Imports(), adminSvc, ledger),
+	srv := &httpapi.Server{
+		Config:        &cfg,
+		Log:           log,
+		DB:            db,
+		Started:       started,
+		Auth:          service.NewAuth(db.Users(), cfg.SessionIdleTTL, cfg.SessionMaxTTL),
+		Room:          attend.Room,
+		CheckIn:       attend.CheckIn,
+		Absences:      attend.Absences,
+		Points:        pointsSvc,
+		Rewards:       service.NewRewards(db, db.Rewards(), ledger),
+		Catalog:       service.NewCatalog(db.Courses(), db.Students()),
+		AdminCourses:  adminSvc.Courses,
+		AdminStudents: adminSvc.Students,
+		AdminRewards:  adminSvc.Rewards,
+		AdminStaff:    adminSvc.AdminStaff,
+		Students:      service.NewStudent(db.Students(), db.Rewards(), db.Attendance(), pointsSvc, db.Courses(), ledger, time.Now),
+		Capability:    capability,
+		Ledger:        ledger,
+		Audit:         service.NewAudit(db.Audit()),
+		Media:         service.NewMediaService(db.MediaStore()),
+		Importer:      service.NewImporter(db, db.Students(), db.Imports(), adminSvc, ledger),
 		Migration: legacy.New(db, service.MigrationConfig{
 			OldSiteBaseURL: cfg.OldSiteBaseURL, OldSiteUsername: cfg.OldSiteUsername,
 			OldSitePassword: cfg.OldSitePassword, DataDir: cfg.DataDir, Bangkok: cfg.BangkokLocation,
@@ -135,12 +141,8 @@ func run() error {
 			MediaWorkers: cfg.MediaWorkers, CacheTTLHours: cfg.CacheTTLHours,
 			MediaBaseURL: cfg.MediaBaseURL, FullSyncTargetDatabaseURL: cfg.FullSyncTargetDatabaseURL,
 		}, slog.Default()),
-		Hub:     hub,
-		QR:      gen,
-		Started: started,
+		Hub: hub,
 	}
-
-	srv := httpapi.New(deps)
 
 	httpServer := &http.Server{
 		Addr:              cfg.Addr,

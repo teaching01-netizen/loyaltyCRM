@@ -23,7 +23,7 @@ func (s *Server) handleRewards(w http.ResponseWriter, r *http.Request) {
 		limit = parsed
 	}
 
-	rewards, err := s.rewards.List(r.Context(), r.URL.Query().Get("q"), limit)
+	rewards, err := s.Rewards.List(r.Context(), r.URL.Query().Get("q"), limit)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -53,7 +53,7 @@ func (s *Server) handleRedemptions(w http.ResponseWriter, r *http.Request) {
 		limit = parsed
 	}
 
-	rows, err := s.rewards.Queue(r.Context(), service.QueueFilter{
+	rows, err := s.Rewards.Queue(r.Context(), service.QueueFilter{
 		Status:   r.URL.Query().Get("status"),
 		RewardID: rewardID,
 		Query:    r.URL.Query().Get("q"),
@@ -80,7 +80,7 @@ func (s *Server) handleDeliver(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	outcome, err := s.rewards.Deliver(r.Context(), in.RedemptionIDs, user)
+	outcome, err := s.Rewards.Deliver(r.Context(), in.RedemptionIDs, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -107,7 +107,7 @@ func (s *Server) handleReject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	if err := s.rewards.Reject(r.Context(), id, in.Reason, user); err != nil {
+	if err := s.Rewards.Reject(r.Context(), id, in.Reason, user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}

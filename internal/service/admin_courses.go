@@ -13,7 +13,7 @@ import (
 	"github.com/warwick/checkin/internal/store"
 )
 
-// adminCourses is the course aggregate of Admin: courses, the campaigns
+// AdminCourses is the course aggregate of Admin: courses, the campaigns
 // they link to, and enrolments (a course's roster, paid through the ledger
 // by the course's enrolment campaign). The Admin facade delegates here.
 
@@ -32,7 +32,7 @@ type adminCoursesRepo interface {
 	Staff(ctx context.Context) ([]store.StaffRow, error)
 }
 
-type adminCourses struct {
+type AdminCourses struct {
 	tx     adminAuditer
 	repo   adminCoursesRepo
 	ledger *Ledger
@@ -63,7 +63,7 @@ type CourseDraft struct {
 }
 
 // CreateCourse writes the course, its campaign links and its classes.
-func (a *adminCourses) CreateCourse(ctx context.Context, d CourseDraft, actor domain.User) (int64, error) {
+func (a *AdminCourses) CreateCourse(ctx context.Context, d CourseDraft, actor domain.User) (int64, error) {
 	if verr := domain.ValidateCourse(d.Name, d.StartsOn, d.EndsOn, d.ClassCount, d.AttendanceCampaign, d.LimitPoints); verr != nil {
 		return 0, errs.FieldValidation(verr.Field, verr.Message)
 	}
@@ -109,7 +109,7 @@ func (a *adminCourses) CreateCourse(ctx context.Context, d CourseDraft, actor do
 }
 
 // UpdateCourse edits the fields the form owns.
-func (a *adminCourses) UpdateCourse(ctx context.Context, id int64, d CourseDraft, actor domain.User) error {
+func (a *AdminCourses) UpdateCourse(ctx context.Context, id int64, d CourseDraft, actor domain.User) error {
 	if verr := domain.ValidateCourse(d.Name, d.StartsOn, d.EndsOn, d.ClassCount, d.AttendanceCampaign, d.LimitPoints); verr != nil {
 		return errs.FieldValidation(verr.Field, verr.Message)
 	}
@@ -185,7 +185,7 @@ func (a *adminCourses) UpdateCourse(ctx context.Context, id int64, d CourseDraft
 }
 
 // SetCourseActive is the list's inline toggle.
-func (a *adminCourses) SetCourseActive(ctx context.Context, id int64, active bool, actor domain.User) error {
+func (a *AdminCourses) SetCourseActive(ctx context.Context, id int64, active bool, actor domain.User) error {
 	action := ActCourseArchive
 	if active {
 		action = ActCourseUpdate
@@ -209,7 +209,7 @@ func (a *adminCourses) SetCourseActive(ctx context.Context, id int64, active boo
 // student who actually joined. The award runs through the ledger after the
 // enrolment transaction commits: a refused award (already at the campaign
 // limit, campaign inactive) is reported per student, never un-enrols anyone.
-func (a *adminCourses) Enroll(ctx context.Context, courseID int64, studentIDs []uuid.UUID, actor domain.User) (EnrollResult, error) {
+func (a *AdminCourses) Enroll(ctx context.Context, courseID int64, studentIDs []uuid.UUID, actor domain.User) (EnrollResult, error) {
 	if len(studentIDs) == 0 {
 		return EnrollResult{}, errs.Validation("Choose at least one student.")
 	}
@@ -269,7 +269,7 @@ func (a *adminCourses) Enroll(ctx context.Context, courseID int64, studentIDs []
 }
 
 // Unenroll removes one student.
-func (a *adminCourses) Unenroll(ctx context.Context, courseID int64, studentID uuid.UUID, actor domain.User) error {
+func (a *AdminCourses) Unenroll(ctx context.Context, courseID int64, studentID uuid.UUID, actor domain.User) error {
 	ok, err := a.repo.Unenroll(ctx, courseID, studentID)
 	if err != nil {
 		return errs.Internal(err)
@@ -281,7 +281,7 @@ func (a *adminCourses) Unenroll(ctx context.Context, courseID int64, studentID u
 }
 
 // EnrolledStudents is the roster the enrolment screen renders.
-func (a *adminCourses) EnrolledStudents(ctx context.Context, courseID int64) ([]domain.Student, error) {
+func (a *AdminCourses) EnrolledStudents(ctx context.Context, courseID int64) ([]domain.Student, error) {
 	rows, err := a.repo.EnrolledStudents(ctx, courseID)
 	if err != nil {
 		return nil, errs.Internal(err)
@@ -290,7 +290,7 @@ func (a *adminCourses) EnrolledStudents(ctx context.Context, courseID int64) ([]
 }
 
 // CreateCampaign writes a point rule and its audit row in one transaction.
-func (a *adminCourses) CreateCampaign(ctx context.Context, d CampaignDraft, actor domain.User) (int64, error) {
+func (a *AdminCourses) CreateCampaign(ctx context.Context, d CampaignDraft, actor domain.User) (int64, error) {
 	if verr := domain.ValidateCampaign(d.Name, d.Kind, d.Points, d.LimitPerStudent); verr != nil {
 		return 0, errs.FieldValidation(verr.Field, verr.Message)
 	}
@@ -315,7 +315,7 @@ func (a *adminCourses) CreateCampaign(ctx context.Context, d CampaignDraft, acto
 }
 
 // UpdateCampaign edits a rule and its audit row in one transaction.
-func (a *adminCourses) UpdateCampaign(ctx context.Context, id int64, d CampaignDraft, actor domain.User) error {
+func (a *AdminCourses) UpdateCampaign(ctx context.Context, id int64, d CampaignDraft, actor domain.User) error {
 	if verr := domain.ValidateCampaign(d.Name, d.Kind, d.Points, d.LimitPerStudent); verr != nil {
 		return errs.FieldValidation(verr.Field, verr.Message)
 	}
@@ -340,7 +340,7 @@ func (a *adminCourses) UpdateCampaign(ctx context.Context, id int64, d CampaignD
 }
 
 // Campaigns lists rules, optionally one kind.
-func (a *adminCourses) Campaigns(ctx context.Context, kind string) ([]domain.Campaign, error) {
+func (a *AdminCourses) Campaigns(ctx context.Context, kind string) ([]domain.Campaign, error) {
 	if kind != "" && !domain.CampaignKind(kind).Valid() {
 		return nil, errs.FieldValidation("kind", "That campaign kind is not valid.")
 	}
@@ -354,7 +354,7 @@ func (a *adminCourses) Campaigns(ctx context.Context, kind string) ([]domain.Cam
 // Teachers lists the active staff accounts a course can name as its
 // teacher. Deliberately narrower than Staff: the course form needs ids
 // and names only, and it is reachable by roles that may not list accounts.
-func (a *adminCourses) Teachers(ctx context.Context) ([]TeacherOption, error) {
+func (a *AdminCourses) Teachers(ctx context.Context) ([]TeacherOption, error) {
 	rows, err := a.repo.Staff(ctx)
 	if err != nil {
 		return nil, errs.Internal(err)
@@ -369,7 +369,7 @@ func (a *adminCourses) Teachers(ctx context.Context) ([]TeacherOption, error) {
 }
 
 // CourseCampaigns returns the campaigns preselected on the edit form.
-func (a *adminCourses) CourseCampaigns(ctx context.Context, courseID int64) (CourseCampaignLinks, error) {
+func (a *AdminCourses) CourseCampaigns(ctx context.Context, courseID int64) (CourseCampaignLinks, error) {
 	out, err := a.repo.CourseCampaignLinksFor(ctx, courseID)
 	if err != nil {
 		return CourseCampaignLinks{}, errs.Internal(err)

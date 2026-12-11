@@ -19,7 +19,7 @@ func (s *Server) handleAbsences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	report, err := s.attend.Absences.Report(r.Context(), sessionID)
+	report, err := s.Absences.Report(r.Context(), sessionID)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -35,7 +35,7 @@ func (s *Server) handleAbsencesCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	report, err := s.attend.Absences.Report(r.Context(), sessionID)
+	report, err := s.Absences.Report(r.Context(), sessionID)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -70,7 +70,7 @@ func (s *Server) handleManualCheckIn(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	if err := s.attend.CheckIn.Manual(r.Context(), sessionID, in.StudentID, in.Note, user); err != nil {
+	if err := s.CheckIn.Manual(r.Context(), sessionID, in.StudentID, in.Note, user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -90,7 +90,7 @@ func (s *Server) handleUndoManualCheckIn(w http.ResponseWriter, r *http.Request)
 	}
 
 	user, _ := UserFrom(r.Context())
-	if err := s.attend.CheckIn.Undo(r.Context(), sessionID, studentID, user); err != nil {
+	if err := s.CheckIn.Undo(r.Context(), sessionID, studentID, user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -120,7 +120,7 @@ func (s *Server) handleNoteAbsence(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	if err := s.attend.Absences.Note(r.Context(), sessionID, studentID, in.Note, user); err != nil {
+	if err := s.Absences.Note(r.Context(), sessionID, studentID, in.Note, user); err != nil {
 		writeProblem(w, r, err)
 		return
 	}
@@ -134,7 +134,7 @@ func (s *Server) handleNoteAbsence(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCheckInInfo(w http.ResponseWriter, r *http.Request) {
 	token := paramOrNotFound(r, "token")
 
-	info, err := s.attend.CheckIn.Info(r.Context(), token)
+	info, err := s.CheckIn.Info(r.Context(), token)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -161,7 +161,7 @@ func (s *Server) handleCheckIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	outcome, err := s.attend.CheckIn.ByToken(r.Context(), token, in.WCode, clientIP(r, s.cfg.TrustProxy))
+	outcome, err := s.CheckIn.ByToken(r.Context(), token, in.WCode, clientIP(r, s.Config.TrustProxy))
 	if err != nil {
 		writeProblem(w, r, err)
 		return
