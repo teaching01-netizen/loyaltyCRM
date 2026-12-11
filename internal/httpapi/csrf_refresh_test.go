@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/warwick/checkin/internal/config"
+	"github.com/warwick/checkin/internal/legacy"
 	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
 	"github.com/warwick/checkin/internal/testdb"
@@ -43,7 +44,7 @@ func TestStaffCSRFCookieRefreshesFromSession(t *testing.T) {
 	auth := service.NewAuth(store.NewUsers(pool), cfg.SessionIdleTTL, cfg.SessionMaxTTL)
 	srv := New(Deps{
 		Config: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: db, Auth: auth,
-		Migration: service.NewMigration(db, service.MigrationConfig{Bangkok: loc}),
+		Migration: service.NewMigration(legacy.New(db, service.MigrationConfig{Bangkok: loc})),
 		Started:   time.Now(),
 	})
 	router := srv.Router()

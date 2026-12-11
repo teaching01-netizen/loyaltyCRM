@@ -1,4 +1,4 @@
-package service
+package legacy
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/xlsx"
 )
 
@@ -219,8 +220,8 @@ func newFakeLegacySite(t *testing.T) *fakeLegacySite {
 	return f
 }
 
-func (f *fakeLegacySite) cfg() MigrationConfig {
-	return MigrationConfig{
+func (f *fakeLegacySite) cfg() service.MigrationConfig {
+	return service.MigrationConfig{
 		OldSiteBaseURL: f.srv.URL, OldSiteUsername: "a@test.local", OldSitePassword: "secret-pw",
 		HarvestWorkers: 4, HarvestRPS: 1000, MediaWorkers: 4, CacheTTLHours: 24,
 	}

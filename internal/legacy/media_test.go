@@ -1,4 +1,4 @@
-package service
+package legacy
 
 import (
 	"context"
@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/warwick/checkin/internal/service"
 )
 
 // Doc 10 phase 4: fake content host — png ok at .png, all-404 miss,
@@ -68,7 +70,7 @@ func TestFastHarvestMediaFakeHost(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := MigrationConfig{
+	cfg := service.MigrationConfig{
 		OldSiteBaseURL: srv.URL, OldSiteUsername: "a@test.local", OldSitePassword: "x",
 		HarvestRPS: 1000, MediaWorkers: 4, MediaBaseURL: srv.URL + "/Images/",
 	}

@@ -2,25 +2,19 @@ package service
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/domain"
-	"github.com/warwick/checkin/internal/errs"
-	"github.com/warwick/checkin/internal/store"
 )
 
-// Migration is the staff Migration & Sync page's backend (doc 09): export
-// today's data as a bundle zip, stage+diff+apply an uploaded bundle, run
-// legacy sync jobs, and list job history. SQL lives in internal/store; the
-// zip contract lives in migration_bundle.go; the legacy harvest/transform
-// port lives in legacysync*.go.
+// Migration is the staff Migration & Sync page's backend (doc 09), a thin
+// facade over Backend: internal/legacy implements the work (bundle
+// export/stage/apply, legacy sync + full-sync jobs, job history) and
+// cmd/api wires service.NewMigration(legacy.New(db, cfg)). The DTO types
+// and MigrationConfig stay here so httpapi depends only on this package;
+// service never imports legacy.
 
 type MigrationConfig struct {
 	OldSiteBaseURL  string
@@ -90,24 +84,38 @@ func (c MigrationConfig) mediaBaseURL() string {
 	return c.MediaBaseURL
 }
 
-type Migration struct {
-	db      *store.Store
-	imports *store.Imports
-	cfg     MigrationConfig
+// --- bundle DTOs (doc 09 zip contract; the logic lives in internal/legacy) ---
+
+const BundleSchemaVersion = 1
+
+// BundleManifest is the zip's contract file.
+type BundleManifest struct {
+	SchemaVersion  int             `json:"schemaVersion"`
+	GeneratedAt    string          `json:"generatedAt"`
+	Range          BundleRange     `json:"range"`
+	SourceInstance string          `json:"sourceInstance"`
+	Files          []BundleFileRef `json:"files"`
 }
 
-func NewMigration(db *store.Store, cfg MigrationConfig) *Migration {
-	return &Migration{db: db, imports: store.NewImports(db.Pool()), cfg: cfg}
+// BundleRange is the export window (dates are Asia/Bangkok calendar days).
+type BundleRange struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	TZ   string `json:"tz"`
 }
 
-// SyncConfigured reports whether legacy credentials are complete.
-func (m *Migration) SyncConfigured() bool {
-	return m.cfg.OldSiteBaseURL != "" && m.cfg.OldSiteUsername != "" && m.cfg.OldSitePassword != ""
+// BundleFileRef is one file's row count and hash.
+type BundleFileRef struct {
+	Name   string `json:"name"`
+	Rows   int    `json:"rows"`
+	SHA256 string `json:"sha256"`
 }
 
-// FullSyncConfigured reports whether a rebuild target database is set.
-func (m *Migration) FullSyncConfigured() bool {
-	return m.cfg.FullSyncTargetDatabaseURL != ""
+// QuarantineNote is one row refused at parse time (the diff adds more).
+type QuarantineNote struct {
+	Entity string
+	Key    string
+	Reason string
 }
 
 // --- views -------------------------------------------------------------------
@@ -186,266 +194,80 @@ type JobHistoryView struct {
 	Summary   string
 }
 
-// --- export ------------------------------------------------------------------
+// --- Backend (C1 facade) -------------------------------------------------------
+
+// Backend is the migration work internal/legacy performs. Signatures are
+// copied verbatim from today's *Migration receiver methods.
+type Backend interface {
+	ExportBundle(ctx context.Context, from, to time.Time, fromLabel, toLabel string, actor domain.User) ([]byte, BundleManifest, error)
+	StageBundle(ctx context.Context, data []byte, actor domain.User) (UploadReportView, error)
+	ApplyBundle(ctx context.Context, uploadID uuid.UUID, actor domain.User) (ApplyResultView, error)
+	StartSync(ctx context.Context, actorID uuid.UUID) (int64, error)
+	StartFullSync(ctx context.Context, actorID uuid.UUID) (int64, error)
+	GetSyncJob(ctx context.Context, id int64) (SyncJobView, error)
+	ApplySync(ctx context.Context, jobID int64, actorID uuid.UUID) (ApplyResultView, error)
+	Jobs(ctx context.Context, limit int) ([]JobHistoryView, bool, error)
+	SyncConfigured() bool
+	FullSyncConfigured() bool
+}
+
+// Migration delegates 1:1 to its Backend. Construct with NewMigration.
+type Migration struct {
+	backend Backend
+}
+
+func NewMigration(backend Backend) *Migration {
+	return &Migration{backend: backend}
+}
 
 // ExportBundle renders [from,to) of this system's data as a bundle zip and
-// records the export in job history + audit. The export is a pure read of
-// the domain tables (INV-5): the only writes are the history and audit rows.
+// records the export in job history + audit.
 func (m *Migration) ExportBundle(ctx context.Context, from, to time.Time, fromLabel, toLabel string, actor domain.User) ([]byte, BundleManifest, error) {
-	files, maxTS, err := m.db.ExportRange(ctx, from, to)
-	if err != nil {
-		return nil, BundleManifest{}, errs.Internal(err)
-	}
-	genAt := from
-	if maxTS != nil {
-		genAt = *maxTS
-	}
-	rng := BundleRange{From: fromLabel, To: toLabel, TZ: "Asia/Bangkok"}
-	zipBytes, manifest, err := BuildBundleZip(files, genAt, rng)
-	if err != nil {
-		return nil, BundleManifest{}, errs.Internal(err)
-	}
-	entities := make([]EntityDiffView, 0, len(store.BundleSpecs))
-	for _, sp := range store.BundleSpecs {
-		entities = append(entities, EntityDiffView{Entity: sp.Entity, Total: int64(len(files[sp.File]))})
-	}
-	report := SyncReportView{Entities: entities}
-	jobID, err := m.db.CreateExportJob(ctx, &actor.ID, report)
-	if err != nil {
-		return nil, BundleManifest{}, errs.Internal(err)
-	}
-	counts := map[string]any{}
-	for _, e := range entities {
-		counts[e.Entity] = e.Total
-	}
-	dctx, cancel := detachedCtx(ctx)
-	defer cancel()
-	if err := m.db.InTx(dctx, func(tx pgx.Tx) error {
-		return note(dctx, tx, &actor.ID, ActMigrationExport, "migration", fmt.Sprint(jobID), nil,
-			map[string]any{"from": fromLabel, "to": toLabel, "counts": counts})
-	}); err != nil {
-		return nil, BundleManifest{}, errs.Internal(err)
-	}
-	return zipBytes, manifest, nil
+	return m.backend.ExportBundle(ctx, from, to, fromLabel, toLabel, actor)
 }
-
-// --- upload: stage + diff -----------------------------------------------------
 
 // StageBundle validates a bundle zip, stages its valid rows under a fresh
-// upload id, and returns the dry-run classification. It writes staging rows
-// only — never target tables (FR-3).
+// upload id, and returns the dry-run classification.
 func (m *Migration) StageBundle(ctx context.Context, data []byte, actor domain.User) (UploadReportView, error) {
-	files, _, notes, err := ParseBundleZip(data)
-	if err != nil {
-		return UploadReportView{}, err
-	}
-	uploadID := uuid.New()
-	if err := m.db.StageBundleRows(ctx, uploadID, files); err != nil {
-		return UploadReportView{}, errs.Internal(err)
-	}
-	report, err := m.diffReport(ctx, uploadID, notes)
-	if err != nil {
-		return UploadReportView{}, err
-	}
-	report.UploadID = uploadID.String()
-	return report, nil
+	return m.backend.StageBundle(ctx, data, actor)
 }
 
-// diffReport classifies one staged upload: store diff counts plus parse-time
-// quarantine notes folded into the same per-entity numbers.
-func (m *Migration) diffReport(ctx context.Context, uploadID uuid.UUID, parseNotes []QuarantineNote) (UploadReportView, error) {
-	watermark, _, err := m.db.Watermark(ctx)
-	if err != nil {
-		return UploadReportView{}, errs.Internal(err)
-	}
-	diffs, err := m.db.DiffBundle(ctx, uploadID, watermark)
-	if err != nil {
-		return UploadReportView{}, errs.Internal(err)
-	}
-	samples, err := m.db.QuarantineSamples(ctx, uploadID, watermark, 50)
-	if err != nil {
-		return UploadReportView{}, errs.Internal(err)
-	}
-	parseCounts := map[string]int64{}
-	quarantine := make([]QuarantineView, 0, len(samples)+len(parseNotes))
-	for _, n := range parseNotes {
-		parseCounts[n.Entity]++
-		quarantine = append(quarantine, QuarantineView{Entity: n.Entity, Key: n.Key, Reason: n.Reason})
-	}
-	for _, s := range samples {
-		quarantine = append(quarantine, QuarantineView{Entity: s.Entity, Key: s.Key, Reason: s.Reason})
-	}
-	entities := make([]EntityDiffView, 0, len(diffs))
-	for _, d := range diffs {
-		extra := parseCounts[d.Entity]
-		entities = append(entities, EntityDiffView{
-			Entity:      d.Entity,
-			Total:       d.Total + extra,
-			New:         d.New,
-			Changed:     d.Changed,
-			Conflict:    d.Conflict,
-			Quarantined: d.Quarantined + extra,
-		})
-	}
-	return UploadReportView{UploadID: uploadID.String(), Entities: entities, Quarantine: quarantine}, nil
-}
-
-func (m *Migration) stagedExists(ctx context.Context, uploadID uuid.UUID) (bool, error) {
-	var sb strings.Builder
-	sb.WriteString("select ")
-	for i, sp := range store.BundleSpecs {
-		if i > 0 {
-			sb.WriteString(" or ")
-		}
-		fmt.Fprintf(&sb, "exists(select 1 from mig2.%s where upload_id = $1)", sp.Table)
-	}
-	var ok bool
-	err := m.db.Pool().QueryRow(ctx, sb.String(), uploadID).Scan(&ok)
-	return ok, err
-}
-
-// --- upload: apply ------------------------------------------------------------
-
-// ApplyBundle applies one staged upload (all entities, FK order, one tx per
-// entity) and records it as an import batch of kind 'bundle' + audit. It is
-// safe to re-run: every statement is an idempotent upsert/insert-or-ignore.
+// ApplyBundle applies one staged upload and records it as an import batch.
 func (m *Migration) ApplyBundle(ctx context.Context, uploadID uuid.UUID, actor domain.User) (ApplyResultView, error) {
-	exists, err := m.stagedExists(ctx, uploadID)
-	if err != nil {
-		return ApplyResultView{}, errs.Internal(err)
-	}
-	if !exists {
-		return ApplyResultView{}, errs.Conflict("That upload is no longer staged (it may have expired). Upload the bundle again.")
-	}
-	watermark, _, err := m.db.Watermark(ctx)
-	if err != nil {
-		return ApplyResultView{}, errs.Internal(err)
-	}
-	results, err := m.db.ApplyBundle(ctx, uploadID, watermark, false)
-	if err != nil {
-		return ApplyResultView{}, errs.Internal(err)
-	}
-	return m.finishApply(ctx, uploadID, results, actor.ID, true, ActMigrationUpload)
+	return m.backend.ApplyBundle(ctx, uploadID, actor)
 }
 
-// finishApply records an apply outcome (batch + audits) and cleans staging
-// when every entity succeeded. bundle=true writes an import_batches row.
-func (m *Migration) finishApply(ctx context.Context, uploadID uuid.UUID, results []store.ApplyEntityResult, actorID uuid.UUID, bundle bool, action string) (ApplyResultView, error) {
-	view := ApplyResultView{Entities: []ApplyEntityView{}, Failures: []string{}}
-	totalRows, succeeded := 0, 0
-	var failures []store.ImportFailure
-	for _, r := range results {
-		failed := r.Err != ""
-		view.Entities = append(view.Entities, ApplyEntityView{Entity: r.Entity, Applied: r.Applied, Failed: failed})
-		totalRows += int(r.Applied)
-		if failed {
-			msg := r.Entity + ": apply failed"
-			view.Failures = append(view.Failures, msg)
-			failures = append(failures, store.ImportFailure{Row: 0, Message: msg})
-		} else {
-			succeeded += int(r.Applied)
-		}
-	}
-	status := "completed"
-	if len(failures) > 0 {
-		status = "failed"
-	}
-	dctx, cancel := detachedCtx(ctx)
-	defer cancel()
-	var batchID int64
-	if bundle {
-		id, err := m.imports.Start(dctx, m.db.Pool(), "bundle", "bundle-"+uploadID.String()[:8]+".zip", totalRows, &actorID)
-		if err != nil {
-			return ApplyResultView{}, errs.Internal(err)
-		}
-		batchID = id
-		view.BatchID = id
-	}
-	err := m.db.InTx(dctx, func(tx pgx.Tx) error {
-		if bundle {
-			if err := m.imports.Finish(dctx, tx, batchID, totalRows, succeeded, failures, status); err != nil {
-				return err
-			}
-			if err := note(dctx, tx, &actorID, ActImport, "import", fmt.Sprint(batchID), nil,
-				map[string]any{"kind": "bundle", "succeeded": succeeded, "failed": len(failures), "status": status}); err != nil {
-				return err
-			}
-		}
-		return note(dctx, tx, &actorID, action, "migration", uploadID.String(), nil,
-			map[string]any{"batch_id": batchID, "succeeded": succeeded, "failed": len(failures), "status": status})
-	})
-	if err != nil {
-		return ApplyResultView{}, errs.Internal(err)
-	}
-	if len(failures) == 0 {
-		if err := m.db.DeleteStaged(ctx, uploadID); err != nil {
-			// Staging ages out on the next stage anyway; a failed sweep is
-			// not an apply failure.
-			_ = err
-		}
-	}
-	return view, nil
+// StartSync starts a legacy delta sync job.
+func (m *Migration) StartSync(ctx context.Context, actorID uuid.UUID) (int64, error) {
+	return m.backend.StartSync(ctx, actorID)
 }
 
-// --- jobs ---------------------------------------------------------------------
+// StartFullSync starts a full-sync rebuild job.
+func (m *Migration) StartFullSync(ctx context.Context, actorID uuid.UUID) (int64, error) {
+	return m.backend.StartFullSync(ctx, actorID)
+}
+
+// GetSyncJob reads one sync job for the page's poll.
+func (m *Migration) GetSyncJob(ctx context.Context, id int64) (SyncJobView, error) {
+	return m.backend.GetSyncJob(ctx, id)
+}
+
+// ApplySync applies a completed sync's safe entities.
+func (m *Migration) ApplySync(ctx context.Context, jobID int64, actorID uuid.UUID) (ApplyResultView, error) {
+	return m.backend.ApplySync(ctx, jobID, actorID)
+}
 
 // Jobs returns the merged history and whether sync is configured.
 func (m *Migration) Jobs(ctx context.Context, limit int) ([]JobHistoryView, bool, error) {
-	rows, err := m.db.JobHistory(ctx, limit)
-	if err != nil {
-		return nil, false, errs.Internal(err)
-	}
-	out := make([]JobHistoryView, 0, len(rows))
-	for _, r := range rows {
-		summary := r.Summary
-		if r.Report != nil && (r.Kind == "sync" || r.Kind == "export" || r.Kind == "fullsync") {
-			var rep SyncReportView
-			if err := json.Unmarshal(r.Report, &rep); err == nil && len(rep.Entities) > 0 {
-				summary = summariseReport(r.Kind, rep)
-			}
-		}
-		out = append(out, JobHistoryView{Kind: r.Kind, ID: r.ID, Status: r.Status, ActorName: r.ActorName, At: r.At, Summary: summary})
-	}
-	return out, m.SyncConfigured(), nil
+	return m.backend.Jobs(ctx, limit)
 }
 
-func summariseReport(kind string, rep SyncReportView) string {
-	var total, nw, changed, conflict, quar int64
-	for _, e := range rep.Entities {
-		total += e.Total
-		nw += e.New
-		changed += e.Changed
-		conflict += e.Conflict
-		quar += e.Quarantined
-	}
-	if kind == "export" {
-		return fmt.Sprintf("%d rows exported", total)
-	}
-	if rep.Summary != "" {
-		return rep.Summary
-	}
-	base := fmt.Sprintf("%d new, %d changed, %d conflict, %d quarantined", nw, changed, conflict, quar)
-	if rep.Harvest != nil {
-		base += fmt.Sprintf(" · harvest %ds · %d requests · %d cache hits", rep.Harvest.ElapsedSeconds, rep.Harvest.Requests, rep.Harvest.CacheHits)
-	}
-	return base
+// SyncConfigured reports whether legacy credentials are complete.
+func (m *Migration) SyncConfigured() bool {
+	return m.backend.SyncConfigured()
 }
 
-// legacyCacheDir is the shared fast-harvest cache lake (doc 10 FR-4):
-// details + media persist here across jobs, under DATA_DIR.
-func (m *Migration) legacyCacheDir() string {
-	base := m.cfg.DataDir
-	if base == "" {
-		base = "./migration-lake"
-	}
-	return filepath.Join(base, "legacy-cache")
-}
-
-// syncLakeDir is the per-job lake directory (doc 09 OD-D).
-func (m *Migration) syncLakeDir(jobKey string) string {
-	base := m.cfg.DataDir
-	if base == "" {
-		base = "./migration-lake"
-	}
-	return filepath.Join(base, jobKey)
+// FullSyncConfigured reports whether a rebuild target database is set.
+func (m *Migration) FullSyncConfigured() bool {
+	return m.backend.FullSyncConfigured()
 }

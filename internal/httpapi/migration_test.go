@@ -6,17 +6,17 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/warwick/checkin/internal/config"
+	"github.com/warwick/checkin/internal/legacy"
 	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
+	"github.com/warwick/checkin/internal/testdb"
 )
 
 // Migration endpoints are administrator-only (doc 09 FR-1/NFR-2): an admin
@@ -24,15 +24,7 @@ import (
 // before any bundle code runs. Needs TEST_DATABASE_URL like the CSRF suite.
 
 func TestMigrationExportPermissionAndHeaders(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
-	pool, err := pgxpool.New(context.Background(), dsn)
-	if err != nil {
-		t.Fatalf("pool: %v", err)
-	}
-	defer pool.Close()
+	pool := testdb.Open(t)
 	ctx := context.Background()
 
 	mkUser := func(role, email string) (string, string) {
@@ -58,7 +50,7 @@ func TestMigrationExportPermissionAndHeaders(t *testing.T) {
 	auth := service.NewAuth(store.NewUsers(pool), cfg.SessionIdleTTL, cfg.SessionMaxTTL)
 	srv := New(Deps{
 		Config: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: db, Auth: auth,
-		Migration: service.NewMigration(db, service.MigrationConfig{Bangkok: loc}),
+		Migration: service.NewMigration(legacy.New(db, service.MigrationConfig{Bangkok: loc})),
 		Started:   time.Now(),
 	})
 	router := srv.Router()
@@ -100,7 +92,7 @@ func TestMigrationExportPermissionAndHeaders(t *testing.T) {
 	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
 		t.Fatalf("cache-control = %q, want no-store (bundle carries PII)", cc)
 	}
-	if _, _, _, err := service.ParseBundleZip(rec.Body.Bytes()); err != nil {
+	if _, _, _, err := legacy.ParseBundleZip(rec.Body.Bytes()); err != nil {
 		t.Fatalf("exported bundle does not parse: %v", err)
 	}
 

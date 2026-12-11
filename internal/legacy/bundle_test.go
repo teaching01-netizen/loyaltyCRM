@@ -1,4 +1,4 @@
-package service
+package legacy
 
 import (
 	"archive/zip"
@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
 )
 
@@ -22,7 +23,7 @@ func tinyBundleFiles() map[string][][]string {
 
 func TestBundleRoundTripAndDeterminism(t *testing.T) {
 	gen := time.Date(2026, 1, 5, 2, 0, 0, 0, time.UTC)
-	rng := BundleRange{From: "2026-01-05", To: "2026-01-05", TZ: "Asia/Bangkok"}
+	rng := service.BundleRange{From: "2026-01-05", To: "2026-01-05", TZ: "Asia/Bangkok"}
 	a, manA, err := BuildBundleZip(tinyBundleFiles(), gen, rng)
 	if err != nil {
 		t.Fatal(err)
@@ -34,7 +35,7 @@ func TestBundleRoundTripAndDeterminism(t *testing.T) {
 	if !bytes.Equal(a, b) {
 		t.Fatal("same inputs must rebuild byte-identical bundles")
 	}
-	if manA.SchemaVersion != BundleSchemaVersion || manB.GeneratedAt != manA.GeneratedAt {
+	if manA.SchemaVersion != service.BundleSchemaVersion || manB.GeneratedAt != manA.GeneratedAt {
 		t.Fatalf("manifest mismatch: %+v vs %+v", manA, manB)
 	}
 	files, _, notes, err := ParseBundleZip(a)
@@ -116,7 +117,7 @@ func unzipEntries(t *testing.T, data []byte) (map[string][]byte, []string) {
 
 func TestBundleTamperedFileRejected(t *testing.T) {
 	gen := time.Date(2026, 1, 5, 2, 0, 0, 0, time.UTC)
-	data, _, err := BuildBundleZip(tinyBundleFiles(), gen, BundleRange{From: "2026-01-05", To: "2026-01-05", TZ: "Asia/Bangkok"})
+	data, _, err := BuildBundleZip(tinyBundleFiles(), gen, service.BundleRange{From: "2026-01-05", To: "2026-01-05", TZ: "Asia/Bangkok"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +130,7 @@ func TestBundleTamperedFileRejected(t *testing.T) {
 
 func TestBundleTraversalAndVersionRejected(t *testing.T) {
 	gen := time.Date(2026, 1, 5, 2, 0, 0, 0, time.UTC)
-	data, _, err := BuildBundleZip(tinyBundleFiles(), gen, BundleRange{From: "2026-01-05", To: "2026-01-05", TZ: "Asia/Bangkok"})
+	data, _, err := BuildBundleZip(tinyBundleFiles(), gen, service.BundleRange{From: "2026-01-05", To: "2026-01-05", TZ: "Asia/Bangkok"})
 	if err != nil {
 		t.Fatal(err)
 	}

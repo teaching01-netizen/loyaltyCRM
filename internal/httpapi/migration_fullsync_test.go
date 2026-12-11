@@ -6,31 +6,23 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/warwick/checkin/internal/config"
+	"github.com/warwick/checkin/internal/legacy"
 	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
+	"github.com/warwick/checkin/internal/testdb"
 )
 
 // Doc 10 appendix A handler gates: full-sync is administrator-only and
 // answers 503 (not a job) while legacy or the rebuild target is unset.
 func TestMigrationFullSyncGates(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
-	pool, err := pgxpool.New(context.Background(), dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	mkUser := func(role string) (string, string) {
 		hash, err := service.HashPassword("test-password-123")
@@ -53,10 +45,10 @@ func TestMigrationFullSyncGates(t *testing.T) {
 	auth := service.NewAuth(store.NewUsers(pool), cfg.SessionIdleTTL, cfg.SessionMaxTTL)
 	// Legacy configured (fake values, never dialled: the target check
 	// fires first), rebuild target unset.
-	mig := service.NewMigration(db, service.MigrationConfig{
+	mig := service.NewMigration(legacy.New(db, service.MigrationConfig{
 		OldSiteBaseURL: "http://127.0.0.1:1", OldSiteUsername: "a@test.local",
 		OldSitePassword: "secret", Bangkok: loc,
-	})
+	}))
 	srv := New(Deps{
 		Config: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: db, Auth: auth,
 		Migration: mig, Started: time.Now(),

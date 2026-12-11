@@ -1,4 +1,4 @@
-package service
+package legacy
 
 import (
 	"archive/zip"
@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
 )
 
@@ -91,6 +92,37 @@ type transformer struct {
 	courseByName    map[string][]map[string]any
 	roleNameByID    map[string]string
 	roleIDByName    map[string]int64
+
+	now              func() time.Time
+	staffNameByGuid  map[string]string
+	staffGuidByName  map[string][]string
+	enrollFiles      []string
+	wcodePrefix      *regexp.Regexp
+	movements        []movement
+	sessionsByCourse map[int64][]map[string]any
+	rosterBySession  map[int64]*rosterData
+	campCreated      map[int64]time.Time
+	enrollByStudent  map[string]map[int64]bool
+	courseLinkCamps  map[int64]map[int64]string
+	ledgerMeta       []ledgerMetaEntry
+	sessionDates     map[int64][]time.Time
+}
+
+type rosterData struct {
+	courseID int64
+	session  map[string]any
+	rows     []map[string]any
+}
+
+type ledgerMetaEntry struct {
+	guid string
+	sid  int64
+	dt   *time.Time
+}
+
+func (t *transformer) validCamp(id int64) bool {
+	_, ok := t.campByID[id]
+	return ok
 }
 
 type campRowData struct {
@@ -472,7 +504,7 @@ func seqOf(name string, fallback int) int {
 
 // transformLake runs the full transform over one lake directory and returns a
 // deterministic hash of the derived outputs (the sync watermark fingerprint).
-func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (string, error) {
+func (m *Legacy) transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (string, error) {
 	if bkk == nil {
 		bkk = time.UTC
 	}
@@ -480,7 +512,7 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 		return "", err
 	}
 	t := &transformer{
-		lake: lakeDir, bkk: bkk,
+		lake: lakeDir, bkk: bkk, now: m.now,
 		lists: map[string][]map[string]any{}, details: map[string]*detailRecord{},
 		notes: map[string]int{}, out: map[string]*emitter{},
 		stuByGuid: map[string]map[string]any{}, stuGuidByWcode: map[string]string{},
@@ -499,12 +531,8 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 	studentsL := t.lists["students"]
 	coursesL := t.lists["courses"]
 	campaignsL := t.lists["campaigns"]
-	balancesL := t.lists["balances"]
-	rewardsL := t.lists["rewards"]
-	redemptionsL := t.lists["redemptions"]
 	staffL := t.lists["staff"]
 	rolesL := t.lists["roles"]
-	attL := t.lists["attendanceCourses"]
 
 	for _, r := range studentsL {
 		t.stuByGuid[rowStr(r, "StudentGuid")] = r
@@ -532,19 +560,46 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 		t.roleNameByID[rowStr(r, "ID")] = rowStr(r, "ROLE_NAME")
 		t.roleIDByName[rowStr(r, "ROLE_NAME")] = int64(rowInt(r, "ID", 0))
 	}
-	staffNameByGuid := map[string]string{}
-	staffGuidByName := map[string][]string{}
+	t.staffNameByGuid = map[string]string{}
+	t.staffGuidByName = map[string][]string{}
 	for _, r := range staffL {
 		d := t.det("staff", rowStr(r, "ADMIN_ID"))
 		if d != nil {
 			n := fval(d, "FULL_NAME", "")
-			staffNameByGuid[rowStr(r, "ADMIN_ID")] = n
+			t.staffNameByGuid[rowStr(r, "ADMIN_ID")] = n
 			if n != "" {
-				staffGuidByName[n] = append(staffGuidByName[n], rowStr(r, "ADMIN_ID"))
+				t.staffGuidByName[n] = append(t.staffGuidByName[n], rowStr(r, "ADMIN_ID"))
 			}
 		}
 	}
+	m.transformRoles(t)
+	m.transformUsers(t)
+	m.transformCampaigns(t)
+	m.transformStudents(t)
+	m.transformCourses(t)
+	m.transformRewards(t)
+	m.transformRedemptions(t)
+	m.transformEnrollments(t)
+	if err := m.loadMovementIndexes(t); err != nil {
+		return "", err
+	}
+	m.transformSyntheticCampaigns(t)
+	m.buildCourseLinks(t)
+	if err := m.transformLedger(ctx, t); err != nil {
+		return "", err
+	}
+	m.transformSessions(t)
+	m.transformCheckins(t)
+	m.transformExpectedBalances(t)
+	return m.writeDerived(t, lakeDir)
+}
 
+func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (string, error) {
+	return (&Legacy{now: time.Now}).transformLake(ctx, lakeDir, bkk)
+}
+
+func (m *Legacy) transformRoles(t *transformer) {
+	rolesL := t.lists["roles"]
 	// 7.1 roles
 	rw := t.writer("roles.csv", []string{"id", "name", "permissions", "created_at", "updated_at", "created_by_email", "updated_by_email"})
 	for _, r := range rolesL {
@@ -572,10 +627,13 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 			}
 		}
 		rw.emit([]string{rowStr(r, "ID"), rowStr(r, "ROLE_NAME"), "{" + strings.Join(names, ",") + "}",
-			fmtDt(parseDt(r["CREATE_DATE"], bkk)), fmtDt(parseDt(r["UPDATE_DATE"], bkk)),
+			fmtDt(parseDt(r["CREATE_DATE"], t.bkk)), fmtDt(parseDt(r["UPDATE_DATE"], t.bkk)),
 			orEmptyStr(r["CREATE_BY"]), orEmptyStr(r["UPDATE_BY"])})
 	}
 
+}
+func (m *Legacy) transformUsers(t *transformer) {
+	staffL := t.lists["staff"]
 	// 7.2 staff -> users
 	uw := t.writer("users.csv", []string{"id", "email", "full_name", "password_hash", "role_id", "is_active", "created_at", "created_by", "updated_at", "updated_by"})
 	for _, r := range staffL {
@@ -621,10 +679,13 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 			roleStr = strconv.Itoa(roleID)
 		}
 		uw.emit([]string{guid, strings.ToLower(rowStr(r, "EMAIL")), full, "", roleStr, boolStr(active),
-			fmtDt(parseDt(r["CREATE_DATE"], bkk)), t.staffGuidByMail[strings.ToLower(orEmptyStr(r["CREATE_BY"]))],
-			fmtDt(parseDt(r["UPDATE_DATE"], bkk)), t.staffGuidByMail[strings.ToLower(orEmptyStr(r["UPDATE_BY"]))]})
+			fmtDt(parseDt(r["CREATE_DATE"], t.bkk)), t.staffGuidByMail[strings.ToLower(orEmptyStr(r["CREATE_BY"]))],
+			fmtDt(parseDt(r["UPDATE_DATE"], t.bkk)), t.staffGuidByMail[strings.ToLower(orEmptyStr(r["UPDATE_BY"]))]})
 	}
 
+}
+func (m *Legacy) transformCampaigns(t *transformer) {
+	campaignsL := t.lists["campaigns"]
 	// 7.4 campaigns
 	cw := t.writer("campaigns.csv", []string{"id", "code", "name", "kind", "points", "limit_per_student", "is_active", "created_at", "created_by", "updated_at", "updated_by"})
 	for _, r := range campaignsL {
@@ -657,13 +718,13 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 			}
 			createdBy = fval(d, "CREATE_BY", "")
 			updatedBy = fval(d, "UPDATE_BY", "")
-			createdAt = fmtDt(parseDt(fval(d, "CREATE_DATE", ""), bkk))
+			createdAt = fmtDt(parseDt(fval(d, "CREATE_DATE", ""), t.bkk))
 			if createdAt == "" {
-				createdAt = fmtDt(parseDt(r["CREATE_DATE"], bkk))
+				createdAt = fmtDt(parseDt(r["CREATE_DATE"], t.bkk))
 			}
-			updatedAt = fmtDt(parseDt(fval(d, "UPDATE_DATE", ""), bkk))
+			updatedAt = fmtDt(parseDt(fval(d, "UPDATE_DATE", ""), t.bkk))
 			if updatedAt == "" {
-				updatedAt = fmtDt(parseDt(r["UPDATE_DATE"], bkk))
+				updatedAt = fmtDt(parseDt(r["UPDATE_DATE"], t.bkk))
 			}
 			code = fval(d, "CAMPAIGN_CODE", "")
 			if code == "" {
@@ -709,6 +770,9 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 		cw.emit([]string{id, code, name, kind, strconv.Itoa(pts), limStr, boolStr(isActive), createdAt, cb, updatedAt, ub})
 	}
 
+}
+func (m *Legacy) transformStudents(t *transformer) {
+	studentsL := t.lists["students"]
 	// 7.3 students
 	sw := t.writer("students.csv", []string{"id", "wcode", "first_name_en", "last_name_en", "nickname", "school", "phone", "parent_phone", "avatar_url", "image_file_id", "is_active", "terminated_at", "expires_at", "created_at"})
 	wcodeReLocal := regexp.MustCompile(`^W\d{6}$`)
@@ -751,9 +815,12 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 			t.phoneOrNone(phoneRaw, "students", guid, "phone"),
 			t.phoneOrNone(ppRaw, "students", guid, "parent_phone"),
 			"", fval(d, "IMAGE_FILE_ID", ""), boolStr(truthy(r["IsActive"])), "",
-			fmtDt(parseDt(r["ExpireDate"], bkk)), fmtDt(parseDt(fval(d, "CREATE_DATE", ""), bkk))})
+			fmtDt(parseDt(r["ExpireDate"], t.bkk)), fmtDt(parseDt(fval(d, "CREATE_DATE", ""), t.bkk))})
 	}
 
+}
+func (m *Legacy) transformCourses(t *transformer) {
+	coursesL := t.lists["courses"]
 	// 7.5 courses + links
 	crw := t.writer("courses.csv", []string{"id", "name", "detail", "image_url", "image_file_id", "teacher_id", "starts_on", "ends_on", "is_active", "limit_participation_points", "created_at", "created_by", "updated_at", "updated_by"})
 	clw := t.writer("course_campaigns.csv", []string{"course_id", "campaign_id", "purpose"})
@@ -790,13 +857,13 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 			statusActive = rowInt(r, "StatusInt", 0) == 1
 		}
 		isActive := statusActive && !isDel
-		starts := parseDateOnly(r["Start"], bkk)
+		starts := parseDateOnly(r["Start"], t.bkk)
 		if starts == "" {
-			starts = parseDateOnly(fval(d, "START_DATE", ""), bkk)
+			starts = parseDateOnly(fval(d, "START_DATE", ""), t.bkk)
 		}
-		ends := parseDateOnly(r["End"], bkk)
+		ends := parseDateOnly(r["End"], t.bkk)
 		if ends == "" {
-			ends = parseDateOnly(fval(d, "END_DATE", ""), bkk)
+			ends = parseDateOnly(fval(d, "END_DATE", ""), t.bkk)
 		}
 		if starts == "" || ends == "" {
 			t.quar("courses", cid, "missing-dates", fmt.Sprintf("start=%v end=%v", r["Start"], r["End"]))
@@ -823,8 +890,8 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 		}
 		crw.emit([]string{cid, name, fval(d, "COURSE_DETAIL", ""), "", fval(d, "IMAGE_ID", ""), teacher,
 			starts, ends, boolStr(isActive), limStr,
-			fmtDt(parseDt(fval(d, "CREATE_DATE", ""), bkk)), cb,
-			fmtDt(parseDt(fval(d, "UPDATE_DATE", ""), bkk)), ub})
+			fmtDt(parseDt(fval(d, "CREATE_DATE", ""), t.bkk)), cb,
+			fmtDt(parseDt(fval(d, "UPDATE_DATE", ""), t.bkk)), ub})
 		seen := map[string]bool{}
 		for _, e := range []struct{ purpose, key string }{{"enrollment", "enroll"}, {"attendance", "Attend"}, {"other", "other"}} {
 			if js == nil {
@@ -854,6 +921,9 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 		}
 	}
 
+}
+func (m *Legacy) transformRewards(t *transformer) {
+	rewardsL := t.lists["rewards"]
 	// 7.8 rewards
 	rww := t.writer("rewards.csv", []string{"id", "name", "description", "image_url", "image_file_id", "points", "starts_on", "ends_on", "is_active", "ordering", "created_at"})
 	for _, r := range rewardsL {
@@ -876,13 +946,13 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 			t.quar("rewards", rid, "points-not-positive", fmt.Sprintf("PointRedeem=%v", r["PointRedeem"]))
 			continue
 		}
-		starts := parseDateOnly(r["StartDate"], bkk)
+		starts := parseDateOnly(r["StartDate"], t.bkk)
 		if starts == "" && d != nil {
-			starts = parseDateOnly(fval(d, "START_DATE", ""), bkk)
+			starts = parseDateOnly(fval(d, "START_DATE", ""), t.bkk)
 		}
-		ends := parseDateOnly(r["EndDate"], bkk)
+		ends := parseDateOnly(r["EndDate"], t.bkk)
 		if ends == "" && d != nil {
-			ends = parseDateOnly(fval(d, "END_DATE", ""), bkk)
+			ends = parseDateOnly(fval(d, "END_DATE", ""), t.bkk)
 		}
 		if starts == "" || ends == "" {
 			t.quar("rewards", rid, "missing-dates", fmt.Sprintf("%v..%v", r["StartDate"], r["EndDate"]))
@@ -920,6 +990,10 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 		rww.emit([]string{rid, name, desc, "", imgID, strconv.Itoa(pts), starts, ends, boolStr(isActive), strconv.Itoa(ordering), ""})
 	}
 
+}
+func (m *Legacy) transformRedemptions(t *transformer) {
+	redemptionsL := t.lists["redemptions"]
+	rewardsL := t.lists["rewards"]
 	// redemptions
 	rdw := t.writer("redemptions.csv", []string{"id", "student_id", "reward_id", "points", "status", "reason", "created_at", "resolved_at", "resolved_by"})
 	validRewards := map[int64]bool{}
@@ -948,7 +1022,7 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 			t.quar("redemptions", rid, "unknown-status", rowStr(r, "Status"))
 			continue
 		}
-		created := parseDt(r["RedemptionDate"], bkk)
+		created := parseDt(r["RedemptionDate"], t.bkk)
 		resolved := ""
 		if st != "awaiting" {
 			resolved = fmtDt(created)
@@ -956,6 +1030,8 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 		rdw.emit([]string{rid, guid, rowStr(r, "RewardID"), rowStr(r, "RedemptionPoint"), st, orEmptyStr(r["Reason"]), fmtDt(created), resolved, ""})
 	}
 
+}
+func (m *Legacy) transformEnrollments(t *transformer) {
 	// enrollments (details/enrollments/*.json)
 	enw := t.writer("enrollments.csv", []string{"course_id", "student_id", "enrolled_at", "enrolled_by"})
 	type enrollBest struct {
@@ -963,10 +1039,10 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 		by string
 	}
 	best := map[string]*enrollBest{}
-	enrollFiles, _ := gopath.Glob(gopath.Join(lakeDir, "details", "enrollments", "*.json"))
-	sort.Strings(enrollFiles)
-	wcodePrefix := regexp.MustCompile(`^(W\d{6})\s*-`)
-	for _, f := range enrollFiles {
+	t.enrollFiles, _ = gopath.Glob(gopath.Join(t.lake, "details", "enrollments", "*.json"))
+	sort.Strings(t.enrollFiles)
+	t.wcodePrefix = regexp.MustCompile(`^(W\d{6})\s*-`)
+	for _, f := range t.enrollFiles {
 		data, err := os.ReadFile(f)
 		if err != nil {
 			continue
@@ -991,7 +1067,7 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 			cid = n
 		}
 		for _, row := range rec.Rows {
-			m := wcodePrefix.FindStringSubmatch(row.Name)
+			m := t.wcodePrefix.FindStringSubmatch(row.Name)
 			if m == nil {
 				t.quar("enrollments", strconv.Itoa(cid), "wcode-parse", row.Name)
 				continue
@@ -1002,12 +1078,12 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 				continue
 			}
 			by := ""
-			if lst := staffGuidByName[row.AdminName]; len(lst) == 1 {
+			if lst := t.staffGuidByName[row.AdminName]; len(lst) == 1 {
 				by = lst[0]
 			} else {
 				t.note("enrollment_by_unresolved")
 			}
-			dt := parseDt(row.Date, bkk)
+			dt := parseDt(row.Date, t.bkk)
 			key := fmt.Sprintf("%d:%s", cid, guid)
 			if cur, ok := best[key]; ok {
 				t.note("enrollments_deduped")
@@ -1036,13 +1112,16 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 		enw.emit([]string{parts[0], parts[1], fmtDt(best[k].dt), best[k].by})
 	}
 
+}
+func (m *Legacy) loadMovementIndexes(t *transformer) error {
 	// movements + sessions/rosters indexes
-	movements, err := loadMovements(gopath.Join(lakeDir, "movements", "movements.xlsx"), bkk)
+	var err error
+	t.movements, err = loadMovements(gopath.Join(t.lake, "movements", "movements.xlsx"), t.bkk)
 	if err != nil {
-		return "", err
+		return err
 	}
-	sessionsByCourse := map[int64][]map[string]any{}
-	sessFiles, _ := gopath.Glob(gopath.Join(lakeDir, "details", "sessions", "*.json"))
+	t.sessionsByCourse = map[int64][]map[string]any{}
+	sessFiles, _ := gopath.Glob(gopath.Join(t.lake, "details", "sessions", "*.json"))
 	sort.Strings(sessFiles)
 	for _, f := range sessFiles {
 		data, err := os.ReadFile(f)
@@ -1054,16 +1133,11 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 			Rows     []map[string]any `json:"rows"`
 		}
 		if json.Unmarshal(data, &rec) == nil {
-			sessionsByCourse[int64(rec.CourseID)] = rec.Rows
+			t.sessionsByCourse[int64(rec.CourseID)] = rec.Rows
 		}
 	}
-	type rosterData struct {
-		courseID int64
-		session  map[string]any
-		rows     []map[string]any
-	}
-	rosterBySession := map[int64]*rosterData{}
-	rostFiles, _ := gopath.Glob(gopath.Join(lakeDir, "details", "rosters", "*.json"))
+	t.rosterBySession = map[int64]*rosterData{}
+	rostFiles, _ := gopath.Glob(gopath.Join(t.lake, "details", "rosters", "*.json"))
 	sort.Strings(rostFiles)
 	for _, f := range rostFiles {
 		data, err := os.ReadFile(f)
@@ -1079,19 +1153,22 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 			continue
 		}
 		sid := int64(rowInt(rec.Session, "dID", 0))
-		rosterBySession[sid] = &rosterData{int64(rec.CourseID), rec.Session, rec.Rows}
+		t.rosterBySession[sid] = &rosterData{int64(rec.CourseID), rec.Session, rec.Rows}
 	}
 
 	// campaign creation dates (for name resolution tie-breaks)
-	campCreated := map[int64]time.Time{}
+	t.campCreated = map[int64]time.Time{}
 	for id, c := range t.campByID {
 		if d := t.det("campaigns", strconv.FormatInt(id, 10)); d != nil {
-			if cd := parseDt(fval(d, "CREATE_DATE", ""), bkk); cd != nil {
-				campCreated[c.ID] = *cd
+			if cd := parseDt(fval(d, "CREATE_DATE", ""), t.bkk); cd != nil {
+				t.campCreated[c.ID] = *cd
 			}
 		}
 	}
-
+	return nil
+}
+func (m *Legacy) transformSyntheticCampaigns(t *transformer) {
+	cw := t.out["campaigns.csv"] // emitter created by transformCampaigns; writer() replaces, never appends
 	// synthetic campaigns from movement evidence (python: >=100 rows)
 	type campStat struct {
 		n       int
@@ -1099,7 +1176,7 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 		minDt   *time.Time
 	}
 	stats := map[string]*campStat{}
-	for _, mv := range movements {
+	for _, mv := range t.movements {
 		nm := mv.Campaign
 		if nm == "" || nm == "-" {
 			continue
@@ -1157,9 +1234,11 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 		nextCampID++
 	}
 
+}
+func (m *Legacy) buildCourseLinks(t *transformer) {
 	// enroll-by-student + course link campaigns
-	enrollByStudent := map[string]map[int64]bool{}
-	for _, f := range enrollFiles {
+	t.enrollByStudent = map[string]map[int64]bool{}
+	for _, f := range t.enrollFiles {
 		data, err := os.ReadFile(f)
 		if err != nil {
 			continue
@@ -1178,18 +1257,18 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 			cid = *rec.CourseID
 		}
 		for _, row := range rec.Rows {
-			m := wcodePrefix.FindStringSubmatch(row.Name)
+			m := t.wcodePrefix.FindStringSubmatch(row.Name)
 			if m != nil {
 				if guid, ok := t.stuGuidByWcode[m[1]]; ok {
-					if enrollByStudent[guid] == nil {
-						enrollByStudent[guid] = map[int64]bool{}
+					if t.enrollByStudent[guid] == nil {
+						t.enrollByStudent[guid] = map[int64]bool{}
 					}
-					enrollByStudent[guid][int64(cid)] = true
+					t.enrollByStudent[guid][int64(cid)] = true
 				}
 			}
 		}
 	}
-	courseLinkCamps := map[int64]map[int64]string{}
+	t.courseLinkCamps = map[int64]map[int64]string{}
 	for cid := range t.courseByID {
 		d := t.det("courses", strconv.FormatInt(cid, 10))
 		if d == nil {
@@ -1205,171 +1284,161 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 				im, _ := item.(map[string]any)
 				camp := toIntAny(im["id"], 0)
 				if camp != 0 {
-					if courseLinkCamps[cid] == nil {
-						courseLinkCamps[cid] = map[int64]string{}
+					if t.courseLinkCamps[cid] == nil {
+						t.courseLinkCamps[cid] = map[int64]string{}
 					}
-					courseLinkCamps[cid][int64(camp)] = e.purpose
+					t.courseLinkCamps[cid][int64(camp)] = e.purpose
 				}
 			}
 		}
 	}
 
-	resolveByName := func(name string, hint int, hasHint bool, whenDt *time.Time) *campRowData {
-		cands := t.campByName[name]
-		if len(cands) == 1 {
-			return cands[0]
-		}
-		if len(cands) > 1 && hasHint {
-			var f []*campRowData
-			for _, c := range cands {
-				if c.Point == hint {
-					f = append(f, c)
-				}
-			}
-			if len(f) == 1 {
-				return f[0]
+}
+func (m *Legacy) resolveByName(t *transformer, name string, hint int, hasHint bool, whenDt *time.Time) *campRowData {
+
+	cands := t.campByName[name]
+	if len(cands) == 1 {
+		return cands[0]
+	}
+	if len(cands) > 1 && hasHint {
+		var f []*campRowData
+		for _, c := range cands {
+			if c.Point == hint {
+				f = append(f, c)
 			}
 		}
-		if len(cands) > 1 && whenDt != nil && len(campCreated) > 0 {
-			var dated []*campRowData
-			for _, c := range cands {
-				if _, ok := campCreated[c.ID]; ok {
-					dated = append(dated, c)
+		if len(f) == 1 {
+			return f[0]
+		}
+	}
+	if len(cands) > 1 && whenDt != nil && len(t.campCreated) > 0 {
+		var dated []*campRowData
+		for _, c := range cands {
+			if _, ok := t.campCreated[c.ID]; ok {
+				dated = append(dated, c)
+			}
+		}
+		if len(dated) > 0 {
+			var eligible []*campRowData
+			for _, c := range dated {
+				if !t.campCreated[c.ID].After(*whenDt) {
+					eligible = append(eligible, c)
 				}
 			}
-			if len(dated) > 0 {
-				var eligible []*campRowData
-				for _, c := range dated {
-					if !campCreated[c.ID].After(*whenDt) {
-						eligible = append(eligible, c)
-					}
-				}
-				pool := eligible
-				if len(pool) == 0 {
-					pool = dated
-					best := pool[0]
-					for _, c := range pool[1:] {
-						if campCreated[c.ID].Before(campCreated[best.ID]) {
-							best = c
-						}
-					}
-					return best
-				}
+			pool := eligible
+			if len(pool) == 0 {
+				pool = dated
 				best := pool[0]
 				for _, c := range pool[1:] {
-					if campCreated[c.ID].After(campCreated[best.ID]) {
+					if t.campCreated[c.ID].Before(t.campCreated[best.ID]) {
 						best = c
 					}
 				}
 				return best
 			}
-		}
-		return nil
-	}
-	resolveClassSession := func(mv movement, guid string) (map[string]any, int64, bool) {
-		type cand struct {
-			sess map[string]any
-			cid  int64
-		}
-		var cands []cand
-		for _, c := range t.courseByName[mv.Course] {
-			cid := int64(rowInt(c, "ID", 0))
-			for _, srow := range sessionsByCourse[cid] {
-				if rowStr(srow, "dName") != mv.Campaign {
-					continue
+			best := pool[0]
+			for _, c := range pool[1:] {
+				if t.campCreated[c.ID].After(t.campCreated[best.ID]) {
+					best = c
 				}
-				if rost, ok := rosterBySession[int64(rowInt(srow, "dID", 0))]; ok {
-					for _, x := range rost.rows {
-						if rowStr(x, "StudentID") == guid {
-							cands = append(cands, cand{srow, cid})
-							break
-						}
+			}
+			return best
+		}
+	}
+	return nil
+}
+func (m *Legacy) resolveClassSession(t *transformer, mv movement, guid string) (map[string]any, int64, bool) {
+
+	type cand struct {
+		sess map[string]any
+		cid  int64
+	}
+	var cands []cand
+	for _, c := range t.courseByName[mv.Course] {
+		cid := int64(rowInt(c, "ID", 0))
+		for _, srow := range t.sessionsByCourse[cid] {
+			if rowStr(srow, "dName") != mv.Campaign {
+				continue
+			}
+			if rost, ok := t.rosterBySession[int64(rowInt(srow, "dID", 0))]; ok {
+				for _, x := range rost.rows {
+					if rowStr(x, "StudentID") == guid {
+						cands = append(cands, cand{srow, cid})
+						break
 					}
 				}
 			}
 		}
-		if len(cands) == 1 {
-			return cands[0].sess, cands[0].cid, true
-		}
-		return nil, 0, false
 	}
-	resolveCourseCampaign := func(mv movement, guid string) (int64, *campRowData, bool) {
-		type pair struct {
-			cid int64
-			c   *campRowData
-		}
-		var pairs []pair
-		for _, c := range t.courseByName[mv.Course] {
-			cid := int64(rowInt(c, "ID", 0))
-			for campID := range courseLinkCamps[cid] {
-				if crow, ok := t.campByID[campID]; ok && crow.Name == mv.Campaign {
-					pairs = append(pairs, pair{cid, crow})
-				}
+	if len(cands) == 1 {
+		return cands[0].sess, cands[0].cid, true
+	}
+	return nil, 0, false
+}
+func (m *Legacy) resolveCourseCampaign(t *transformer, mv movement, guid string) (int64, *campRowData, bool) {
+
+	type pair struct {
+		cid int64
+		c   *campRowData
+	}
+	var pairs []pair
+	for _, c := range t.courseByName[mv.Course] {
+		cid := int64(rowInt(c, "ID", 0))
+		for campID := range t.courseLinkCamps[cid] {
+			if crow, ok := t.campByID[campID]; ok && crow.Name == mv.Campaign {
+				pairs = append(pairs, pair{cid, crow})
 			}
 		}
-		if len(pairs) == 0 {
-			rc := resolveByName(mv.Campaign, mv.Points, true, mv.Dt)
-			if rc == nil {
-				return 0, nil, false
-			}
-			cs := t.courseByName[mv.Course]
-			if len(cs) == 1 {
-				return int64(rowInt(cs[0], "ID", 0)), rc, true
-			}
-			for _, c := range cs {
-				cid := int64(rowInt(c, "ID", 0))
-				if enrollByStudent[guid][cid] {
-					return cid, rc, true
-				}
-			}
-			// python counts enrolled matches; >1 stays unresolved
-			var enrolled []map[string]any
-			for _, c := range cs {
-				if enrollByStudent[guid][int64(rowInt(c, "ID", 0))] {
-					enrolled = append(enrolled, c)
-				}
-			}
-			if len(enrolled) == 1 {
-				return int64(rowInt(enrolled[0], "ID", 0)), rc, true
-			}
+	}
+	if len(pairs) == 0 {
+		rc := m.resolveByName(t, mv.Campaign, mv.Points, true, mv.Dt)
+		if rc == nil {
 			return 0, nil, false
 		}
-		if len(pairs) == 1 {
-			return pairs[0].cid, pairs[0].c, true
+		cs := t.courseByName[mv.Course]
+		if len(cs) == 1 {
+			return int64(rowInt(cs[0], "ID", 0)), rc, true
 		}
-		var enrolled []pair
-		for _, p := range pairs {
-			if enrollByStudent[guid][p.cid] {
-				enrolled = append(enrolled, p)
+		for _, c := range cs {
+			cid := int64(rowInt(c, "ID", 0))
+			if t.enrollByStudent[guid][cid] {
+				return cid, rc, true
+			}
+		}
+		// python counts enrolled matches; >1 stays unresolved
+		var enrolled []map[string]any
+		for _, c := range cs {
+			if t.enrollByStudent[guid][int64(rowInt(c, "ID", 0))] {
+				enrolled = append(enrolled, c)
 			}
 		}
 		if len(enrolled) == 1 {
-			return enrolled[0].cid, enrolled[0].c, true
+			return int64(rowInt(enrolled[0], "ID", 0)), rc, true
 		}
 		return 0, nil, false
 	}
-
+	if len(pairs) == 1 {
+		return pairs[0].cid, pairs[0].c, true
+	}
+	var enrolled []pair
+	for _, p := range pairs {
+		if t.enrollByStudent[guid][p.cid] {
+			enrolled = append(enrolled, p)
+		}
+	}
+	if len(enrolled) == 1 {
+		return enrolled[0].cid, enrolled[0].c, true
+	}
+	return 0, nil, false
+}
+func (m *Legacy) transformLedger(ctx context.Context, t *transformer) error {
 	// ledger classification
 	lw := t.writer("points_ledger.csv", []string{"student_id", "points", "origin", "campaign_id", "course_id", "session_id", "reward_id", "redemption_id", "description", "campaign_limit", "actor_id", "created_at"})
-	type ledgerRow struct {
-		fields []string
-	}
 	var ledgerOut [][]string
-	type meta struct {
-		guid string
-		sid  int64
-		dt   *time.Time
-	}
-	var ledgerMeta []meta
 	limit1Seen := map[string]bool{}
-	validCamp := func(id int64) bool {
-		_, ok := t.campByID[id]
-		return ok
-	}
-	_ = validCamp
-	for _, mv := range movements {
+	for _, mv := range t.movements {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return err
 		}
 		guid := t.stuGuidByWcode[mv.StudentID]
 		if guid == "" {
@@ -1398,7 +1467,7 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 				}
 			}
 			if mv.Campaign != "-" && mv.Campaign != "" {
-				if rc := resolveByName(mv.Campaign, mv.Points, true, mv.Dt); rc != nil {
+				if rc := m.resolveByName(t, mv.Campaign, mv.Points, true, mv.Dt); rc != nil {
 					setCamp(rc.ID)
 				}
 			}
@@ -1406,17 +1475,17 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 			continue
 		}
 		if courseName != "-" && courseName != "" {
-			srow, cid, ok := resolveClassSession(mv, guid)
-			if ok && validCamp(int64(rowInt(srow, "dCampaingID", 0))) {
+			srow, cid, ok := m.resolveClassSession(t, mv, guid)
+			if ok && t.validCamp(int64(rowInt(srow, "dCampaingID", 0))) {
 				setOrigin("class")
 				setCourse(cid)
 				setSession(int64(rowInt(srow, "dID", 0)))
 				setCamp(int64(rowInt(srow, "dCampaingID", 0)))
 				ledgerOut = append(ledgerOut, r)
-				ledgerMeta = append(ledgerMeta, meta{guid, int64(rowInt(srow, "dID", 0)), mv.Dt})
+				t.ledgerMeta = append(t.ledgerMeta, ledgerMetaEntry{guid, int64(rowInt(srow, "dID", 0)), mv.Dt})
 				continue
 			}
-			cid2, crow, ok2 := resolveCourseCampaign(mv, guid)
+			cid2, crow, ok2 := m.resolveCourseCampaign(t, mv, guid)
 			if ok2 && crow != nil {
 				setOrigin("adjustment")
 				setCourse(cid2)
@@ -1428,7 +1497,7 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 			t.quar("points_ledger", mv.StudentID, "class-unresolved", fmt.Sprintf("%s|%s|pts=%d", courseName, mv.Campaign, mv.Points))
 			continue
 		}
-		rc := resolveByName(mv.Campaign, mv.Points, true, mv.Dt)
+		rc := m.resolveByName(t, mv.Campaign, mv.Points, true, mv.Dt)
 		if rc == nil {
 			t.quar("points_ledger", mv.StudentID, "campaign-unresolved", mv.Campaign)
 			continue
@@ -1488,33 +1557,34 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 			lw.emit(r)
 		}
 	}
-
+	return nil
+}
+func (m *Legacy) transformSessions(t *transformer) {
 	// sessions final
 	sew := t.writer("attendance_sessions.csv", []string{"id", "course_id", "campaign_id", "seq", "name", "starts_at", "ends_at", "status"})
-	sessionDates := map[int64][]time.Time{}
-	for _, m := range ledgerMeta {
+	t.sessionDates = map[int64][]time.Time{}
+	for _, m := range t.ledgerMeta {
 		if m.dt != nil {
-			sessionDates[m.sid] = append(sessionDates[m.sid], *m.dt)
+			t.sessionDates[m.sid] = append(t.sessionDates[m.sid], *m.dt)
 		}
 	}
 	// attendanceCourses list is only used as the session source list in
-	// python via details files; _ = attL kept for parity of inputs.
-	_ = attL
-	sessCourseIDs := make([]int, 0, len(sessionsByCourse))
-	for cid := range sessionsByCourse {
+	// python via details files (kept for input parity; not read here).
+	sessCourseIDs := make([]int, 0, len(t.sessionsByCourse))
+	for cid := range t.sessionsByCourse {
 		sessCourseIDs = append(sessCourseIDs, int(cid))
 	}
 	sort.Ints(sessCourseIDs)
 	for _, cid := range sessCourseIDs {
-		for idx, srow := range sessionsByCourse[int64(cid)] {
+		for idx, srow := range t.sessionsByCourse[int64(cid)] {
 			sid := int64(rowInt(srow, "dID", 0))
 			campID := int64(rowInt(srow, "dCampaingID", 0))
-			if !validCamp(campID) {
+			if !t.validCamp(campID) {
 				t.quar("attendance_sessions", strconv.FormatInt(sid, 10), "campaign-missing", fmt.Sprintf("course=%d camp=%d", cid, campID))
 				continue
 			}
 			anyCheckin := false
-			if rost, ok := rosterBySession[sid]; ok {
+			if rost, ok := t.rosterBySession[sid]; ok {
 				for _, rr := range rost.rows {
 					if truthy(rr["StudentCheckIn"]) {
 						anyCheckin = true
@@ -1522,7 +1592,7 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 					}
 				}
 			}
-			dates := sessionDates[sid]
+			dates := t.sessionDates[sid]
 			status := "scheduled"
 			if orEmptyStr(srow["dStatus"]) == "Finished" || anyCheckin || len(dates) > 0 {
 				status = "closed"
@@ -1545,22 +1615,24 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 		}
 	}
 
+}
+func (m *Legacy) transformCheckins(t *transformer) {
 	// checkins
 	ckw := t.writer("checkins.csv", []string{"session_id", "student_id", "checked_in_at", "source", "qr_rotation", "actor_id", "note"})
 	ledgerDateBySS := map[string]*time.Time{}
-	for _, m := range ledgerMeta {
+	for _, m := range t.ledgerMeta {
 		if m.dt != nil {
 			d := *m.dt
 			ledgerDateBySS[fmt.Sprintf("%d:%s", m.sid, m.guid)] = &d
 		}
 	}
-	rostSids := make([]int64, 0, len(rosterBySession))
-	for sid := range rosterBySession {
+	rostSids := make([]int64, 0, len(t.rosterBySession))
+	for sid := range t.rosterBySession {
 		rostSids = append(rostSids, sid)
 	}
 	sort.Slice(rostSids, func(i, j int) bool { return rostSids[i] < rostSids[j] })
 	for _, sid := range rostSids {
-		rost := rosterBySession[sid]
+		rost := t.rosterBySession[sid]
 		course, hasCourse := t.courseByID[rost.courseID]
 		for _, rrow := range rost.rows {
 			if !truthy(rrow["StudentCheckIn"]) {
@@ -1572,9 +1644,9 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 				continue
 			}
 			dt := ledgerDateBySS[fmt.Sprintf("%d:%s", sid, guid)]
-			if dt == nil && len(sessionDates[sid]) > 0 {
-				mn := sessionDates[sid][0]
-				for _, d := range sessionDates[sid][1:] {
+			if dt == nil && len(t.sessionDates[sid]) > 0 {
+				mn := t.sessionDates[sid][0]
+				for _, d := range t.sessionDates[sid][1:] {
 					if d.Before(mn) {
 						mn = d
 					}
@@ -1582,16 +1654,19 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 				dt = &mn
 			}
 			if dt == nil && hasCourse {
-				dt = parseDt(course["Start"], bkk)
+				dt = parseDt(course["Start"], t.bkk)
 			}
 			ckw.emit([]string{strconv.FormatInt(sid, 10), guid, fmtDt(dt), "import", "", "", ""})
 		}
 	}
 
+}
+func (m *Legacy) transformExpectedBalances(t *transformer) {
+	balancesL := t.lists["balances"]
 	// expected balances
 	ebw := t.writer("expected_balances.csv", []string{"student_id", "wcode", "old_current_point", "sum_movements"})
 	movByWcode := map[string]int{}
-	for _, mv := range movements {
+	for _, mv := range t.movements {
 		movByWcode[mv.StudentID] += mv.Points
 	}
 	for _, b := range balancesL {
@@ -1602,6 +1677,8 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 		ebw.emit([]string{sid, orEmptyStr(b["StudentID"]), rowStr(b, "CurrentPoint"), strconv.Itoa(movByWcode[orEmptyStr(b["StudentID"])])})
 	}
 
+}
+func (m *Legacy) writeDerived(t *transformer, lakeDir string) (string, error) {
 	// write derived + quarantine + manifest; hash derived bytes in fixed order
 	derivedDir := gopath.Join(lakeDir, "derived")
 	if err := mkdirAll0700(derivedDir); err != nil {
@@ -1639,7 +1716,7 @@ func transformLake(ctx context.Context, lakeDir string, bkk *time.Location) (str
 		qcounts[q.Entity+":"+q.Reason]++
 	}
 	manifest := map[string]any{
-		"generated_at":     time.Now().UTC().Format(time.RFC3339),
+		"generated_at":     t.now().UTC().Format(time.RFC3339),
 		"counts":           counts,
 		"quarantine_total": len(t.quarantine),
 		"quarantine_by":    qcounts,
@@ -1675,7 +1752,7 @@ func validUUID(s string) bool {
 // stageDerivedDir converts one derived folder into bundle-shaped rows,
 // validates them with the bundle validators (invalid rows become quarantine
 // notes, never staged), and stages the rest under uploadID.
-func stageDerivedDir(ctx context.Context, db *store.Store, uploadID uuid.UUID, derivedDir string) ([]QuarantineNote, error) {
+func stageDerivedDir(ctx context.Context, db *store.Store, uploadID uuid.UUID, derivedDir string) ([]service.QuarantineNote, error) {
 	read := func(file string) (map[string]int, [][]string) {
 		f, err := os.Open(gopath.Join(derivedDir, file))
 		if err != nil {
@@ -1726,7 +1803,7 @@ func stageDerivedDir(ctx context.Context, db *store.Store, uploadID uuid.UUID, d
 		return ""
 	}
 	files := map[string][][]string{}
-	var notes []QuarantineNote
+	var notes []service.QuarantineNote
 	stage := func(entity, derivedFile string, transform func(idx map[string]int, row []string, i int) []string) {
 		idx, rows := read(derivedFile)
 		sp := specByEntity[entity]
