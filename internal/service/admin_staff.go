@@ -49,14 +49,14 @@ type AdminStaff struct {
 
 // StaffView is a staff row as the admin table shows it.
 type StaffView struct {
-	ID          uuid.UUID
-	Email       string
-	FullName    string
-	RoleID      int64
-	RoleName    string
-	Permissions []domain.Permission
-	IsActive    bool
-	CreatedAt   time.Time
+	ID          uuid.UUID           `json:"user_id"`
+	Email       string              `json:"email"`
+	FullName    string              `json:"full_name"`
+	RoleID      int64               `json:"role_id"`
+	RoleName    string              `json:"role"`
+	Permissions []domain.Permission `json:"permissions"`
+	IsActive    bool                `json:"is_active"`
+	CreatedAt   time.Time           `json:"created_at"`
 }
 
 // Staff lists accounts.

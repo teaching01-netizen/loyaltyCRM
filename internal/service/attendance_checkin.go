@@ -37,9 +37,9 @@ type CheckInOutcome struct {
 
 // AwardedPoints is the points moment on the student surface.
 type AwardedPoints struct {
-	Awarded      int32
-	Balance      int32
-	CampaignName string
+	Awarded      int32  `json:"awarded"`
+	Balance      int32  `json:"balance"`
+	CampaignName string `json:"campaign_name"`
 }
 
 // ByToken verifies a QR token and records the check-in for a W-code.

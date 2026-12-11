@@ -76,15 +76,15 @@ func NewStudent(students studentStudents, rewards studentRewards, attend student
 
 // Class is one class as one student sees it.
 type Class struct {
-	SessionID    int64
-	SessionName  string
-	CourseID     int64
-	CourseName   string
-	Status       string
-	StartsAt     *time.Time
-	Points       int32
-	CheckedIn    bool
-	PointsEarned int32
+	SessionID    int64      `json:"session_id"`
+	SessionName  string     `json:"session_name"`
+	CourseID     int64      `json:"course_id"`
+	CourseName   string     `json:"course_name"`
+	Status       string     `json:"status"`
+	StartsAt     *time.Time `json:"starts_at,omitempty"`
+	Points       int32      `json:"points"`
+	CheckedIn    bool       `json:"checked_in"`
+	PointsEarned int32      `json:"points_earned"`
 }
 
 // Home is the student's own page when they are signed in: who they are, their
@@ -115,19 +115,19 @@ type HomeCourse struct {
 
 // HomeAttendance is one countable session's state for this student.
 type HomeAttendance struct {
-	Seq   int16
-	State string // attended | missed | upcoming | live
+	Seq   int16  `json:"seq"`
+	State string `json:"state"` // attended | missed | upcoming | live
 }
 
 // HomeNext is the earliest live-or-upcoming session of a course.
 type HomeNext struct {
-	SessionID   int64
-	Seq         int16
-	SessionName string
-	StartsAt    *time.Time
-	Points      int32
-	Status      string
-	CheckedIn   bool
+	SessionID   int64      `json:"session_id"`
+	Seq         int16      `json:"seq"`
+	SessionName string     `json:"session_name"`
+	StartsAt    *time.Time `json:"starts_at,omitempty"`
+	Points      int32      `json:"points"`
+	Status      string     `json:"status"`
+	CheckedIn   bool       `json:"checked_in"`
 }
 
 // Home returns the signed-in student's classes, live first.
@@ -260,15 +260,15 @@ func nextIsEarlier(cand *HomeNext, _ int16, current *HomeNext) bool {
 // sees it on the course page: every status, past and future, because the
 // page's job is the whole term, not only what can be checked into now.
 type CourseDetailSession struct {
-	SessionID    int64
-	Seq          int16
-	SessionName  string
-	Status       string
-	StartsAt     *time.Time
-	EndsAt       *time.Time
-	Points       int32
-	CheckedIn    bool
-	PointsEarned int32
+	SessionID    int64      `json:"session_id"`
+	Seq          int16      `json:"seq"`
+	SessionName  string     `json:"session_name"`
+	Status       string     `json:"status"`
+	StartsAt     *time.Time `json:"starts_at,omitempty"`
+	EndsAt       *time.Time `json:"ends_at,omitempty"`
+	Points       int32      `json:"points"`
+	CheckedIn    bool       `json:"checked_in"`
+	PointsEarned int32      `json:"points_earned"`
 }
 
 // CourseProgress is the term so far, counted here once so every screen
@@ -276,10 +276,10 @@ type CourseDetailSession struct {
 // that has passed) and not cancelled; upcoming is everything not held and
 // not cancelled.
 type CourseProgress struct {
-	Attended     int32
-	Held         int32
-	PointsEarned int32
-	Upcoming     int32
+	Attended     int32 `json:"attended"`
+	Held         int32 `json:"held"`
+	PointsEarned int32 `json:"points_earned"`
+	Upcoming     int32 `json:"upcoming"`
 }
 
 // CourseDetail is one enrolled course with its sessions and its progress.
@@ -448,14 +448,14 @@ type BagRowView struct {
 
 // SessionState is this student in this class.
 type SessionState struct {
-	SessionID    int64
-	SessionName  string
-	CourseID     int64
-	CourseName   string
-	CheckedIn    bool
-	CheckedInAt  *time.Time
-	Source       string
-	PointsEarned int32
+	SessionID    int64      `json:"session_id"`
+	SessionName  string     `json:"session_name"`
+	CourseID     int64      `json:"course_id"`
+	CourseName   string     `json:"course_name"`
+	CheckedIn    bool       `json:"checked_in"`
+	CheckedInAt  *time.Time `json:"checked_in_at,omitempty"`
+	Source       string     `json:"source,omitempty"`
+	PointsEarned int32      `json:"points_earned"`
 }
 
 // Me returns the student's own profile. session is the class the scan token

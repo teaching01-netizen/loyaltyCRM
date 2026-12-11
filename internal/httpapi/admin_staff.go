@@ -31,7 +31,7 @@ func (s *Server) handleStaff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, staffListResponse{Staff: toStaffRows(staff), Roles: toRoles(roles)})
+	writeJSON(w, http.StatusOK, staffListResponse{Staff: staff, Roles: roles})
 }
 
 type createStaffRequest struct {
@@ -202,7 +202,7 @@ func (s *Server) handleCampaignAwards(w http.ResponseWriter, r *http.Request) {
 		out.Add(raw, err)
 	}
 
-	writeJSON(w, http.StatusOK, campaignAwardResponse{Awarded: out.Done, Failed: toBulkFailures(out.Failed)})
+	writeJSON(w, http.StatusOK, campaignAwardResponse{Awarded: out.Done, Failed: out.Failed})
 }
 
 // ---------------------------------------------------------------------------
@@ -217,7 +217,7 @@ func (s *Server) handleRoles(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, roleListResponse{
-		Roles:          toRoles(roles),
+		Roles:          roles,
 		AllPermissions: domain.AllPermissions,
 	})
 }
@@ -246,7 +246,7 @@ func (s *Server) handleUpdateRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toRole(role))
+	writeJSON(w, http.StatusOK, role)
 }
 
 type createRoleRequest struct {
@@ -266,7 +266,7 @@ func (s *Server) handleCreateRole(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toRole(role))
+	writeJSON(w, http.StatusCreated, role)
 }
 
 func (s *Server) handleDeleteRole(w http.ResponseWriter, r *http.Request) {

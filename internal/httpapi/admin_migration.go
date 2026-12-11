@@ -97,7 +97,7 @@ func (s *Server) handleMigrationUpload(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toMigrationUpload(report))
+	writeJSON(w, http.StatusCreated, report)
 }
 
 func (s *Server) handleMigrationApply(w http.ResponseWriter, r *http.Request) {
@@ -112,7 +112,7 @@ func (s *Server) handleMigrationApply(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toMigrationApply(res))
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleMigrationSyncStart(w http.ResponseWriter, r *http.Request) {
@@ -161,7 +161,7 @@ func (s *Server) handleMigrationSyncApply(w http.ResponseWriter, r *http.Request
 		writeProblem(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toMigrationApply(res))
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleMigrationJobs(w http.ResponseWriter, r *http.Request) {

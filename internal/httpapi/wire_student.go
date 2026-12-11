@@ -62,40 +62,13 @@ type bagRow struct {
 	Reason       string                  `json:"reason"`
 }
 
-type sessionStateRow struct {
-	SessionID    int64      `json:"session_id"`
-	SessionName  string     `json:"session_name"`
-	CourseID     int64      `json:"course_id"`
-	CourseName   string     `json:"course_name"`
-	CheckedIn    bool       `json:"checked_in"`
-	CheckedInAt  *time.Time `json:"checked_in_at,omitempty"`
-	Source       string     `json:"source,omitempty"`
-	PointsEarned int32      `json:"points_earned"`
-}
-
-func toSessionState(s *service.SessionState) *sessionStateRow {
-	if s == nil {
-		return nil
-	}
-	return &sessionStateRow{
-		SessionID:    s.SessionID,
-		SessionName:  s.SessionName,
-		CourseID:     s.CourseID,
-		CourseName:   s.CourseName,
-		CheckedIn:    s.CheckedIn,
-		CheckedInAt:  s.CheckedInAt,
-		Source:       s.Source,
-		PointsEarned: s.PointsEarned,
-	}
-}
-
 type profileResponse struct {
-	Student studentRow       `json:"student"`
-	Months  []string         `json:"months"`
-	Month   string           `json:"month"`
-	Entries []ledgerRow      `json:"entries"`
-	Bag     []bagRow         `json:"bag"`
-	You     *sessionStateRow `json:"you"`
+	Student studentRow            `json:"student"`
+	Months  []string              `json:"months"`
+	Month   string                `json:"month"`
+	Entries []ledgerRow           `json:"entries"`
+	Bag     []bagRow              `json:"bag"`
+	You     *service.SessionState `json:"you"`
 	// The school's pickup words, from operator config (see config.Load).
 	// Empty when unset: the bag then asks the student to ask at the office
 	// rather than printing hours nobody confirmed.
@@ -121,79 +94,42 @@ func toProfile(p service.Profile, collectionPlace, collectionHours string) profi
 		Month:           p.Month,
 		Entries:         toLedgerRows(p.Entries),
 		Bag:             bag,
-		You:             toSessionState(p.You),
+		You:             p.You,
 		CollectionPlace: collectionPlace,
 		CollectionHours: collectionHours,
 	}
 }
 
-type classRow struct {
-	SessionID    int64      `json:"session_id"`
-	SessionName  string     `json:"session_name"`
-	CourseID     int64      `json:"course_id"`
-	CourseName   string     `json:"course_name"`
-	Status       string     `json:"status"`
-	StartsAt     *time.Time `json:"starts_at,omitempty"`
-	Points       int32      `json:"points"`
-	CheckedIn    bool       `json:"checked_in"`
-	PointsEarned int32      `json:"points_earned"`
-}
-
 type homeResponse struct {
 	Student studentRow      `json:"student"`
-	Classes []classRow      `json:"classes"`
+	Classes []service.Class `json:"classes"`
 	Courses []homeCourseRow `json:"courses"`
 }
 
 type homeCourseRow struct {
-	CourseID     int64               `json:"course_id"`
-	CourseName   string              `json:"course_name"`
-	TeacherName  string              `json:"teacher_name"`
-	StartsOn     string              `json:"starts_on"`
-	EndsOn       string              `json:"ends_on"`
-	Attended     int32               `json:"attended"`
-	Held         int32               `json:"held"`
-	Upcoming     int32               `json:"upcoming"`
-	PointsEarned int32               `json:"points_earned"`
-	Attendance   []homeAttendanceRow `json:"attendance"`
-	Next         *homeNextRow        `json:"next"`
-}
-
-type homeAttendanceRow struct {
-	Seq   int16  `json:"seq"`
-	State string `json:"state"`
-}
-
-type homeNextRow struct {
-	SessionID   int64      `json:"session_id"`
-	Seq         int16      `json:"seq"`
-	SessionName string     `json:"session_name"`
-	StartsAt    *time.Time `json:"starts_at,omitempty"`
-	Points      int32      `json:"points"`
-	Status      string     `json:"status"`
-	CheckedIn   bool       `json:"checked_in"`
+	CourseID     int64                    `json:"course_id"`
+	CourseName   string                   `json:"course_name"`
+	TeacherName  string                   `json:"teacher_name"`
+	StartsOn     string                   `json:"starts_on"`
+	EndsOn       string                   `json:"ends_on"`
+	Attended     int32                    `json:"attended"`
+	Held         int32                    `json:"held"`
+	Upcoming     int32                    `json:"upcoming"`
+	PointsEarned int32                    `json:"points_earned"`
+	Attendance   []service.HomeAttendance `json:"attendance"`
+	Next         *service.HomeNext        `json:"next"`
 }
 
 func toHome(h service.Home) homeResponse {
-	classes := make([]classRow, 0, len(h.Classes))
-	for _, c := range h.Classes {
-		classes = append(classes, classRow{
-			SessionID:    c.SessionID,
-			SessionName:  c.SessionName,
-			CourseID:     c.CourseID,
-			CourseName:   c.CourseName,
-			Status:       c.Status,
-			StartsAt:     c.StartsAt,
-			Points:       c.Points,
-			CheckedIn:    c.CheckedIn,
-			PointsEarned: c.PointsEarned,
-		})
+	classes := h.Classes
+	if classes == nil {
+		classes = []service.Class{}
 	}
 	courses := make([]homeCourseRow, 0, len(h.Courses))
 	for _, c := range h.Courses {
-		att := make([]homeAttendanceRow, 0, len(c.Attendance))
-		for _, a := range c.Attendance {
-			att = append(att, homeAttendanceRow{Seq: a.Seq, State: a.State})
+		att := c.Attendance
+		if att == nil {
+			att = []service.HomeAttendance{}
 		}
 		row := homeCourseRow{
 			CourseID: c.CourseID, CourseName: c.CourseName, TeacherName: c.TeacherName,
@@ -201,23 +137,10 @@ func toHome(h service.Home) homeResponse {
 			Attended: c.Attended, Held: c.Held, Upcoming: c.Upcoming,
 			PointsEarned: c.PointsEarned, Attendance: att,
 		}
-		if c.Next != nil {
-			row.Next = &homeNextRow{
-				SessionID: c.Next.SessionID, Seq: c.Next.Seq, SessionName: c.Next.SessionName,
-				StartsAt: c.Next.StartsAt, Points: c.Next.Points,
-				Status: c.Next.Status, CheckedIn: c.Next.CheckedIn,
-			}
-		}
+		row.Next = c.Next
 		courses = append(courses, row)
 	}
 	return homeResponse{Student: toStudentRow(h.Student), Classes: classes, Courses: courses}
-}
-
-type studentCourseProgressRow struct {
-	Attended     int32 `json:"attended"`
-	Held         int32 `json:"held"`
-	PointsEarned int32 `json:"points_earned"`
-	Upcoming     int32 `json:"upcoming"`
 }
 
 type studentCourseDetailCourseRow struct {
@@ -230,38 +153,16 @@ type studentCourseDetailCourseRow struct {
 	ImageURL    string `json:"image_url"`
 }
 
-type studentCourseDetailSessionRow struct {
-	SessionID    int64      `json:"session_id"`
-	Seq          int16      `json:"seq"`
-	SessionName  string     `json:"session_name"`
-	Status       string     `json:"status"`
-	StartsAt     *time.Time `json:"starts_at,omitempty"`
-	EndsAt       *time.Time `json:"ends_at,omitempty"`
-	Points       int32      `json:"points"`
-	CheckedIn    bool       `json:"checked_in"`
-	PointsEarned int32      `json:"points_earned"`
-}
-
 type studentCourseDetailResponse struct {
-	Course   studentCourseDetailCourseRow    `json:"course"`
-	Progress studentCourseProgressRow        `json:"progress"`
-	Sessions []studentCourseDetailSessionRow `json:"sessions"`
+	Course   studentCourseDetailCourseRow  `json:"course"`
+	Progress service.CourseProgress        `json:"progress"`
+	Sessions []service.CourseDetailSession `json:"sessions"`
 }
 
 func toStudentCourseDetail(d service.CourseDetail) studentCourseDetailResponse {
-	sessions := make([]studentCourseDetailSessionRow, 0, len(d.Sessions))
-	for _, sess := range d.Sessions {
-		sessions = append(sessions, studentCourseDetailSessionRow{
-			SessionID:    sess.SessionID,
-			Seq:          sess.Seq,
-			SessionName:  sess.SessionName,
-			Status:       sess.Status,
-			StartsAt:     sess.StartsAt,
-			EndsAt:       sess.EndsAt,
-			Points:       sess.Points,
-			CheckedIn:    sess.CheckedIn,
-			PointsEarned: sess.PointsEarned,
-		})
+	sessions := d.Sessions
+	if sessions == nil {
+		sessions = []service.CourseDetailSession{}
 	}
 	return studentCourseDetailResponse{
 		Course: studentCourseDetailCourseRow{
@@ -273,12 +174,7 @@ func toStudentCourseDetail(d service.CourseDetail) studentCourseDetailResponse {
 			Detail:      d.Course.Detail,
 			ImageURL:    d.Course.ImageURL,
 		},
-		Progress: studentCourseProgressRow{
-			Attended:     d.Progress.Attended,
-			Held:         d.Progress.Held,
-			PointsEarned: d.Progress.PointsEarned,
-			Upcoming:     d.Progress.Upcoming,
-		},
+		Progress: d.Progress,
 		Sessions: sessions,
 	}
 }
@@ -291,17 +187,11 @@ type checkInInfoResponse struct {
 	Student     *studentRow `json:"student"`
 }
 
-type checkInPoints struct {
-	Awarded      int32  `json:"awarded"`
-	Balance      int32  `json:"balance"`
-	CampaignName string `json:"campaign_name"`
-}
-
 type publicCheckInResponse struct {
-	CheckedIn bool           `json:"checked_in"`
-	Already   bool           `json:"already"`
-	Student   checkInStudent `json:"student"`
-	Points    *checkInPoints `json:"points"`
+	CheckedIn bool                   `json:"checked_in"`
+	Already   bool                   `json:"already"`
+	Student   checkInStudent         `json:"student"`
+	Points    *service.AwardedPoints `json:"points"`
 }
 
 // toPublicCheckIn is the answer to a scan. The points are the campaign's and
@@ -316,16 +206,10 @@ func toPublicCheckIn(outcome service.CheckInOutcome) publicCheckInResponse {
 			FullName: outcome.Student.DisplayName(),
 		},
 	}
-	if outcome.Points != nil {
-		out.Points = &checkInPoints{
-			Awarded:      outcome.Points.Awarded,
-			Balance:      outcome.Points.Balance,
-			CampaignName: outcome.Points.CampaignName,
-		}
-	}
+	out.Points = outcome.Points
 	return out
 }
 
 type campaignListResponse struct {
-	Campaigns []campaignResponse `json:"campaigns"`
+	Campaigns []domain.Campaign `json:"campaigns"`
 }

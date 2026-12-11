@@ -118,28 +118,14 @@ func nextCursor(rows []service.QueueRow) *int64 {
 // A bulk failure is one row that did not move, whichever bulk action it came
 // from: a redemption, a student, an imported row. One shape, one key, one
 // sentence under the row it belongs to.
-type bulkFailure struct {
-	ID     string `json:"id"`
-	Code   string `json:"code"`
-	Detail string `json:"detail"`
-}
-
-func toBulkFailures(failed []service.BulkFailure) []bulkFailure {
-	out := make([]bulkFailure, 0, len(failed))
-	for _, f := range failed {
-		out = append(out, bulkFailure{ID: f.ID, Code: f.Code, Detail: f.Detail})
-	}
-	return out
-}
-
 type deliverResponse struct {
-	Delivered []string      `json:"delivered"`
-	Failed    []bulkFailure `json:"failed"`
+	Delivered []string              `json:"delivered"`
+	Failed    []service.BulkFailure `json:"failed"`
 }
 
 type campaignAwardResponse struct {
-	Awarded []string      `json:"awarded"`
-	Failed  []bulkFailure `json:"failed"`
+	Awarded []string              `json:"awarded"`
+	Failed  []service.BulkFailure `json:"failed"`
 }
 
 // --- Created rows ---------------------------------------------------------
@@ -165,7 +151,7 @@ type createdStaff struct {
 }
 
 type enrolledResponse struct {
-	Added         int           `json:"added"`
-	Awarded       int           `json:"awarded"`
-	AwardFailures []bulkFailure `json:"award_failures"`
+	Added         int                   `json:"added"`
+	Awarded       int                   `json:"awarded"`
+	AwardFailures []service.BulkFailure `json:"award_failures"`
 }

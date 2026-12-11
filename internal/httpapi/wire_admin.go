@@ -70,60 +70,14 @@ func jsonOrNil(raw []byte) any {
 
 // --- Roles and staff ------------------------------------------------------
 
-type roleResponse struct {
-	RoleID      int64               `json:"role_id"`
-	Name        string              `json:"name"`
-	Permissions []domain.Permission `json:"permissions"`
-}
-
-func toRole(role domain.Role) roleResponse {
-	return roleResponse{RoleID: role.ID, Name: role.Name, Permissions: role.Permissions}
-}
-
-func toRoles(roles []domain.Role) []roleResponse {
-	out := make([]roleResponse, 0, len(roles))
-	for _, role := range roles {
-		out = append(out, toRole(role))
-	}
-	return out
-}
-
 type roleListResponse struct {
-	Roles          []roleResponse      `json:"roles"`
+	Roles          []domain.Role       `json:"roles"`
 	AllPermissions []domain.Permission `json:"all_permissions"`
 }
 
-type staffRow struct {
-	UserID      uuid.UUID           `json:"user_id"`
-	Email       string              `json:"email"`
-	FullName    string              `json:"full_name"`
-	RoleID      int64               `json:"role_id"`
-	Role        string              `json:"role"`
-	Permissions []domain.Permission `json:"permissions"`
-	IsActive    bool                `json:"is_active"`
-	CreatedAt   time.Time           `json:"created_at"`
-}
-
-func toStaffRows(rows []service.StaffView) []staffRow {
-	out := make([]staffRow, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, staffRow{
-			UserID:      row.ID,
-			Email:       row.Email,
-			FullName:    row.FullName,
-			RoleID:      row.RoleID,
-			Role:        row.RoleName,
-			Permissions: row.Permissions,
-			IsActive:    row.IsActive,
-			CreatedAt:   row.CreatedAt,
-		})
-	}
-	return out
-}
-
 type staffListResponse struct {
-	Staff []staffRow     `json:"staff"`
-	Roles []roleResponse `json:"roles"`
+	Staff []service.StaffView `json:"staff"`
+	Roles []domain.Role       `json:"roles"`
 }
 
 // --- Sessions -------------------------------------------------------------

@@ -21,18 +21,8 @@ type sessionResponse struct {
 	EndsAt      *time.Time           `json:"ends_at,omitempty"`
 	Enrolled    int32                `json:"enrolled"`
 	CheckedIn   int32                `json:"checked_in"`
-	Campaign    campaignResponse     `json:"campaign"`
+	Campaign    domain.Campaign      `json:"campaign"`
 	LimitPoints *int32               `json:"limit_participation_points,omitempty"`
-}
-
-type campaignResponse struct {
-	CampaignID      int64               `json:"campaign_id"`
-	Code            string              `json:"code,omitempty"`
-	Name            string              `json:"name"`
-	Kind            domain.CampaignKind `json:"kind"`
-	Points          int32               `json:"points"`
-	LimitPerStudent *int32              `json:"limit_per_student,omitempty"`
-	IsActive        bool                `json:"is_active"`
 }
 
 func toSession(s domain.Session) sessionResponse {
@@ -46,20 +36,8 @@ func toSession(s domain.Session) sessionResponse {
 		EndsAt:      s.EndsAt,
 		Enrolled:    s.Enrolled,
 		CheckedIn:   s.CheckedIn,
-		Campaign:    toCampaign(s.Campaign),
+		Campaign:    s.Campaign,
 		LimitPoints: s.LimitParticipationPoints,
-	}
-}
-
-func toCampaign(c domain.Campaign) campaignResponse {
-	return campaignResponse{
-		CampaignID:      c.ID,
-		Code:            c.Code,
-		Name:            c.Name,
-		Kind:            c.Kind,
-		Points:          c.Points,
-		LimitPerStudent: c.LimitPerStudent,
-		IsActive:        c.IsActive,
 	}
 }
 
@@ -99,26 +77,8 @@ func toCourse(c service.CourseView) courseResponse {
 	}
 }
 
-// teacherRow is one assignable teacher: an id and the name a picker shows.
-type teacherRow struct {
-	UserID   uuid.UUID `json:"user_id"`
-	FullName string    `json:"full_name"`
-}
-
 type teacherListResponse struct {
-	Teachers []teacherRow `json:"teachers"`
-}
-
-func toTeacherRow(t service.TeacherOption) teacherRow {
-	return teacherRow{UserID: t.ID, FullName: t.FullName}
-}
-
-// courseCampaignsResponse is the pair the course edit form preselects: the
-// campaigns this course already links to, by purpose.
-type courseCampaignsResponse struct {
-	AttendanceCampaignID *int64  `json:"attendance_campaign_id,omitempty"`
-	EnrollmentCampaignID *int64  `json:"enrollment_campaign_id,omitempty"`
-	OtherCampaignIDs     []int64 `json:"other_campaign_ids"`
+	Teachers []service.TeacherOption `json:"teachers"`
 }
 
 type courseListResponse struct {

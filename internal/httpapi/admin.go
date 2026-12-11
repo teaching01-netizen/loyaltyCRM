@@ -137,15 +137,7 @@ func (s *Server) handleCourseCampaigns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := courseCampaignsResponse{
-		AttendanceCampaignID: links.AttendanceID,
-		EnrollmentCampaignID: links.EnrollmentID,
-		OtherCampaignIDs:     links.OtherIDs,
-	}
-	if resp.OtherCampaignIDs == nil {
-		resp.OtherCampaignIDs = []int64{}
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusOK, links)
 }
 
 // handleTeachers lists assignable teachers for the course form picker.
@@ -156,11 +148,7 @@ func (s *Server) handleTeachers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := make([]teacherRow, 0, len(teachers))
-	for _, t := range teachers {
-		out = append(out, toTeacherRow(t))
-	}
-	writeJSON(w, http.StatusOK, teacherListResponse{Teachers: out})
+	writeJSON(w, http.StatusOK, teacherListResponse{Teachers: teachers})
 }
 
 func (s *Server) handleToggleCourse(w http.ResponseWriter, r *http.Request) {
@@ -243,7 +231,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusCreated, enrolledResponse{
 		Added: result.Added, Awarded: result.Awarded,
-		AwardFailures: toBulkFailures(result.AwardFailures),
+		AwardFailures: result.AwardFailures,
 	})
 }
 
@@ -294,19 +282,7 @@ func (s *Server) handleCampaigns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := make([]campaignResponse, 0, len(campaigns))
-	for _, c := range campaigns {
-		out = append(out, campaignResponse{
-			CampaignID:      c.ID,
-			Code:            c.Code,
-			Name:            c.Name,
-			Kind:            c.Kind,
-			Points:          c.Points,
-			LimitPerStudent: c.LimitPerStudent,
-			IsActive:        c.IsActive,
-		})
-	}
-	writeJSON(w, http.StatusOK, campaignListResponse{Campaigns: out})
+	writeJSON(w, http.StatusOK, campaignListResponse{Campaigns: campaigns})
 }
 
 func (s *Server) handleCreateCampaign(w http.ResponseWriter, r *http.Request) {
