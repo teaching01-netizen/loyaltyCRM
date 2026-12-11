@@ -142,6 +142,7 @@ export type Student = {
   phone?: string
   parent_phone?: string
   is_active: boolean
+  expires_at?: string
   balance: number
 }
 

@@ -105,4 +105,80 @@ describe('AdminStudents rows', () => {
     expect(within(second).getByLabelText('Last name')).toHaveValue('Chai')
     expect(within(second).getByLabelText('Nickname')).toHaveValue('Min')
   })
+  it('shows W-code, school, both phones, status and expired date on each row', async () => {
+    stubFetch((path, method) => {
+      if (method === 'GET' && path.startsWith('/students')) {
+        return {
+          status: 200,
+          body: {
+            students: [
+              {
+                student_id: 'stu-1',
+                full_name: 'Payton Rodboon',
+                wcode: 'W240567',
+                school: 'Suankularb School',
+                phone: '0812345678',
+                parent_phone: '0898765432',
+                balance: 120,
+                is_active: true,
+                expires_at: '2099-01-01',
+              },
+              {
+                student_id: 'stu-2',
+                full_name: 'Mina Chai',
+                wcode: 'W240568',
+                balance: 40,
+                is_active: false,
+              },
+              {
+                student_id: 'stu-3',
+                full_name: 'Old Student',
+                wcode: 'W240569',
+                school: 'Other School',
+                phone: '0800000000',
+                parent_phone: '0811111111',
+                balance: 0,
+                is_active: true,
+                expires_at: '2020-01-01',
+              },
+            ],
+          },
+        }
+      }
+      return problem(404, 'not stubbed')
+    })
+    renderStudents()
+
+    await screen.findByRole('link', { name: /Payton Rodboon/ })
+    expect(screen.getByText(/Suankularb School/)).toBeInTheDocument()
+    expect(screen.getByText(/W240567/)).toBeInTheDocument()
+    expect(screen.getByText(/0812345678/)).toBeInTheDocument()
+    expect(screen.getByText(/0898765432/)).toBeInTheDocument()
+    expect(screen.getByText(/Active · Expired date: 1 Jan 2099/)).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Terminate' })).toHaveLength(2)
+
+    // Terminated row: status word, no-expiry marker, blank-field markers.
+    expect(screen.getByText(/Terminated · No expiry date/)).toBeInTheDocument()
+    expect(screen.getByText(/No school/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Reactivate/ })).toBeInTheDocument()
+
+    // Past expiry on an active student reads Expired with its date.
+    expect(screen.getByText(/Expired · Expired date: 1 Jan 2020/)).toBeInTheDocument()
+  })
+
+  it('orders the new-student form W-code, First name, Last name, Nickname, Phone, Parent phone, School', async () => {
+    stubFetch((path, method) => {
+      if (method === 'GET' && path.startsWith('/students')) {
+        return { status: 200, body: { students: [] } }
+      }
+      return problem(404, 'not stubbed')
+    })
+    renderStudents()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'New student' }))
+    const dialog = await screen.findByRole('dialog')
+    const labels = Array.from(dialog.querySelectorAll('label')).map((label) => label.textContent)
+    const expected = ['W-code', 'First name', 'Last name', 'Nickname', 'Phone', 'Parent phone', 'School']
+    expect(labels.filter((label) => expected.includes(label ?? ''))).toEqual(expected)
+  })
 })
