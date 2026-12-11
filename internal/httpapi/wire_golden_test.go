@@ -118,7 +118,7 @@ func TestWireGoldenZeroValues(t *testing.T) {
 		{"service.Class", service.Class{}, `{"session_id":0,"session_name":"","course_id":0,"course_name":"","status":"","points":0,"checked_in":false,"points_earned":0}`},
 		{"homeResponse", homeResponse{}, `{"student":` + studentRowZero + `,"classes":null,"courses":null}`},
 		{"homeCourseRow", homeCourseRow{}, `{"course_id":0,"course_name":"","teacher_name":"","starts_on":"","ends_on":"","attended":0,"held":0,"upcoming":0,"points_earned":0,"attendance":null,"next":null}`},
-		{"homeAttendanceRow", homeAttendanceRow{}, `{"seq":0,"state":""}`},
+		{"service.HomeAttendance", service.HomeAttendance{}, `{"seq":0,"state":""}`},
 		{"homeNextRow", homeNextRow{}, `{"session_id":0,"seq":0,"session_name":"","points":0,"status":"","checked_in":false}`},
 		{"studentCourseProgressRow", studentCourseProgressRow{}, progressZero},
 		{"studentCourseDetailCourseRow", studentCourseDetailCourseRow{}, detailCourseZero},
@@ -220,9 +220,9 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 	sessState := service.SessionState{SessionID: 11, SessionName: "S1", CourseID: 12, CourseName: "Math", CheckedIn: true, CheckedInAt: timep(t1), Source: "qr", PointsEarned: 5}
 	stuRow := studentRow{StudentID: uid, WCode: "W1", FullName: "Stu", Nickname: "Nick", School: "School", Balance: 90}
 	classOne := service.Class{SessionID: 11, SessionName: "S1", CourseID: 12, CourseName: "Math", Status: "live", StartsAt: timep(t1), Points: 5, CheckedIn: true, PointsEarned: 5}
-	attOne := homeAttendanceRow{Seq: 1, State: "attended"}
+	attOne := service.HomeAttendance{Seq: 1, State: "attended"}
 	nextOne := homeNextRow{SessionID: 11, Seq: 2, SessionName: "S2", StartsAt: timep(t1), Points: 5, Status: "scheduled"}
-	homeCourse := homeCourseRow{CourseID: 12, CourseName: "Math", TeacherName: "T", StartsOn: "2026-01-01", EndsOn: "2026-03-01", Attended: 3, Held: 4, Upcoming: 5, PointsEarned: 15, Attendance: []homeAttendanceRow{attOne}, Next: &nextOne}
+	homeCourse := homeCourseRow{CourseID: 12, CourseName: "Math", TeacherName: "T", StartsOn: "2026-01-01", EndsOn: "2026-03-01", Attended: 3, Held: 4, Upcoming: 5, PointsEarned: 15, Attendance: []service.HomeAttendance{attOne}, Next: &nextOne}
 	progress := studentCourseProgressRow{Attended: 3, Held: 4, PointsEarned: 15, Upcoming: 5}
 	detailCourse := studentCourseDetailCourseRow{CourseID: 12, CourseName: "Math", TeacherName: "T", StartsOn: "2026-01-01", EndsOn: "2026-03-01", Detail: "D", ImageURL: "/i.png"}
 	detailSession := studentCourseDetailSessionRow{SessionID: 11, Seq: 1, SessionName: "S1", Status: "closed", StartsAt: timep(t1), EndsAt: timep(t2), Points: 5, CheckedIn: true, PointsEarned: 5}
@@ -310,7 +310,7 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 		{"service.Class", classOne, classJSON},
 		{"homeResponse", homeResponse{Student: stuRow, Classes: []service.Class{classOne}, Courses: []homeCourseRow{homeCourse}}, `{"student":` + studentRowJSON + `,"classes":[` + classJSON + `],"courses":[` + homeCourseJSON + `]}`},
 		{"homeCourseRow", homeCourse, homeCourseJSON},
-		{"homeAttendanceRow", attOne, attendanceJSON},
+		{"service.HomeAttendance", attOne, attendanceJSON},
 		{"homeNextRow", nextOne, nextJSON},
 		{"studentCourseProgressRow", progress, progressJSON},
 		{"studentCourseDetailCourseRow", detailCourse, detailCourseJSON},

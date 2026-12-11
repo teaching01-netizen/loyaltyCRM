@@ -115,8 +115,8 @@ type HomeCourse struct {
 
 // HomeAttendance is one countable session's state for this student.
 type HomeAttendance struct {
-	Seq   int16
-	State string // attended | missed | upcoming | live
+	Seq   int16  `json:"seq"`
+	State string `json:"state"` // attended | missed | upcoming | live
 }
 
 // HomeNext is the earliest live-or-upcoming session of a course.

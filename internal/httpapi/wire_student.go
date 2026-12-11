@@ -107,22 +107,17 @@ type homeResponse struct {
 }
 
 type homeCourseRow struct {
-	CourseID     int64               `json:"course_id"`
-	CourseName   string              `json:"course_name"`
-	TeacherName  string              `json:"teacher_name"`
-	StartsOn     string              `json:"starts_on"`
-	EndsOn       string              `json:"ends_on"`
-	Attended     int32               `json:"attended"`
-	Held         int32               `json:"held"`
-	Upcoming     int32               `json:"upcoming"`
-	PointsEarned int32               `json:"points_earned"`
-	Attendance   []homeAttendanceRow `json:"attendance"`
-	Next         *homeNextRow        `json:"next"`
-}
-
-type homeAttendanceRow struct {
-	Seq   int16  `json:"seq"`
-	State string `json:"state"`
+	CourseID     int64                    `json:"course_id"`
+	CourseName   string                   `json:"course_name"`
+	TeacherName  string                   `json:"teacher_name"`
+	StartsOn     string                   `json:"starts_on"`
+	EndsOn       string                   `json:"ends_on"`
+	Attended     int32                    `json:"attended"`
+	Held         int32                    `json:"held"`
+	Upcoming     int32                    `json:"upcoming"`
+	PointsEarned int32                    `json:"points_earned"`
+	Attendance   []service.HomeAttendance `json:"attendance"`
+	Next         *homeNextRow             `json:"next"`
 }
 
 type homeNextRow struct {
@@ -142,9 +137,9 @@ func toHome(h service.Home) homeResponse {
 	}
 	courses := make([]homeCourseRow, 0, len(h.Courses))
 	for _, c := range h.Courses {
-		att := make([]homeAttendanceRow, 0, len(c.Attendance))
-		for _, a := range c.Attendance {
-			att = append(att, homeAttendanceRow{Seq: a.Seq, State: a.State})
+		att := c.Attendance
+		if att == nil {
+			att = []service.HomeAttendance{}
 		}
 		row := homeCourseRow{
 			CourseID: c.CourseID, CourseName: c.CourseName, TeacherName: c.TeacherName,
