@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { problemDetail } from '../shared/api/client'
@@ -10,6 +10,7 @@ import type { CourseRow, Student } from '../shared/api/types'
 import { formatDate } from '../shared/format'
 import { Checkbox, ConfirmDialog, Field, FormActions, FormError, Select, TextArea, TextInput, useEntityForm } from '../shared/ui/form'
 import { Button, buttonClass } from '../shared/ui/button'
+import { BottomDialog } from '../shared/ui/dialog'
 import { ChevronRight } from '../shared/ui/icons'
 import { BackLink, TextLink } from '../shared/ui/link'
 import { ImageUploadField, ImportButton, TemplateLink } from '../shared/ui/file-controls'
@@ -22,7 +23,16 @@ export function AdminCoursesRoute() {
   const [creating, setCreating] = useState(false)
   const [archiving, setArchiving] = useState<CourseRow | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [formPending, setFormPending] = useState(false)
+  const formRef = useRef<HTMLFormElement>(null)
   const queryClient = useQueryClient()
+
+  const formOpen = creating || editing !== null
+  const closeForm = () => {
+    setCreating(false)
+    setEditing(null)
+    setFormPending(false)
+  }
 
   const courses = useQuery({
     queryKey: qk.courses('admin'),
@@ -65,6 +75,7 @@ export function AdminCoursesRoute() {
             onClick={() => {
               setCreating(true)
               setEditing(null)
+              setFormPending(false)
             }}
           >
             New course
@@ -72,14 +83,28 @@ export function AdminCoursesRoute() {
         </div>
       </div>
 
-      {creating || editing ? (
-        <CourseForm
-          course={editing}
-          onDone={() => {
-            setCreating(false)
-            setEditing(null)
+      {formOpen ? (
+        <BottomDialog
+          open
+          onOpenChange={(next) => {
+            if (!next && !formPending) {
+              closeForm()
+            }
           }}
-        />
+          title={editing ? 'Edit course' : 'New course'}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault()
+            formRef.current?.querySelector<HTMLInputElement>('[data-first-field]')?.focus()
+          }}
+        >
+          <CourseForm
+            key={editing?.course_id ?? 'new'}
+            course={editing}
+            formRef={formRef}
+            onPendingChange={setFormPending}
+            onDone={closeForm}
+          />
+        </BottomDialog>
       ) : null}
 
       {notice ? (
@@ -134,6 +159,7 @@ export function AdminCoursesRoute() {
               onClick={() => {
                 setEditing(course)
                 setCreating(false)
+                setFormPending(false)
               }}
             >
               Edit
@@ -143,6 +169,8 @@ export function AdminCoursesRoute() {
               variant={course.is_active ? 'dangerQuiet' : 'secondary'}
               size="xs"
               className="relative z-10 shrink-0"
+              pending={!course.is_active && toggle.isPending && toggle.variables?.id === course.course_id}
+              pendingLabel="Working…"
               onClick={() =>
                 course.is_active
                   ? setArchiving(course)
@@ -175,7 +203,17 @@ export function AdminCoursesRoute() {
   )
 }
 
-function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () => void }) {
+function CourseForm({
+  course,
+  formRef,
+  onPendingChange,
+  onDone,
+}: {
+  course: CourseRow | null
+  formRef: RefObject<HTMLFormElement | null>
+  onPendingChange: (pending: boolean) => void
+  onDone: () => void
+}) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
 
@@ -261,18 +299,20 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
     },
   })
 
+  // The dialog shell lives in the route, so pending is reported up to
+  // gate its dismissal while a save is in flight.
+  useEffect(() => {
+    onPendingChange(pending)
+  }, [pending, onPendingChange])
+
   return (
-    <form
-      className="mt-6 rounded-lg border border-line bg-surface p-6"
-      onSubmit={submit}
-    >
-      <h2 className="text-md font-semibold text-ink">{course ? 'Edit course' : 'New course'}</h2>
+    <form ref={formRef} onSubmit={submit}>
 
       <div className="mt-6 grid gap-5 md:grid-cols-2">
         <div className="md:col-span-2">
           <Field label="Name" error={fieldErrors.name}>
             {(id, invalid) => (
-              <TextInput id={id} invalid={invalid} value={name} onChange={(e) => setName(e.target.value)} />
+              <TextInput data-first-field id={id} invalid={invalid} value={name} onChange={(e) => setName(e.target.value)} />
             )}
           </Field>
         </div>
@@ -437,7 +477,11 @@ function CourseForm({ course, onDone }: { course: CourseRow | null; onDone: () =
           submitLabel={course ? 'Save course' : 'Create course'}
           busy={pending}
           disabled={!!course && links.isPending}
-          onCancel={onDone}
+          onCancel={() => {
+            if (!pending) {
+              onDone()
+            }
+          }}
         />
       </div>
     </form>
