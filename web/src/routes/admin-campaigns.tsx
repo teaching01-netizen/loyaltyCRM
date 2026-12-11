@@ -99,12 +99,11 @@ export function AdminCampaignsRoute() {
       >
         {campaigns.data?.campaigns.map((campaign) => (
           <div key={campaign.campaign_id} className="flex items-center gap-4 border-b border-line py-3">
+            <p className="num w-16 shrink-0 text-sub font-medium text-ink">{campaign.code || '—'}</p>
+
             <div className="min-w-0 flex-1">
               <p className="truncate text-base font-medium text-ink">{campaign.name}</p>
-              <p className="mt-0.5 text-sub text-secondary">
-                {kindLabel(campaign.kind)}
-                {campaign.code ? ` · ${campaign.code}` : ''}
-              </p>
+              <p className="mt-0.5 text-sub text-secondary">{kindLabel(campaign.kind)}</p>
             </div>
 
             <p className="shrink-0 text-sub text-secondary">
@@ -115,8 +114,21 @@ export function AdminCampaignsRoute() {
               {campaign.limit_per_student ? `Max ${campaign.limit_per_student}` : 'Unlimited'}
             </p>
 
-            <p className="w-16 shrink-0 text-right text-sub text-secondary">
-              {campaign.is_active ? 'Active' : 'Off'}
+            <p className="flex w-24 shrink-0 justify-end">
+              <span
+                className={[
+                  'inline-flex shrink-0 items-center gap-1.5 rounded-pill border px-3 py-1 text-sub font-medium',
+                  campaign.is_active
+                    ? 'border-tealdeep/40 bg-tealsoft text-tealdeep'
+                    : 'border-line bg-subtle text-secondary',
+                ].join(' ')}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-1.5 w-1.5 rounded-full ${campaign.is_active ? 'bg-teal' : 'bg-muted'}`}
+                />
+                {campaign.is_active ? 'Active' : 'Inactive'}
+              </span>
             </p>
 
             {campaign.kind === 'attendance' ? (
