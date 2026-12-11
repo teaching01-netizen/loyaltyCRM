@@ -532,7 +532,8 @@ func (s *Store) ApplyBundle(ctx context.Context, uploadID uuid.UUID, watermark *
 	// insert can collide: fail the apply rather than succeed silently.
 	if err := s.InTx(ctx, func(tx pgx.Tx) error {
 		for _, t := range []string{"roles", "campaigns", "courses", "rewards", "attendance_sessions", "redemptions", "points_ledger"} {
-			q := fmt.Sprintf("SELECT setval(pg_get_serial_sequence('%s','id'), (SELECT max(id) FROM %s))", t, t)
+			// COALESCE: max(id) is NULL on an empty table and setval would error.
+			q := fmt.Sprintf("SELECT setval(pg_get_serial_sequence('%s','id'), COALESCE((SELECT max(id) FROM %s), 1))", t, t)
 			if _, err := tx.Exec(ctx, q); err != nil {
 				return err
 			}
