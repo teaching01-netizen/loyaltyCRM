@@ -9,6 +9,13 @@ import (
 	"github.com/warwick/checkin/internal/store"
 )
 
+// adminAuditer is the Admin aggregates' transaction seam: audited
+// transactions plus pool reads outside one. *store.Store satisfies it.
+type adminAuditer interface {
+	store.Querier
+	Audited(ctx context.Context, fn func(q store.Querier) (*store.AuditSpec, error)) error
+}
+
 // Admin is the write surface a coordinator maintains, split by aggregate
 // behind this facade: courses (with campaigns and enrolments), students,
 // rewards and staff (accounts, roles, sessions) live in admin_courses.go,
@@ -29,7 +36,7 @@ type Admin struct {
 // enrolment pays its enrolment campaign (F2): enrolment and the award are
 // one business act, split into two transactions so a refused award never
 // un-enrols a student.
-func NewAdmin(tx TxRunner, admin *store.Admin, sessions *store.StudentSessions, users *store.Users, ledger *Ledger) *Admin {
+func NewAdmin(tx adminAuditer, admin *store.Admin, sessions *store.StudentSessions, users *store.Users, ledger *Ledger) *Admin {
 	return &Admin{
 		courses:  &adminCourses{tx: tx, repo: admin, ledger: ledger},
 		students: &adminStudents{tx: tx, repo: admin, sessions: sessions},

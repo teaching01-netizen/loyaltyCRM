@@ -20,7 +20,7 @@ type adminRewardsRepo interface {
 }
 
 type adminRewards struct {
-	tx   TxRunner
+	tx   adminAuditer
 	repo adminRewardsRepo
 }
 
@@ -37,13 +37,13 @@ func (a *adminRewards) CreateReward(ctx context.Context, d RewardDraft, actor do
 	d.Description = strings.TrimSpace(d.Description)
 	d.ImageURL = strings.TrimSpace(d.ImageURL)
 	var id int64
-	err := a.tx.InTx(ctx, func(tx store.Querier) error {
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		var err error
 		id, err = a.repo.CreateReward(ctx, tx, d)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActRewardCreate, Entity: "reward", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"name": d.Name, "points": d.Points}})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActRewardCreate, Entity: "reward", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"name": d.Name, "points": d.Points}}, nil
 	})
 	if err != nil {
 		return 0, errs.Internal(err)
@@ -59,11 +59,11 @@ func (a *adminRewards) UpdateReward(ctx context.Context, id int64, d RewardDraft
 	d.Name = strings.TrimSpace(d.Name)
 	d.Description = strings.TrimSpace(d.Description)
 	d.ImageURL = strings.TrimSpace(d.ImageURL)
-	err := a.tx.InTx(ctx, func(tx store.Querier) error {
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		if err := a.repo.UpdateReward(ctx, tx, id, d); err != nil {
-			return err
+			return nil, err
 		}
-		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActRewardUpdate, Entity: "reward", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"name": d.Name, "points": d.Points}})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActRewardUpdate, Entity: "reward", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"name": d.Name, "points": d.Points}}, nil
 	})
 	if err != nil {
 		if store.IsNotFound(err) {

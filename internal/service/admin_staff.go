@@ -40,7 +40,7 @@ type adminUsers interface {
 }
 
 type adminStaff struct {
-	tx    TxRunner
+	tx    adminAuditer
 	repo  adminStaffRepo
 	users adminUsers
 }
@@ -115,13 +115,13 @@ func (a *adminStaff) CreateStaff(ctx context.Context, email, fullName, password 
 	}
 
 	var id uuid.UUID
-	err = a.tx.InTx(ctx, func(tx store.Querier) error {
+	err = a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		var err error
 		id, err = a.repo.CreateStaff(ctx, tx, email, strings.TrimSpace(fullName), hash, roleID, actor.ID)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActStaffCreate, Entity: "user", EntityID: id.String(), Before: nil, After: map[string]any{"email": email, "role_id": roleID}})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActStaffCreate, Entity: "user", EntityID: id.String(), Before: nil, After: map[string]any{"email": email, "role_id": roleID}}, nil
 	})
 	if err != nil {
 		if store.IsUniqueViolation(err, "users_email_key") {
@@ -141,11 +141,11 @@ func (a *adminStaff) SetStaffActive(ctx context.Context, id uuid.UUID, active bo
 	if id == actor.ID && !active {
 		return errs.Validation("You cannot deactivate your own account.")
 	}
-	err := a.tx.InTx(ctx, func(tx store.Querier) error {
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		if err := a.repo.SetStaffActive(ctx, tx, id, active); err != nil {
-			return err
+			return nil, err
 		}
-		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActStaffActive, Entity: "user", EntityID: id.String(), Before: nil, After: map[string]any{"is_active": active}})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActStaffActive, Entity: "user", EntityID: id.String(), Before: nil, After: map[string]any{"is_active": active}}, nil
 	})
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -161,11 +161,11 @@ func (a *adminStaff) SetStaffRole(ctx context.Context, id uuid.UUID, roleID int6
 	if id == actor.ID {
 		return errs.Validation("You cannot change your own role.")
 	}
-	err := a.tx.InTx(ctx, func(tx store.Querier) error {
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		if err := a.repo.SetStaffRole(ctx, tx, id, roleID); err != nil {
-			return err
+			return nil, err
 		}
-		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActStaffRole, Entity: "user", EntityID: id.String(), Before: nil, After: map[string]any{"role_id": roleID}})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActStaffRole, Entity: "user", EntityID: id.String(), Before: nil, After: map[string]any{"role_id": roleID}}, nil
 	})
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -202,11 +202,18 @@ func (a *adminStaff) SetRolePermissions(ctx context.Context, id int64, permissio
 			"An administrator keeps the role permission, or nobody can change roles again.")
 	}
 
-	err = a.tx.InTx(ctx, func(tx store.Querier) error {
-		if err := a.repo.SetRolePermissions(ctx, tx, id, flags); err != nil {
-			return err
+	err = a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
+		// The spec's Before is read inside the closure, just before the
+		// write it describes (RoleByID reads committed state; the write
+		// below is the first change in this transaction).
+		beforeNow, err := a.repo.RoleByID(ctx, id)
+		if err != nil {
+			return nil, err
 		}
-		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActRoleUpdate, Entity: "role", EntityID: strconv.FormatInt(id, 10), Before: map[string]any{"permissions": before.Permissions}, After: map[string]any{"permissions": flags}})
+		if err := a.repo.SetRolePermissions(ctx, tx, id, flags); err != nil {
+			return nil, err
+		}
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActRoleUpdate, Entity: "role", EntityID: strconv.FormatInt(id, 10), Before: map[string]any{"permissions": beforeNow.Permissions}, After: map[string]any{"permissions": flags}}, nil
 	})
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -230,13 +237,13 @@ func (a *adminStaff) CreateRole(ctx context.Context, name string, permissions []
 		return domain.Role{}, errs.FieldValidation(verr.Field, verr.Message)
 	}
 	var id int64
-	err := a.tx.InTx(ctx, func(tx store.Querier) error {
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		var err error
 		id, err = a.repo.CreateRole(ctx, tx, name, flags)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActRoleCreate, Entity: "role", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"name": name, "permissions": flags}})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActRoleCreate, Entity: "role", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"name": name, "permissions": flags}}, nil
 	})
 	if err != nil {
 		if store.IsUniqueViolation(err, "roles_name_key") {
@@ -274,11 +281,15 @@ func (a *adminStaff) DeleteRole(ctx context.Context, id int64, actor domain.User
 			return errs.Conflict("That is the last administrator role. Create another administrator role first.")
 		}
 	}
-	err = a.tx.InTx(ctx, func(tx store.Querier) error {
-		if err := a.repo.DeleteRole(ctx, tx, id); err != nil {
-			return err
+	err = a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
+		beforeNow, err := a.repo.RoleByID(ctx, id)
+		if err != nil {
+			return nil, err
 		}
-		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActRoleDelete, Entity: "role", EntityID: strconv.FormatInt(id, 10), Before: map[string]any{"name": before.Name, "permissions": before.Permissions}, After: nil})
+		if err := a.repo.DeleteRole(ctx, tx, id); err != nil {
+			return nil, err
+		}
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActRoleDelete, Entity: "role", EntityID: strconv.FormatInt(id, 10), Before: map[string]any{"name": beforeNow.Name, "permissions": beforeNow.Permissions}, After: nil}, nil
 	})
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -302,17 +313,17 @@ func (a *adminStaff) ResetStaffPassword(ctx context.Context, id uuid.UUID, passw
 	if err != nil {
 		return errs.Internal(err)
 	}
-	err = a.tx.InTx(ctx, func(tx store.Querier) error {
+	err = a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		if err := a.repo.SetStaffPassword(ctx, tx, id, hash); err != nil {
 			if store.IsNotFound(err) {
-				return errs.NotFound("account")
+				return nil, errs.NotFound("account")
 			}
-			return err
+			return nil, err
 		}
 		if err := a.users.DeleteUserSessionsQ(ctx, tx, id); err != nil {
-			return err
+			return nil, err
 		}
-		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActStaffPassword, Entity: "user", EntityID: id.String(), Before: nil, After: map[string]any{"sessions_revoked": true}})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActStaffPassword, Entity: "user", EntityID: id.String(), Before: nil, After: map[string]any{"sessions_revoked": true}}, nil
 	})
 	if err != nil {
 		return errs.As(err)
