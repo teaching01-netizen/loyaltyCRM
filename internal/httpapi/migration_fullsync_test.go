@@ -48,7 +48,7 @@ func TestMigrationFullSyncGates(t *testing.T) {
 	mig := service.NewMigration(legacy.New(db, service.MigrationConfig{
 		OldSiteBaseURL: "http://127.0.0.1:1", OldSiteUsername: "a@test.local",
 		OldSitePassword: "secret", Bangkok: loc,
-	}))
+	}, nil))
 	srv := New(Deps{
 		Config: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: db, Auth: auth,
 		Migration: mig, Started: time.Now(),

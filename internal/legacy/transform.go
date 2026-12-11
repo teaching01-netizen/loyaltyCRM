@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
 )
@@ -691,7 +692,7 @@ func (m *Legacy) transformCampaigns(t *transformer) {
 	for _, r := range campaignsL {
 		id := rowStr(r, "ID")
 		d := t.det("campaigns", id)
-		var pts, limPresent int
+		var pts int
 		var lim *int
 		isActive := false
 		createdBy, updatedBy, code, name, createdAt, updatedAt := "", "", "", "", "", ""
@@ -705,11 +706,9 @@ func (m *Legacy) transformCampaigns(t *transformer) {
 			if limRaw != "" {
 				n := toIntAny(limRaw, rowInt(r, "Limit", 0))
 				lim = &n
-				limPresent = 1
 			} else if lv, ok := r["Limit"]; ok && lv != nil {
 				n := toIntAny(lv, 0)
 				lim = &n
-				limPresent = 1
 			}
 			if a := fchecked(d, "IS_ACTIVE"); a != nil {
 				isActive = *a
@@ -739,13 +738,11 @@ func (m *Legacy) transformCampaigns(t *transformer) {
 			if lv, ok := r["Limit"]; ok && lv != nil {
 				n := toIntAny(lv, 0)
 				lim = &n
-				limPresent = 1
 			}
 			isActive = truthy(r["Active"])
 			code = orEmptyStr(r["Code"])
 			name = rowStr(r, "Name")
 		}
-		_ = limPresent
 		kind, known := campaignTypeMap[rowInt(r, "Type", 0)]
 		if pts <= 0 {
 			t.quar("campaigns", id, "points-not-positive", fmt.Sprintf("Point=%d", pts))
@@ -775,7 +772,6 @@ func (m *Legacy) transformStudents(t *transformer) {
 	studentsL := t.lists["students"]
 	// 7.3 students
 	sw := t.writer("students.csv", []string{"id", "wcode", "first_name_en", "last_name_en", "nickname", "school", "phone", "parent_phone", "avatar_url", "image_file_id", "is_active", "terminated_at", "expires_at", "created_at"})
-	wcodeReLocal := regexp.MustCompile(`^W\d{6}$`)
 	for _, r := range studentsL {
 		guid := rowStr(r, "StudentGuid")
 		d := t.det("students", guid)
@@ -787,7 +783,7 @@ func (m *Legacy) transformStudents(t *transformer) {
 		if wcode == "" {
 			wcode = orEmptyStr(r["StudentID"])
 		}
-		if !wcodeReLocal.MatchString(wcode) {
+		if !domain.ValidWCode(wcode) {
 			t.quar("students", guid, "bad-wcode", wcode)
 			continue
 		}
@@ -1039,8 +1035,16 @@ func (m *Legacy) transformEnrollments(t *transformer) {
 		by string
 	}
 	best := map[string]*enrollBest{}
-	t.enrollFiles, _ = gopath.Glob(gopath.Join(t.lake, "details", "enrollments", "*.json"))
+	enrollFiles, gerr := gopath.Glob(gopath.Join(t.lake, "details", "enrollments", "*.json"))
+	if gerr != nil {
+		// Glob fails only on a bad pattern (a lake path containing "["
+		// etc. can inject one). Continuing silently would drop every
+		// enrollment, so log loudly and continue with no files.
+		m.logger().Error("enrollment glob failed; no enrollments will be transformed", "lake", t.lake, "err", gerr)
+	}
+	t.enrollFiles = enrollFiles
 	sort.Strings(t.enrollFiles)
+	// Prefix extraction, not a full match; keep in sync with domain.ValidWCode.
 	t.wcodePrefix = regexp.MustCompile(`^(W\d{6})\s*-`)
 	for _, f := range t.enrollFiles {
 		data, err := os.ReadFile(f)

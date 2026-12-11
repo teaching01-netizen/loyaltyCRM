@@ -222,7 +222,7 @@ func TestFullSyncRebuildIntegration(t *testing.T) {
 	cfg.DataDir = t.TempDir()
 	cfg.Bangkok = loc
 	cfg.FullSyncTargetDatabaseURL = targetDSN
-	mig := New(store.New(livePool), cfg)
+	mig := New(store.New(livePool), cfg, nil)
 
 	var liveStudentsBefore int
 	if err := livePool.QueryRow(ctx, "select count(*) from students").Scan(&liveStudentsBefore); err != nil {
@@ -315,7 +315,7 @@ func TestFullSyncRebuildIntegration(t *testing.T) {
 	// Same-database target is refused before a job is created.
 	cfgSame := cfg
 	cfgSame.FullSyncTargetDatabaseURL = liveDSN
-	migSame := New(store.New(livePool), cfgSame)
+	migSame := New(store.New(livePool), cfgSame, nil)
 	if _, err := migSame.StartFullSync(ctx, fx.actorID); err == nil || !strings.Contains(err.Error(), "different database") {
 		t.Fatalf("same-db start err = %v, want different-database refusal", err)
 	}

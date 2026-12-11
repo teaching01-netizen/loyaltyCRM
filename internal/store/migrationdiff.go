@@ -528,7 +528,9 @@ func (s *Store) ApplyBundle(ctx context.Context, uploadID uuid.UUID, watermark *
 		out = append(out, res)
 	}
 	// Advance serials past any preserved ids the successful entities landed.
-	_ = s.InTx(ctx, func(tx pgx.Tx) error {
+	// A failure here leaves serials behind preserved ids, so the next plain
+	// insert can collide: fail the apply rather than succeed silently.
+	if err := s.InTx(ctx, func(tx pgx.Tx) error {
 		for _, t := range []string{"roles", "campaigns", "courses", "rewards", "attendance_sessions", "redemptions", "points_ledger"} {
 			q := fmt.Sprintf("SELECT setval(pg_get_serial_sequence('%s','id'), (SELECT max(id) FROM %s))", t, t)
 			if _, err := tx.Exec(ctx, q); err != nil {
@@ -536,6 +538,8 @@ func (s *Store) ApplyBundle(ctx context.Context, uploadID uuid.UUID, watermark *
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return out, fmt.Errorf("reset sequences after apply: %w", err)
+	}
 	return out, nil
 }

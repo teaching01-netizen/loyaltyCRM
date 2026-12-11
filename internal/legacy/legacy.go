@@ -2,6 +2,7 @@ package legacy
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"sync"
@@ -19,7 +20,7 @@ import (
 // history. It was *Migration in package service; the DTOs (service views,
 // bundle types) and MigrationConfig stay in package service, and this
 // package implements service.Backend. service never imports legacy; the
-// composition root wires service.NewMigration(legacy.New(db, cfg)).
+// composition root wires service.NewMigration(legacy.New(db, cfg, log)).
 
 // Harvest defaults (doc 10 §3/OD-H1): spike-confirmed values, workers=1
 // remains the operator kill-switch. The values mirror the defaults on
@@ -76,6 +77,10 @@ type Legacy struct {
 	db      *store.Store
 	imports *store.Imports
 	cfg     service.MigrationConfig
+	// log is the injected job logger (composition root). It may be nil
+	// on struct literals that bypass New (tests, standalone transform);
+	// logger() then falls back to slog.Default().
+	log *slog.Logger
 	// now is the injected clock (tests may set it); New defaults it to
 	// time.Now. All moved prod code reads the clock through this field
 	// or a client/harvester copy of it, never the wall clock directly.
@@ -89,16 +94,30 @@ type Legacy struct {
 	mediaManifestMu sync.Mutex
 }
 
-// New builds a Legacy over db with the service MigrationConfig. It
-// implements service.Backend.
-func New(db *store.Store, cfg service.MigrationConfig) *Legacy {
+// New builds a Legacy over db with the service MigrationConfig and the
+// job logger. A nil log uses slog.Default(). It implements
+// service.Backend.
+func New(db *store.Store, cfg service.MigrationConfig, log *slog.Logger) *Legacy {
+	if log == nil {
+		log = slog.Default()
+	}
 	return &Legacy{
 		db:         db,
 		imports:    db.Imports(),
 		cfg:        cfg,
+		log:        log,
 		now:        time.Now,
 		httpClient: &http.Client{Timeout: 120 * time.Second},
 	}
+}
+
+// logger returns the injected job logger, falling back to slog.Default()
+// for Legacy values built as struct literals (tests, standalone transform).
+func (m *Legacy) logger() *slog.Logger {
+	if m.log != nil {
+		return m.log
+	}
+	return slog.Default()
 }
 
 // newClient builds a per-job legacy client wired to this Legacy's clock,

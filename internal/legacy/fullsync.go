@@ -95,9 +95,13 @@ func (m *Legacy) StartFullSync(ctx context.Context, actorID uuid.UUID) (int64, e
 func (m *Legacy) runFullSyncJob(jobID int64, lakeDir string, started time.Time) {
 	credsPath := gopath.Join(lakeDir, "derived", "staff-temp-passwords.txt")
 	committed := false
-	r := &jobRunner{m: m, jobID: jobID, timeout: 60 * time.Minute, panicPrefix: "full sync panicked", onFail: func() {
+	r := &jobRunner{m: m, kind: "fullsync", jobID: jobID, timeout: 60 * time.Minute, panicPrefix: "full sync panicked", onFail: func() {
 		if !committed {
-			_ = os.Remove(credsPath) // INV-R4: file exists iff committed
+			// INV-R4: file exists iff committed. A failed removal leaves
+			// temp credentials on disk, so log loudly (the job is failing).
+			if err := os.Remove(credsPath); err != nil && !os.IsNotExist(err) {
+				m.logger().Error("full-sync credentials file removal failed", "job_id", jobID, "path", credsPath, "err", err)
+			}
 		}
 	}}
 	r.run(func(ctx context.Context) {
@@ -152,12 +156,17 @@ func (m *Legacy) runFullSyncJob(jobID int64, lakeDir string, started time.Time) 
 			fail("starting", err)
 			return
 		}
+		cache.log = m.logger()
 		progress("harvesting lists")
 		if err := client.harvestListsCached(ctx, lakeDir, progress, cache); err != nil {
 			fail("harvesting lists", err)
 			return
 		}
-		_ = cache.save()
+		// Best-effort: the cache is re-derivable from the legacy site, so a
+		// failed save costs the next run extra downloads, not correctness.
+		if err := cache.save(); err != nil {
+			m.logger().Warn("legacy cache save failed; continuing (cache is re-derivable)", "err", err)
+		}
 		progress("harvesting movements")
 		if _, err := client.harvestMovementsCached(ctx, lakeDir, cache, time.Time{}, time.Time{}, true); err != nil {
 			fail("harvesting movements", err)
@@ -192,7 +201,7 @@ func (m *Legacy) runFullSyncJob(jobID int64, lakeDir string, started time.Time) 
 		}
 		defer tx.Rollback(ctx) // no-op after commit
 		rollback := func(stage string, err error) {
-			_ = tx.Rollback(ctx)
+			_ = tx.Rollback(ctx) // benign: the pool recycles/discards the connection; err is the real failure
 			fail(stage, err)
 		}
 		if _, err := tx.Exec(ctx, store.StagingDDL); err != nil {
@@ -250,7 +259,11 @@ func (m *Legacy) runFullSyncJob(jobID int64, lakeDir string, started time.Time) 
 			return
 		}
 		if err := tx.Commit(ctx); err != nil {
-			_ = os.Remove(credsPath)
+			// INV-R4 cleanup (not committed): a lingering file is logged
+			// loudly; the job fails below regardless.
+			if rerr := os.Remove(credsPath); rerr != nil && !os.IsNotExist(rerr) {
+				m.logger().Error("full-sync credentials file removal failed after commit error", "job_id", jobID, "path", credsPath, "err", rerr)
+			}
 			fail("loading", err)
 			return
 		}
@@ -266,16 +279,28 @@ func (m *Legacy) runFullSyncJob(jobID int64, lakeDir string, started time.Time) 
 		summary := fmt.Sprintf("rebuilt into %s: %d staff credentials · media %d loaded / %d skipped · gates negative=%d ledger_match=%v variance_vs_old=%d · %s · credentials %s",
 			targetName, len(creds), mediaLoaded, mediaSkipped, gates.NegativeBalances, gates.LedgerBalanceMatch, gates.BalanceVarianceVsOld, client.stats.summary(), credsPath)
 		report := service.SyncReportView{Entities: entities, Quarantine: quarantine, Summary: summary, Harvest: &hv}
+		// Audit before marking completed (the target tx is already
+		// committed, so an audit failure marks this job failed loudly
+		// rather than leaving an unaudited completion on record).
+		job, jerr := m.db.GetSyncJob(ctx, jobID)
+		if jerr != nil {
+			fail("reporting", fmt.Errorf("read sync job for audit: %w", jerr))
+			return
+		}
+		if job.ActorID != nil {
+			if err := m.db.InTx(ctx, func(tx pgx.Tx) error {
+				return noteAudit(ctx, tx, job.ActorID, service.ActMigrationFullSync, "migration", fmt.Sprint(jobID), nil,
+					map[string]any{"target_database": targetName, "manifest_hash": manifestHash, "credentials": len(creds)})
+			}); err != nil {
+				fail("reporting", fmt.Errorf("write full-sync audit: %w", err))
+				return
+			}
+		}
 		if err := m.db.UpdateSyncJob(ctx, jobID, "completed", "completed", report, "", true); err != nil {
 			fail("reporting", err)
 			return
 		}
-		if job, jerr := m.db.GetSyncJob(ctx, jobID); jerr == nil && job.ActorID != nil {
-			_ = m.db.InTx(ctx, func(tx pgx.Tx) error {
-				return noteAudit(ctx, tx, job.ActorID, service.ActMigrationFullSync, "migration", fmt.Sprint(jobID), nil,
-					map[string]any{"target_database": targetName, "manifest_hash": manifestHash, "credentials": len(creds)})
-			})
-		}
+		m.logger().Info("legacy full-sync job completed", "job_id", jobID, "entities", len(entities), "credentials", len(creds), "media_loaded", mediaLoaded, "media_skipped", mediaSkipped)
 	})
 }
 

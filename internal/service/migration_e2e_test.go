@@ -69,8 +69,8 @@ func TestMigrationBundleFullTransfer(t *testing.T) {
 	srcDB := store.New(srcPool)
 	dstDB := store.New(dstPool)
 	loc, _ := time.LoadLocation("Asia/Bangkok")
-	srcSvc := service.NewMigration(legacy.New(srcDB, service.MigrationConfig{Bangkok: loc}))
-	dstSvc := service.NewMigration(legacy.New(dstDB, service.MigrationConfig{Bangkok: loc}))
+	srcSvc := service.NewMigration(legacy.New(srcDB, service.MigrationConfig{Bangkok: loc}, nil))
+	dstSvc := service.NewMigration(legacy.New(dstDB, service.MigrationConfig{Bangkok: loc}, nil))
 	srcActor := migActor(t, srcPool, "mig-e2e-src@test.local")
 	dstActor := migActor(t, dstPool, "mig-e2e-dst@test.local")
 
