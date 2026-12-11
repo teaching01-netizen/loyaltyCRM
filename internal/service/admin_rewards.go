@@ -10,7 +10,7 @@ import (
 	"github.com/warwick/checkin/internal/store"
 )
 
-// adminRewards is the reward-catalogue aggregate of Admin. The Admin
+// AdminRewards is the reward-catalogue aggregate of Admin. The Admin
 // facade delegates here.
 
 // adminRewardsRepo is exactly the store.Admin methods this aggregate calls.
@@ -19,7 +19,7 @@ type adminRewardsRepo interface {
 	UpdateReward(ctx context.Context, q store.Querier, id int64, in store.RewardInput) error
 }
 
-type adminRewards struct {
+type AdminRewards struct {
 	tx   adminAuditer
 	repo adminRewardsRepo
 }
@@ -29,7 +29,7 @@ type adminRewards struct {
 type RewardDraft = store.RewardInput
 
 // CreateReward writes a catalogue entry and its audit row in one transaction.
-func (a *adminRewards) CreateReward(ctx context.Context, d RewardDraft, actor domain.User) (int64, error) {
+func (a *AdminRewards) CreateReward(ctx context.Context, d RewardDraft, actor domain.User) (int64, error) {
 	if verr := domain.ValidateReward(d.Name, d.Points, d.StartsOn, d.EndsOn); verr != nil {
 		return 0, errs.FieldValidation(verr.Field, verr.Message)
 	}
@@ -52,7 +52,7 @@ func (a *adminRewards) CreateReward(ctx context.Context, d RewardDraft, actor do
 }
 
 // UpdateReward edits a catalogue entry and its audit row in one transaction.
-func (a *adminRewards) UpdateReward(ctx context.Context, id int64, d RewardDraft, actor domain.User) error {
+func (a *AdminRewards) UpdateReward(ctx context.Context, id int64, d RewardDraft, actor domain.User) error {
 	if verr := domain.ValidateReward(d.Name, d.Points, d.StartsOn, d.EndsOn); verr != nil {
 		return errs.FieldValidation(verr.Field, verr.Message)
 	}

@@ -11,7 +11,7 @@ import (
 	"github.com/warwick/checkin/internal/store"
 )
 
-// adminStudents is the student aggregate of Admin: the student record and
+// AdminStudents is the student aggregate of Admin: the student record and
 // its lifecycle. The Admin facade delegates here.
 
 // adminStudentsRepo is exactly the store.Admin methods this aggregate calls.
@@ -26,7 +26,7 @@ type adminStudentSessions interface {
 	DeleteAllForStudent(ctx context.Context, q store.Querier, studentID uuid.UUID) error
 }
 
-type adminStudents struct {
+type AdminStudents struct {
 	tx       adminAuditer
 	repo     adminStudentsRepo
 	sessions adminStudentSessions
@@ -37,7 +37,7 @@ type adminStudents struct {
 type StudentDraft = store.StudentInput
 
 // CreateStudent writes a student and its audit row in one transaction.
-func (a *adminStudents) CreateStudent(ctx context.Context, d StudentDraft, actor domain.User) (uuid.UUID, error) {
+func (a *AdminStudents) CreateStudent(ctx context.Context, d StudentDraft, actor domain.User) (uuid.UUID, error) {
 	if verr := domain.ValidateStudent(d.WCode, d.FirstNameEN, d.LastNameEN, d.Phone, d.ParentPhone); verr != nil {
 		return uuid.Nil, errs.FieldValidation(verr.Field, verr.Message)
 	}
@@ -71,7 +71,7 @@ func (a *adminStudents) CreateStudent(ctx context.Context, d StudentDraft, actor
 }
 
 // UpdateStudent edits a record and its audit row in one transaction.
-func (a *adminStudents) UpdateStudent(ctx context.Context, id uuid.UUID, d StudentDraft, actor domain.User) error {
+func (a *AdminStudents) UpdateStudent(ctx context.Context, id uuid.UUID, d StudentDraft, actor domain.User) error {
 	if verr := domain.ValidateStudent(d.WCode, d.FirstNameEN, d.LastNameEN, d.Phone, d.ParentPhone); verr != nil {
 		return errs.FieldValidation(verr.Field, verr.Message)
 	}
@@ -108,7 +108,7 @@ func (a *adminStudents) UpdateStudent(ctx context.Context, id uuid.UUID, d Stude
 // the audit row in one transaction. A closed account keeps no live device:
 // without the session wipe in the same commit, a terminated student would
 // keep browsing rewards until the session's own window ended.
-func (a *adminStudents) Terminate(ctx context.Context, id uuid.UUID, actor domain.User) error {
+func (a *AdminStudents) Terminate(ctx context.Context, id uuid.UUID, actor domain.User) error {
 	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		if err := a.repo.Terminate(ctx, tx, id); err != nil {
 			return nil, err
@@ -128,7 +128,7 @@ func (a *adminStudents) Terminate(ctx context.Context, id uuid.UUID, actor domai
 }
 
 // Reactivate restores a student and its audit row in one transaction.
-func (a *adminStudents) Reactivate(ctx context.Context, id uuid.UUID, actor domain.User) error {
+func (a *AdminStudents) Reactivate(ctx context.Context, id uuid.UUID, actor domain.User) error {
 	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		if err := a.repo.Reactivate(ctx, tx, id); err != nil {
 			return nil, err
