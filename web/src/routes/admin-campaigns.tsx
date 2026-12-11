@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef, useState, type RefObject } from 'react'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { problemDetail } from '../shared/api/client'
 import { awardCampaignPoints, createCampaign, listCampaigns, updateCampaign } from '../shared/api/ops/campaigns'
 import { searchStudents } from '../shared/api/ops/students'
@@ -8,6 +8,7 @@ import type { BulkFailure, Campaign, CampaignDraft, CampaignKind, Student } from
 import { Checkbox, Field, FormActions, FormError, Select, TextInput, useEntityForm } from '../shared/ui/form'
 import { Button } from '../shared/ui/button'
 import { Segmented } from '../shared/ui/segmented'
+import { BottomDialog } from '../shared/ui/dialog'
 import { ImportButton, TemplateLink } from '../shared/ui/file-controls'
 
 const KINDS: { value: CampaignKind; label: string; hint: string }[] = [
@@ -25,11 +26,39 @@ export function AdminCampaignsRoute() {
   const [awarding, setAwarding] = useState<Campaign | null>(null)
   const [creating, setCreating] = useState(false)
   const [kind, setKind] = useState('')
+  const [formPending, setFormPending] = useState(false)
+  const nameRef = useRef<HTMLDivElement>(null)
 
   const campaigns = useQuery({
     queryKey: qk.campaigns(kind),
     queryFn: () => listCampaigns(kind),
+    placeholderData: keepPreviousData,
   })
+
+  // One panel at a time: opening a form closes Give points and vice versa,
+  // so the two dialogs can never stack or act on the wrong row.
+  const closeForm = () => {
+    setCreating(false)
+    setEditing(null)
+    setFormPending(false)
+  }
+  const openCreate = () => {
+    setAwarding(null)
+    setEditing(null)
+    setCreating(true)
+    setFormPending(false)
+  }
+  const openEdit = (campaign: Campaign) => {
+    setAwarding(null)
+    setCreating(false)
+    setEditing(campaign)
+    setFormPending(false)
+  }
+  const openAward = (campaign: Campaign) => {
+    setEditing(null)
+    setCreating(false)
+    setAwarding(campaign)
+  }
 
   return (
     <section>
@@ -41,44 +70,33 @@ export function AdminCampaignsRoute() {
         <div className="flex flex-wrap items-center gap-2">
           <TemplateLink kind="campaigns" />
           <ImportButton path="/imports/campaigns" onDone={() => void queryClient.invalidateQueries({ queryKey: qk.campaignsPrefix() })} />
-          <Button
-            size="sm"
-            onClick={() => {
-              setCreating(true)
-              setEditing(null)
-            }}
-          >
+          <Button size="sm" onClick={openCreate}>
             New campaign
           </Button>
         </div>
       </div>
 
-      <Segmented
-        label="Filter by kind"
-        value={kind}
-        options={[
-          { value: '', label: 'All' },
-          ...KINDS.map((k) => ({ value: k.value, label: k.label })),
-        ]}
-        onChange={setKind}
-        className="mt-6"
-      />
-
-      {awarding ? (
-        <AwardCampaignSheet campaign={awarding} onClose={() => setAwarding(null)} />
-      ) : null}
-
-      {creating || editing ? (
-        <CampaignForm
-          campaign={editing}
-          onDone={() => {
-            setCreating(false)
-            setEditing(null)
-          }}
+      <div className="mt-6 flex flex-wrap items-center gap-3">
+        <Segmented
+          label="Filter by kind"
+          value={kind}
+          options={[
+            { value: '', label: 'All' },
+            ...KINDS.map((k) => ({ value: k.value, label: k.label })),
+          ]}
+          onChange={setKind}
         />
-      ) : null}
+        {campaigns.isPlaceholderData ? (
+          <span role="status" className="text-sub text-secondary">
+            Updating…
+          </span>
+        ) : null}
+      </div>
 
-      <div className="mt-6 border-t border-line">
+      <div
+        className={`mt-6 border-t border-line${campaigns.isPlaceholderData ? ' opacity-60' : ''}`}
+        aria-busy={campaigns.isPlaceholderData || undefined}
+      >
         {campaigns.data?.campaigns.map((campaign) => (
           <div key={campaign.campaign_id} className="flex items-center gap-4 border-b border-line py-3">
             <div className="min-w-0 flex-1">
@@ -104,34 +122,70 @@ export function AdminCampaignsRoute() {
             {campaign.kind === 'attendance' ? (
               <span className="w-24 shrink-0 text-right text-sub text-secondary">From a class</span>
             ) : (
-              <Button variant="secondary" size="sm" className="shrink-0" onClick={() => setAwarding(campaign)}>
+              <Button variant="secondary" size="sm" className="shrink-0" onClick={() => openAward(campaign)}>
                 Give points
               </Button>
             )}
 
-            <Button
-              variant="secondary"
-              size="xs"
-              className="shrink-0"
-              onClick={() => {
-                setEditing(campaign)
-                setCreating(false)
-              }}
-            >
+            <Button variant="secondary" size="xs" className="shrink-0" onClick={() => openEdit(campaign)}>
               Edit
             </Button>
           </div>
         ))}
 
-        {campaigns.data && campaigns.data.campaigns.length === 0 ? (
+        {campaigns.data && !campaigns.isPlaceholderData && campaigns.data.campaigns.length === 0 ? (
           <p className="py-10 text-base text-ink">No campaigns of that kind yet.</p>
         ) : null}
       </div>
+
+      {awarding ? (
+        <AwardCampaignDialog
+          key={awarding.campaign_id}
+          campaign={awarding}
+          onClose={() => setAwarding(null)}
+        />
+      ) : null}
+
+      {creating || editing ? (
+        <BottomDialog
+          open
+          onOpenChange={(next) => {
+            if (!next && !formPending) {
+              closeForm()
+            }
+          }}
+          title={editing ? 'Edit campaign' : 'New campaign'}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault()
+            // TextInput takes no ref (and shared form.tsx is off-limits),
+            // so focus the sole input inside the Name field wrapper.
+            nameRef.current?.querySelector('input')?.focus()
+          }}
+        >
+          <CampaignForm
+            key={editing?.campaign_id ?? 'new'}
+            campaign={editing}
+            nameRef={nameRef}
+            onPendingChange={setFormPending}
+            onDone={closeForm}
+          />
+        </BottomDialog>
+      ) : null}
     </section>
   )
 }
 
-function CampaignForm({ campaign, onDone }: { campaign: Campaign | null; onDone: () => void }) {
+function CampaignForm({
+  campaign,
+  onDone,
+  onPendingChange,
+  nameRef,
+}: {
+  campaign: Campaign | null
+  onDone: () => void
+  onPendingChange: (pending: boolean) => void
+  nameRef: RefObject<HTMLDivElement | null>
+}) {
   const queryClient = useQueryClient()
   const [name, setName] = useState(campaign?.name ?? '')
   const [code, setCode] = useState(campaign?.code ?? '')
@@ -161,15 +215,16 @@ function CampaignForm({ campaign, onDone }: { campaign: Campaign | null; onDone:
     },
   })
 
-  return (
-    <form
-      className="mt-6 rounded-lg border border-line bg-surface p-6"
-      onSubmit={submit}
-    >
-      <h2 className="text-md font-semibold text-ink">{campaign ? 'Edit campaign' : 'New campaign'}</h2>
+  // The dialog shell lives in the route, so pending is reported up to
+  // gate its dismissal while a save is in flight.
+  useEffect(() => {
+    onPendingChange(pending)
+  }, [pending, onPendingChange])
 
+  return (
+    <form onSubmit={submit}>
       <div className="mt-6 grid gap-5 md:grid-cols-2">
-        <div className="md:col-span-2">
+        <div className="md:col-span-2" ref={nameRef}>
           <Field label="Name" error={fields.name}>
             {(id, invalid) => (
               <TextInput id={id} invalid={invalid} value={name} onChange={(e) => setName(e.target.value)} />
@@ -228,7 +283,15 @@ function CampaignForm({ campaign, onDone }: { campaign: Campaign | null; onDone:
 
       <div className="mt-6 space-y-4">
         <FormError message={error} />
-        <FormActions submitLabel={campaign ? 'Save campaign' : 'Create campaign'} busy={pending} onCancel={onDone} />
+        <FormActions
+          submitLabel={campaign ? 'Save campaign' : 'Create campaign'}
+          busy={pending}
+          onCancel={() => {
+            if (!pending) {
+              onDone()
+            }
+          }}
+        />
       </div>
     </form>
   )
@@ -239,10 +302,11 @@ function kindLabel(kind: CampaignKind): string {
 }
 
 
-// AwardCampaignSheet gives one campaign's points to named students. The amount
-// is the campaign's: the sheet shows it and never asks for it, so a coordinator
+// AwardCampaignDialog gives one campaign's points to named students. The amount
+// is the campaign's: the dialog shows it and never asks for it, so a coordinator
 // cannot award 5000 against a 10 point rule.
-function AwardCampaignSheet({ campaign, onClose }: { campaign: Campaign; onClose: () => void }) {
+function AwardCampaignDialog({ campaign, onClose }: { campaign: Campaign; onClose: () => void }) {
+  const searchRef = useRef<HTMLInputElement>(null)
   const awardImportPath = '/imports/campaign-awards?campaign_id=' + campaign.campaign_id
   const [query, setQuery] = useState('')
   const [chosen, setChosen] = useState<Student[]>([])
@@ -271,16 +335,20 @@ awardCampaignPoints(campaign.campaign_id, chosen.map((student) => student.studen
   })
 
   return (
-    <div className="mt-6 rounded-lg border border-line bg-surface p-4">
-      <div className="flex items-baseline gap-2">
-        <p className="text-md font-semibold text-ink">{campaign.name}</p>
-        <p className="num text-sub text-secondary">{campaign.points} points each</p>
-        <div className="flex-1" />
-        <Button variant="secondary" size="xs" onClick={onClose}>
-          Close
-        </Button>
-      </div>
-
+    <BottomDialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !award.isPending) {
+          onClose()
+        }
+      }}
+      title={campaign.name}
+      description={`${campaign.points} points each`}
+      onOpenAutoFocus={(event) => {
+        event.preventDefault()
+        searchRef.current?.focus()
+      }}
+    >
       <div className="mt-4 flex flex-wrap gap-2">
         <TemplateLink kind="campaign-awards" />
         <ImportButton path={awardImportPath} label="Import W-codes" />
@@ -288,6 +356,7 @@ awardCampaignPoints(campaign.campaign_id, chosen.map((student) => student.studen
       <label className="mt-4 block">
         <span className="mb-2 block text-sub font-medium text-ink">Find a student</span>
         <input
+          ref={searchRef}
           type="search"
           placeholder="W-code, name or nickname"
           value={query}
@@ -368,7 +437,7 @@ awardCampaignPoints(campaign.campaign_id, chosen.map((student) => student.studen
       >
         Give {campaign.points} points to {chosen.length || 'nobody yet'}
       </Button>
-    </div>
+    </BottomDialog>
   )
 }
 
