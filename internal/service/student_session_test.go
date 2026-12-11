@@ -16,6 +16,7 @@ import (
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/qr"
 	"github.com/warwick/checkin/internal/store"
+	"github.com/warwick/checkin/internal/testdb"
 )
 
 // The session rules are the promise the product makes to a student: a scan
@@ -23,7 +24,7 @@ import (
 // an injected clock, because an expiry is a comparison against a time, not a
 // field to assert.
 //
-// TEST_DATABASE_URL is required, exactly as for the award race test. Without it
+// A test database is required, exactly as for the award race test. Without one
 // the tests skip, so a developer without Postgres still gets a green suite.
 
 type testClock struct{ at time.Time }
@@ -47,8 +48,13 @@ func capabilityService(t *testing.T, pool *pgxpool.Pool, clock *testClock) *Capa
 }
 
 // nextWCode returns a six-digit W-code nobody has used in this test database.
+// It ensures the sequence exists, as testPool used to do before these tests
+// moved to testdb.Open (testPool still creates it for the race suite).
 func nextWCode(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
+	if _, err := pool.Exec(context.Background(), `create sequence if not exists test_wcode_seq`); err != nil {
+		t.Fatalf("wcode sequence: %v", err)
+	}
 	var n int64
 	if err := pool.QueryRow(context.Background(),
 		`select nextval('test_wcode_seq')`).Scan(&n); err != nil {
@@ -91,14 +97,14 @@ func countSessions(t *testing.T, pool *pgxpool.Pool, studentID uuid.UUID, kind s
 // go through the Ledger module, and a nil ledger would panic on redeem,
 // which reads to the student as "failed" and invites a retry.
 func TestStudentServiceWiresLedger(t *testing.T) {
-	svc := sessionService(t, testPool(t), &testClock{at: time.Now()})
+	svc := sessionService(t, testdb.Open(t), &testClock{at: time.Now()})
 	if svc.ledger == nil {
 		t.Fatal("ledger is nil: a redemption would panic on the spend")
 	}
 }
 
 func TestScanSessionIsFixedAtThirtyMinutes(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
 	svc := capabilityService(t, pool, clock)
@@ -152,7 +158,7 @@ func TestScanSessionIsFixedAtThirtyMinutes(t *testing.T) {
 }
 
 func TestLoginSlidesAndHasAnAbsoluteCap(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
 	svc := capabilityService(t, pool, clock)
@@ -197,7 +203,7 @@ func TestLoginSlidesAndHasAnAbsoluteCap(t *testing.T) {
 // TestRenewNeverExceedsTheAbsoluteCap isolates the least() in the UPDATE: a
 // renewal late in the fifth year must clamp to the cap, not add another window.
 func TestRenewNeverExceedsTheAbsoluteCap(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
 	svc := capabilityService(t, pool, clock)
@@ -240,7 +246,7 @@ func TestRenewNeverExceedsTheAbsoluteCap(t *testing.T) {
 }
 
 func TestLoginIsRememberedAndStoredHashed(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
 	svc := capabilityService(t, pool, clock)
@@ -277,7 +283,7 @@ func TestLoginIsRememberedAndStoredHashed(t *testing.T) {
 }
 
 func TestLoginRetiresAnExistingScanSession(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
 	svc := capabilityService(t, pool, clock)
@@ -302,7 +308,7 @@ func TestLoginRetiresAnExistingScanSession(t *testing.T) {
 }
 
 func TestScanReusesALoginInsteadOfMintingAnOrphan(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
 	svc := capabilityService(t, pool, clock)
@@ -344,7 +350,7 @@ func TestScanReusesALoginInsteadOfMintingAnOrphan(t *testing.T) {
 }
 
 func TestRenewIsRaceSafeAndThrottled(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
 	svc := capabilityService(t, pool, clock)
@@ -386,7 +392,7 @@ func TestRenewIsRaceSafeAndThrottled(t *testing.T) {
 }
 
 func TestPurgeRemovesBothKinds(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
 	svc := capabilityService(t, pool, clock)
@@ -425,7 +431,7 @@ func TestPurgeRemovesBothKinds(t *testing.T) {
 }
 
 func TestSignOutEndsTheSession(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
 	svc := capabilityService(t, pool, clock)
@@ -444,7 +450,7 @@ func TestSignOutEndsTheSession(t *testing.T) {
 }
 
 func TestExpiredAccountIsRefused(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
 	svc := capabilityService(t, pool, clock)
@@ -476,7 +482,7 @@ func TestExpiredAccountIsRefused(t *testing.T) {
 // record. Without this, the page's claim that a login proves presence less has
 // no evidence behind it.
 func TestLoginCheckInRecordsItsSource(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	attend := newRaceAttendance(pool)
 	fx := newRaceFixture(t, pool, nil)
@@ -499,7 +505,7 @@ func TestLoginCheckInRecordsItsSource(t *testing.T) {
 
 // TestTerminationEndsSessions closes the account and the device in one act.
 func TestTerminationEndsSessions(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	clock := &testClock{at: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)}
 	svc := capabilityService(t, pool, clock)
@@ -554,7 +560,7 @@ func TestLoginLimiterIsPerKey(t *testing.T) {
 // in-memory gate is what keeps ordinary pocket requests off the UPDATE path.
 // The scan kind is covered by TestScanSessionIsFixedAtThirtyMinutes.
 func TestResolveDoesNotRenewFreshLogin(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	clock := &testClock{at: time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)}
 	svc := capabilityService(t, pool, clock)

@@ -6,16 +6,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/warwick/checkin/internal/config"
 	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
+	"github.com/warwick/checkin/internal/testdb"
 )
 
 // Regression: the student door shares the "csrf" cookie name and overwrites
@@ -24,15 +23,7 @@ import (
 // cookie from the DB session token on every authenticated request, so a
 // plain GET heals it and the next POST passes requireCSRF.
 func TestStaffCSRFCookieRefreshesFromSession(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
-	pool, err := pgxpool.New(context.Background(), dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	hash, err := service.HashPassword("test-password-123")
 	if err != nil {

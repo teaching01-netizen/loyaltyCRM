@@ -2,29 +2,20 @@ package store
 
 import (
 	"context"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/warwick/checkin/internal/domain"
+	"github.com/warwick/checkin/internal/testdb"
 )
 
 // starts_at is stamped on first open (actual held time, matching the
 // migrated legacy meaning), preserved across reopen, and ends_at on
 // close. Before this, nothing in the app ever wrote starts_at.
 func TestSetSessionStatusStampsActualTimes(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
-	pool, err := pgxpool.New(context.Background(), dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
+	pool := testdb.Open(t)
 	ctx := context.Background()
 	tag := uuid.NewString()[:8]
 

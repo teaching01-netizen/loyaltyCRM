@@ -7,37 +7,28 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/warwick/checkin/internal/config"
 	"github.com/warwick/checkin/internal/qr"
 	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
+	"github.com/warwick/checkin/internal/testdb"
 )
 
 // Student mutations carry the same double-submit CSRF check as staff
 // mutations: the session's derived token rides in the readable
 // student_csrf cookie (distinct from the staff csrf cookie, so the two
 // doors sharing a browser cannot clobber each other) and must be echoed
-// in X-CSRF-Token. Needs TEST_DATABASE_URL like the
-// service race tests; without it the test skips.
+// in X-CSRF-Token. Needs a test database like the
+// service race tests; without one the test skips.
 
 func TestStudentMutationRequiresCSRFToken(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
-	pool, err := pgxpool.New(context.Background(), dsn)
-	if err != nil {
-		t.Fatalf("pool: %v", err)
-	}
-	defer pool.Close()
+	pool := testdb.Open(t)
 	ctx := context.Background()
 
 	var studentID uuid.UUID
