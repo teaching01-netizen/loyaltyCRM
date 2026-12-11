@@ -16,8 +16,8 @@ import (
 type Config struct {
 	Env             string
 	Addr            string
-	DatabaseURL     string
-	QRSecret        []byte
+	DatabaseURL     string `json:"-"`
+	QRSecret        []byte `json:"-"`
 	QRTTL           time.Duration
 	QRRotations     int
 	TrustProxy      bool
@@ -62,7 +62,8 @@ const (
 	envProd    = "prod"
 )
 
-// Load reads the environment. In dev, a missing QR secret is generated so a
+// Load reads the environment. APP_ENV must be dev, staging, or prod;
+// unset/empty defaults to dev. In dev, a missing QR secret is generated so a
 // fresh clone runs; in staging and prod it is required, because a defaulted
 // QR secret would let anyone forge check-in tokens. (There is deliberately
 // no SESSION_KEY: staff and student sessions are opaque tokens hashed at
@@ -70,6 +71,11 @@ const (
 // operators to rotate things that do nothing.)
 func Load() (*Config, error) {
 	env := getEnv("APP_ENV", envDev)
+	switch env {
+	case envDev, envStaging, envProd:
+	default:
+		return nil, fmt.Errorf("config: APP_ENV must be one of dev, staging, prod, got %q", env)
+	}
 
 	c := &Config{
 		Env:                       env,
