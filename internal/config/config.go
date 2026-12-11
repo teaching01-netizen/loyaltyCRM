@@ -107,7 +107,7 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
-	ttlSeconds, err := getInt("QR_TTL_SECONDS", 45)
+	ttlSeconds, err := getInt("QR_TTL_SECONDS", 60)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +187,7 @@ func getEnv(key, fallback string) string {
 
 // getBool and getInt are strict: a set-but-malformed value is a boot error
 // naming the variable, never a silent fallback. (TRUST_PROXY=tru silently
-// reading as false, or QR_TTL_SECONDS=abc as 45, hides operator mistakes
+// reading as false, or QR_TTL_SECONDS=abc as 60, hides operator mistakes
 // behind plausible defaults.)
 func getBool(key string, fallback bool) (bool, error) {
 	v := os.Getenv(key)
