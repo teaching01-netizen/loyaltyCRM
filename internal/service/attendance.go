@@ -78,7 +78,7 @@ type Attendance struct {
 // NewAttendance wires the class modules over injected repositories. Check-in gives class
 // points through the Ledger module: the scan and the teacher's stepper reach
 // the same write path, not two.
-func NewAttendance(tx TxRunner, courses attendanceCourses, students attendanceStudents, attend attendanceRepo, eligibility *Eligibility, hub SessionPublisher, gen *qr.Generator, rotations, qrSize int, ledger *Ledger, capability *Capability) *Attendance {
+func NewAttendance(tx TxRunner, courses attendanceCourses, students attendanceStudents, attend attendanceRepo, eligibility *Eligibility, hub SessionPublisher, pub EventPublisher, gen *qr.Generator, rotations, qrSize int, ledger *Ledger, capability *Capability) *Attendance {
 	d := deps{
 		courses:     courses,
 		students:    students,
@@ -96,7 +96,7 @@ func NewAttendance(tx TxRunner, courses attendanceCourses, students attendanceSt
 
 	return &Attendance{
 		Room:     &Room{d},
-		CheckIn:  &CheckIn{d},
+		CheckIn:  &CheckIn{deps: d, pub: pub},
 		Absences: &Absences{d},
 	}
 }

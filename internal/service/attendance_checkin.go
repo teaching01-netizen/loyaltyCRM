@@ -15,7 +15,12 @@ import (
 
 // CheckIn is the module a scan calls. A code and a signed-in student reach the
 // same record through it, so the two doors cannot grant different things.
-type CheckIn struct{ deps }
+type CheckIn struct {
+	deps
+	// pub is this module's own check-in publisher, injected by
+	// NewAttendance over the same hub the room publishes through.
+	pub EventPublisher
+}
 
 // CheckInOutcome is what a scan did: whether the row already existed, the
 // student, and the points the scan earned. A duplicate is free, so the caller
@@ -79,43 +84,22 @@ func (a *CheckIn) ForStudent(ctx context.Context, token string, student domain.S
 // the row already present and skipped the award. Atomic here means the
 // student simply scans again.
 func (a *CheckIn) forScan(ctx context.Context, tok qr.Token, session domain.Session, student domain.Student, source string) (CheckInOutcome, error) {
-	var outcome CheckInOutcome
-	err := a.db.InTx(ctx, func(tx store.Querier) error {
-		enrolled, err := a.students.IsEnrolledQ(ctx, tx, session.CourseID, student.ID)
-		if err != nil {
-			return err
-		}
-		if !enrolled {
-			return errs.NotEnrolled()
-		}
-
-		rotation := tok.Rotation
-		_, already, err := a.attend.CheckIn(ctx, tx, tok.SessionID, student.ID, source, &rotation, nil, nil)
-		if err != nil {
-			return err
-		}
-		outcome = CheckInOutcome{Already: already, Student: student}
-		if already {
-			return nil
-		}
-
-		scan, err := a.ledger.awardScanTx(ctx, tx, tok.SessionID, student.ID)
-		if err != nil {
-			return err
-		}
-		outcome.AwardOutcome = scan.Outcome
-		if scan.Outcome == ScanAwarded {
-			outcome.Points = &AwardedPoints{Awarded: scan.Points, Balance: scan.Balance, CampaignName: scan.CampaignName}
-		}
-		return nil
+	rotation := int32(tok.Rotation)
+	recorded, err := a.ledger.RecordScan(ctx, ScanCommand{
+		SessionID: tok.SessionID, CourseID: session.CourseID, StudentID: student.ID,
+		Source: source, Rotation: &rotation,
 	})
 	if err != nil {
-		return CheckInOutcome{}, errs.As(err)
+		return CheckInOutcome{}, err
+	}
+	outcome := CheckInOutcome{Already: recorded.Already, Student: student, AwardOutcome: recorded.Scan.Outcome}
+	if recorded.Scan.Outcome == ScanAwarded {
+		outcome.Points = &AwardedPoints{Awarded: recorded.Scan.Points, Balance: recorded.Scan.Balance, CampaignName: recorded.Scan.CampaignName}
 	}
 
-	if !outcome.Already && a.ledger.pub != nil {
+	if !outcome.Already && a.pub != nil {
 		at := a.now()
-		a.ledger.pub.PublishCheckin(CheckinEvent{
+		a.pub.PublishCheckin(CheckinEvent{
 			SessionID: tok.SessionID, StudentID: student.ID, WCode: student.WCode,
 			FullName: student.DisplayName(), CheckedInAt: &at, Source: "qr",
 		})
@@ -164,9 +148,9 @@ func (a *CheckIn) Manual(ctx context.Context, sessionID int64, studentID uuid.UU
 		return errs.AlreadyCheckedIn()
 	}
 
-	if a.ledger.pub != nil {
+	if a.pub != nil {
 		at := a.now()
-		a.ledger.pub.PublishCheckin(CheckinEvent{
+		a.pub.PublishCheckin(CheckinEvent{
 			SessionID: sessionID, StudentID: studentID, Source: "manual",
 			CheckedInAt: &at, AddedBy: actor.FullName, Note: noteText,
 		})
@@ -196,8 +180,8 @@ func (a *CheckIn) Undo(ctx context.Context, sessionID int64, studentID uuid.UUID
 		return errs.Conflict("Only a check-in added by staff can be removed.")
 	}
 
-	if a.ledger.pub != nil {
-		a.ledger.pub.PublishCheckin(CheckinEvent{
+	if a.pub != nil {
+		a.pub.PublishCheckin(CheckinEvent{
 			SessionID: sessionID, StudentID: studentID, RemovedBy: actor.FullName,
 		})
 	}

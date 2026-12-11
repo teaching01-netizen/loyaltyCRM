@@ -182,6 +182,9 @@ func newProveFx() *proveFx {
 	ci.courses = courses
 	ci.students = students
 	ci.attend = &proveAttend{already: true}
+	// forScan degrades through Ledger.RecordScan now; over these fakes
+	// the insert always reports already, so the award is never reached.
+	ci.ledger = NewLedger(proveTx{}, nil, nil, nil, nil, nil, students, ci.attend, nil, nil)
 	ci.db = proveTx{}
 	ci.qr = gen
 	ci.now = clock.now

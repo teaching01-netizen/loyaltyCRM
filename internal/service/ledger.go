@@ -100,6 +100,35 @@ type ledgerStudents interface {
 	IsEnrolledQ(ctx context.Context, q store.Querier, courseID int64, studentID uuid.UUID) (bool, error)
 }
 
+// ledgerCheckIns is the check-in insert RecordScan records a scan
+// through: exactly the attendance repository method the scan door used.
+type ledgerCheckIns interface {
+	CheckIn(ctx context.Context, q store.Querier, sessionID int64, studentID uuid.UUID, source string, rotation *int16, actorID *uuid.UUID, note *string) (int64, bool, error)
+}
+
+// ledgerScanRecorder is the Ledger's one narrow consumer interface for
+// recording a scan: enrolment recheck plus check-in insert, the two
+// attendance reads/writes the scan door ran inside its transaction.
+type ledgerScanRecorder interface {
+	IsEnrolledQ(ctx context.Context, q store.Querier, courseID int64, studentID uuid.UUID) (bool, error)
+	CheckIn(ctx context.Context, q store.Querier, sessionID int64, studentID uuid.UUID, source string, rotation *int16, actorID *uuid.UUID, note *string) (int64, bool, error)
+}
+
+// scanRecorder adapts the students and attendance repositories to
+// ledgerScanRecorder; neither repository alone carries both methods.
+type scanRecorder struct {
+	students ledgerStudents
+	checkins ledgerCheckIns
+}
+
+func (r scanRecorder) IsEnrolledQ(ctx context.Context, q store.Querier, courseID int64, studentID uuid.UUID) (bool, error) {
+	return r.students.IsEnrolledQ(ctx, q, courseID, studentID)
+}
+
+func (r scanRecorder) CheckIn(ctx context.Context, q store.Querier, sessionID int64, studentID uuid.UUID, source string, rotation *int16, actorID *uuid.UUID, note *string) (int64, bool, error) {
+	return r.checkins.CheckIn(ctx, q, sessionID, studentID, source, rotation, actorID, note)
+}
+
 type hubPublisher struct{ hub *realtime.Hub }
 
 func (p hubPublisher) PublishCheckin(ev CheckinEvent) {
@@ -161,7 +190,7 @@ type Ledger struct {
 	courses     ledgerCourses
 	rewards     ledgerRewards
 	admin       ledgerAdmin
-	students    ledgerStudents
+	scans       ledgerScanRecorder
 	eligibility *Eligibility
 	pub         EventPublisher
 	now         func() time.Time
@@ -170,7 +199,7 @@ type Ledger struct {
 // NewLedger wires the module over injected repositories and transaction
 // runner. pub may be nil where the caller publishes itself (the scan
 // check-in event belongs to the check-in, not the award).
-func NewLedger(tx txRunner, points ledgerPoints, attend ledgerAttendance, courses ledgerCourses, rewards ledgerRewards, admin ledgerAdmin, students ledgerStudents, eligibility *Eligibility, pub EventPublisher) *Ledger {
+func NewLedger(tx txRunner, points ledgerPoints, attend ledgerAttendance, courses ledgerCourses, rewards ledgerRewards, admin ledgerAdmin, students ledgerStudents, checkins ledgerCheckIns, eligibility *Eligibility, pub EventPublisher) *Ledger {
 	return &Ledger{
 		tx:          tx,
 		points:      points,
@@ -178,7 +207,7 @@ func NewLedger(tx txRunner, points ledgerPoints, attend ledgerAttendance, course
 		courses:     courses,
 		rewards:     rewards,
 		admin:       admin,
-		students:    students,
+		scans:       scanRecorder{students: students, checkins: checkins},
 		eligibility: eligibility,
 		pub:         pub,
 		now:         time.Now,
@@ -303,8 +332,8 @@ func (l *Ledger) AwardScan(ctx context.Context, sessionID int64, studentID uuid.
 	return result, nil
 }
 
-// awardScanTx is AwardScan's body inside a caller's transaction. The scan
-// check-in runs it in the same transaction as the check-in insert, so a
+// awardScanTx is AwardScan's body inside a caller's transaction. RecordScan
+// runs it in the same transaction as the check-in insert, so a
 // failed award rolls the check-in back with it: a scan either lands whole
 // (check-in plus any award) or not at all, and the student can simply scan
 // again. Refusals and skips are outcomes, not errors, and commit the
@@ -359,6 +388,65 @@ func (l *Ledger) awardScanTx(ctx context.Context, tx store.Querier, sessionID in
 	}, nil
 }
 
+// ScanCommand is one proven scan to record: the ids the Capability
+// proof established, the source door ("qr" or "login"), and the QR
+// rotation the token carried (nil for a tokenless class check-in).
+type ScanCommand struct {
+	SessionID int64
+	CourseID  int64
+	StudentID uuid.UUID
+	Source    string
+	Rotation  *int32
+}
+
+// RecordedScan is what recording a scan did: whether the check-in row
+// already existed, and the scan award's outcome when it did not.
+type RecordedScan struct {
+	Already bool
+	Scan    ScanResult
+}
+
+// RecordScan records one proven scan and awards it in ONE transaction:
+// enrolment recheck, check-in insert, then the scan award. A duplicate
+// commits as already; a skipped or refused award commits the check-in
+// alone (the teacher awards by hand); a hard award failure rolls the
+// check-in back with it, so the student simply scans again.
+func (l *Ledger) RecordScan(ctx context.Context, cmd ScanCommand) (RecordedScan, error) {
+	var recorded RecordedScan
+	err := l.tx.InTx(ctx, func(q store.Querier) error {
+		enrolled, err := l.scans.IsEnrolledQ(ctx, q, cmd.CourseID, cmd.StudentID)
+		if err != nil {
+			return err
+		}
+		if !enrolled {
+			return errs.NotEnrolled()
+		}
+		var rotation *int16
+		if cmd.Rotation != nil {
+			r := int16(*cmd.Rotation)
+			rotation = &r
+		}
+		_, already, err := l.scans.CheckIn(ctx, q, cmd.SessionID, cmd.StudentID, cmd.Source, rotation, nil, nil)
+		if err != nil {
+			return err
+		}
+		recorded.Already = already
+		if already {
+			return nil
+		}
+		scan, err := l.awardScanTx(ctx, q, cmd.SessionID, cmd.StudentID)
+		if err != nil {
+			return err
+		}
+		recorded.Scan = scan
+		return nil
+	})
+	if err != nil {
+		return RecordedScan{}, errs.As(err)
+	}
+	return recorded, nil
+}
+
 // AwardCampaign gives a student the campaign's points. The amount is the
 // campaign's, never a caller's, under the same balance lock as a class award.
 func (l *Ledger) AwardCampaign(ctx context.Context, campaignID int64, studentID uuid.UUID, actor domain.User) (Result, error) {
@@ -410,7 +498,7 @@ func (l *Ledger) awardCampaign(ctx context.Context, campaignID int64, studentID 
 			}
 			enrolled := false
 			for _, courseID := range courseIDs {
-				ok, err := l.students.IsEnrolledQ(ctx, tx, courseID, studentID)
+				ok, err := l.scans.IsEnrolledQ(ctx, tx, courseID, studentID)
 				if err != nil {
 					return err
 				}
