@@ -18,6 +18,18 @@ import (
 // from/to parsing can be asserted at the HTTP seam without a database.
 type filterPointsSvc struct {
 	got service.MovementFilter
+
+	recipCampaignID int64
+	recipAfter      *int64
+	recipLimit      int
+	recipRows       []service.MovementView
+}
+
+func (f *filterPointsSvc) CampaignRecipients(_ context.Context, campaignID int64, afterID *int64, limit int) ([]service.MovementView, error) {
+	f.recipCampaignID = campaignID
+	f.recipAfter = afterID
+	f.recipLimit = limit
+	return f.recipRows, nil
 }
 
 func (f *filterPointsSvc) Movement(_ context.Context, flt service.MovementFilter) ([]service.MovementView, error) {

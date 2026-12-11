@@ -1,8 +1,6 @@
 package httpapi
 
 import (
-	"context"
-	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -374,17 +372,7 @@ func (s *Server) handleCampaignRecipients(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	// pointsSvc (server.go) does not yet name CampaignRecipients; the wired
-	// Points offers it, and a Points without it must fail loud rather than
-	// answer with a list it did not produce.
-	svc, ok := s.Points.(interface {
-		CampaignRecipients(ctx context.Context, campaignID int64, afterID *int64, limit int) ([]service.MovementView, error)
-	})
-	if !ok {
-		writeProblem(w, r, errs.Internal(errors.New("points service does not support campaign recipients")))
-		return
-	}
-	rows, err := svc.CampaignRecipients(r.Context(), campaignID, afterID, limit)
+	rows, err := s.Points.CampaignRecipients(r.Context(), campaignID, afterID, limit)
 	if err != nil {
 		writeProblem(w, r, err)
 		return

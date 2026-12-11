@@ -45,6 +45,7 @@ var documentedRoutes = []string{
 	"GET /api/v1/audit/actions",
 	"GET /api/v1/auth/me",
 	"GET /api/v1/campaigns",
+	"GET /api/v1/campaigns/{campaignID}/recipients",
 	"GET /api/v1/checkin/{token}/",
 	"GET /api/v1/checkin/{token}/me",
 	"GET /api/v1/checkin/{token}/rewards",

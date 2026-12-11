@@ -142,6 +142,7 @@ func (s *Server) staffRoutes() []route {
 		{http.MethodPost, "/campaigns", s.handleCreateCampaign, domain.PermCampaign},
 		{http.MethodPut, "/campaigns/{campaignID}", s.handleUpdateCampaign, domain.PermCampaign},
 		{http.MethodPost, "/campaigns/{campaignID}/awards", s.handleCampaignAwards, domain.PermCampaign},
+		{http.MethodGet, "/campaigns/{campaignID}/recipients", s.handleCampaignRecipients, domain.PermCampaign},
 
 		{http.MethodPost, "/students", s.handleCreateStudent, domain.PermStudent},
 		{http.MethodPut, "/students/{studentID}", s.handleUpdateStudent, domain.PermStudent},
