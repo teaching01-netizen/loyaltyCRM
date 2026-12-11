@@ -1,4 +1,4 @@
-import { api, del, post } from '../client'
+import { api, del, post, uploadFile } from '../client'
 import type { AdjustmentPreset, Campaign, CourseRow, MovementList, Student } from '../types'
 
 // Points operations: balances, the global movement screen, adjustment
@@ -30,6 +30,20 @@ export function createPreset(reason: string, points: number) {
 
 export function deletePreset(presetId: number) {
   return del(`/points/presets/${presetId}`)
+}
+
+export interface BulkAdjustSkip {
+  wcode: string
+  reason: string
+}
+
+export interface BulkAdjustResult {
+  applied: number
+  skipped: BulkAdjustSkip[]
+}
+
+export function importStudentsForPreset(presetId: number, file: File) {
+  return uploadFile<BulkAdjustResult>('/points/presets/' + presetId + '/adjustments/import', file)
 }
 
 export function adjustStudent(

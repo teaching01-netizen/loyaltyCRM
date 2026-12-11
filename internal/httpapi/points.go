@@ -1,12 +1,17 @@
 package httpapi
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/service"
+	"github.com/warwick/checkin/internal/xlsx"
 )
 
 // Global points surfaces: the movement screen, its CSV, the balances list,
@@ -123,6 +128,24 @@ func (s *Server) handleBalances(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, studentListResponse{Students: out})
 }
 
+func (s *Server) handleBalancesCSV(w http.ResponseWriter, r *http.Request) {
+	// The store caps Balances at 500 rows (a limit over 500 resets to 100),
+	// so 500 is the largest effective export and the same ceiling
+	// handleMovementCSV imposes. The search rides the same q param as the
+	// on-screen balances list, so the file always matches what is shown.
+	rows, err := s.Points.Balances(r.Context(), r.URL.Query().Get("q"), 500)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	out := make([][]string, 0, len(rows))
+	for _, st := range rows {
+		out = append(out, []string{st.WCode, st.DisplayName(), st.Nickname, strconv.Itoa(int(st.Balance))})
+	}
+	writeCSV(w, "balances.csv",
+		[]string{"W-code", "Full Name", "Nickname", "Current Points"}, out)
+}
+
 type presetRequest struct {
 	Reason string `json:"reason"`
 	Points int32  `json:"points"`
@@ -164,6 +187,102 @@ func (s *Server) handleDeletePreset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// bulkAdjustSkipRow and bulkAdjustResponse are this handler's wire shape,
+// kept local to points.go (not wire_points.go) because only the bulk
+// import produces them; the shared shapes there are golden-tested.
+type bulkAdjustSkipRow struct {
+	WCode  string `json:"wcode"`
+	Reason string `json:"reason"`
+}
+
+type bulkAdjustResponse struct {
+	Applied int                 `json:"applied"`
+	Skipped []bulkAdjustSkipRow `json:"skipped"`
+}
+
+func (s *Server) handleBulkAdjustImport(w http.ResponseWriter, r *http.Request) {
+	presetID, err := pathInt(r, "presetID")
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	data, _, err := readUpload(w, r, 10<<20)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	rows, err := xlsx.Read(data)
+	if err != nil {
+		// Same sentence the spreadsheet importer gives an unreadable file.
+		writeProblem(w, r, errs.FieldValidation("file", "That file is not a readable spreadsheet. Use the template."))
+		return
+	}
+	// Column A is the W-code. The first row rides along as a header only
+	// when it names the column; a file without one starts adjusting at
+	// row 1. Blank rows (and blank column A cells) carry no code.
+	wcodes := make([]string, 0, len(rows))
+	for i, row := range rows {
+		if len(row) == 0 {
+			continue
+		}
+		if i == 0 {
+			switch strings.ToUpper(strings.TrimSpace(row[0])) {
+			case "W-CODE", "STUDENT ID":
+				continue
+			}
+		}
+		if code := strings.TrimSpace(row[0]); code != "" {
+			wcodes = append(wcodes, code)
+		}
+	}
+	if len(wcodes) > 5000 {
+		writeProblem(w, r, errs.FieldValidation("file",
+			"That file has more than 5000 student codes. Split it into smaller imports."))
+		return
+	}
+	if len(wcodes) == 0 {
+		writeProblem(w, r, errs.FieldValidation("file",
+			"No student codes were found in that file. Put one W-code per row in column A."))
+		return
+	}
+	// BulkAdjustByPreset lives on *service.Points but is not yet on the
+	// pointsSvc consumer interface in server.go (forbidden here; the
+	// orchestrator promotes it when registering the route). Assert the
+	// narrow capability and fail loud as INTERNAL rather than silently
+	// importing nothing if the wiring is missing.
+	bulk, ok := s.Points.(interface {
+		BulkAdjustByPreset(ctx context.Context, presetID int64, wcodes []string, actor domain.User) (service.BulkAdjustResult, error)
+	})
+	if !ok {
+		writeProblem(w, r, errs.Internal(fmt.Errorf("bulk adjustment is not wired")))
+		return
+	}
+	user, _ := UserFrom(r.Context())
+	result, err := bulk.BulkAdjustByPreset(r.Context(), presetID, wcodes, user)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	skipped := make([]bulkAdjustSkipRow, 0, len(result.Skipped))
+	for _, sk := range result.Skipped {
+		skipped = append(skipped, bulkAdjustSkipRow{WCode: sk.WCode, Reason: sk.Reason})
+	}
+	writeJSON(w, http.StatusOK, bulkAdjustResponse{Applied: result.Applied, Skipped: skipped})
+}
+
+func (s *Server) handleAdjustmentImportTemplate(w http.ResponseWriter, r *http.Request) {
+	data, err := xlsx.Write("Import", [][]string{{"W-code"}})
+	if err != nil {
+		writeProblem(w, r, errs.Internal(err))
+		return
+	}
+	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Disposition", "attachment; filename=adjustment-students.xlsx")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 func (s *Server) handleRedemptionsCSV(w http.ResponseWriter, r *http.Request) {

@@ -27,7 +27,7 @@ const MARCH = {
   created_at: '2026-03-15T10:00:00Z',
 }
 
-function stubPoints() {
+function stubPoints(presets: unknown[] = []) {
   return stubFetch((path, method) => {
     if (method === 'GET' && path.startsWith('/points/balances')) {
       return {
@@ -45,8 +45,14 @@ function stubPoints() {
       const inJanuary = params.get('from') === '2026-01-01' && params.get('to') === '2026-01-31'
       return { status: 200, body: { entries: inJanuary ? [JANUARY] : [MARCH, JANUARY] } }
     }
+    if (method === 'POST' && /^\/points\/presets\/\d+\/adjustments\/import$/.test(path)) {
+      return {
+        status: 200,
+        body: { applied: 2, skipped: [{ wcode: 'W999999', reason: 'Unknown student code' }] },
+      }
+    }
     if (method === 'GET' && path.startsWith('/points/presets')) {
-      return { status: 200, body: { presets: [] } }
+      return { status: 200, body: { presets } }
     }
     if (method === 'GET' && path.startsWith('/campaigns')) {
       return { status: 200, body: { campaigns: [] } }
@@ -85,6 +91,24 @@ describe('Points balances', () => {
     const names = screen.getAllByRole('link').map((a) => a.textContent).filter((n) => n !== 'Export CSV')
     expect(names).toEqual(['Payton Rodboon', 'Mina Chai'])
   })
+
+  it('carries the balances search into the CSV export href', async () => {
+    stubPoints()
+    renderPoints()
+
+    expect(await screen.findByRole('link', { name: 'Payton Rodboon' })).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Search students'), { target: { value: 'Pay' } })
+
+    // SearchField debounces 200ms before the page hears the query.
+    await waitFor(() => {
+      const href = screen
+        .getAllByRole('link', { name: 'Export CSV' })
+        .map((a) => a.getAttribute('href'))
+        .find((h) => h?.includes('/points/balances.csv'))
+      expect(href).toContain('q=Pay')
+    })
+  })
 })
 
 describe('Points movement date range', () => {
@@ -108,8 +132,37 @@ describe('Points movement date range', () => {
     )
     expect(movementCall).toBeDefined()
 
-    const exportLink = screen.getByRole('link', { name: 'Export CSV' })
-    expect(exportLink.getAttribute('href')).toContain('from=2026-01-01')
-    expect(exportLink.getAttribute('href')).toContain('to=2026-01-31')
+    const exportLink = screen.getAllByRole('link', { name: 'Export CSV' }).find((a) => a.getAttribute('href')?.includes('/points/movement.csv'))
+    expect(exportLink).toBeDefined()
+    expect(exportLink?.getAttribute('href')).toContain('from=2026-01-01')
+    expect(exportLink?.getAttribute('href')).toContain('to=2026-01-31')
+  })
+})
+
+describe('Points preset bulk import', () => {
+  it('uploads a spreadsheet to the preset, offers the template, and shows the applied/skipped summary', async () => {
+    const { calls } = stubPoints([
+      { preset_id: 7, reason: 'Late attendance', points: -10, is_active: true, created_at: '2026-01-01' },
+    ])
+    const { container } = renderPoints()
+
+    expect(await screen.findByText('Late attendance')).toBeInTheDocument()
+
+    const template = screen.getByRole('link', { name: 'Template' })
+    expect(template.getAttribute('href')).toContain('/points/presets/import-template')
+
+    const input = container.querySelector('input[type="file"]')
+    expect(input).not.toBeNull()
+    const file = new File(['W240001'], 'students.xlsx', {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    })
+    fireEvent.change(input as HTMLInputElement, { target: { files: [file] } })
+
+    expect(await screen.findByText(/Applied 2/)).toBeInTheDocument()
+    expect(screen.getByText(/W999999 — Unknown student code/)).toBeInTheDocument()
+
+    const post = calls.find((c) => c.method === 'POST' && c.path === '/points/presets/7/adjustments/import')
+    expect(post).toBeDefined()
+    expect(post?.body).toEqual({ file: '[form-data]' })
   })
 })
