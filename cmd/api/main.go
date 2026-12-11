@@ -99,7 +99,7 @@ func run() error {
 	// goes through this instance, so the balance lock, the audit discipline
 	// and the published events cannot drift between services.
 	eligibility := service.NewEligibility(db.Points(), db.Attendance())
-	ledger := service.NewLedger(db, db.Points(), db.Attendance(), db.Courses(), db.Rewards(), db.Admin(), db.Students(), eligibility, service.HubPublisher(hub))
+	ledger := service.NewLedger(db, db.Points(), db.Attendance(), db.Courses(), db.Rewards(), db.Admin(), db.Students(), db.Attendance(), eligibility, service.HubPublisher(hub))
 	// One Capability module for the whole process: every student door proves
 	// identity through it, so resolution, renewal and revocation cannot drift
 	// between routes. A scan is a fixed 30-minute capability. A login is
@@ -107,7 +107,7 @@ func run() error {
 	// hour at most, capped at five years.
 	capability := service.NewCapability(db.Students(), db.StudentSessions(), db.Courses(), gen, db.Attendance(),
 		30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, time.Now)
-	attend := service.NewAttendance(db, db.Courses(), db.Students(), db.Attendance(), eligibility, hub, gen, cfg.QRRotations, 480, ledger, capability)
+	attend := service.NewAttendance(db, db.Courses(), db.Students(), db.Attendance(), eligibility, hub, service.HubPublisher(hub), gen, cfg.QRRotations, 480, ledger, capability)
 	adminSvc := service.NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), ledger)
 
 	pointsSvc := service.NewPoints(db, db.Points(), db.Presets(), db.Students(), cfg.BangkokLocation, ledger)

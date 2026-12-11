@@ -106,7 +106,12 @@ func (f *proveRotations) CurrentRotation(_ context.Context, _ int64) (int16, err
 
 type proveTx struct{}
 
-func (proveTx) InTx(_ context.Context, fn func(pgx.Tx) error) error { return fn(nil) }
+func (proveTx) InTx(_ context.Context, fn func(store.Querier) error) error { return fn(nil) }
+
+func (proveTx) Audited(_ context.Context, fn func(q store.Querier) (*store.AuditSpec, error)) error {
+	_, err := fn(nil)
+	return err
+}
 
 func (proveTx) Exec(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
 	return pgconn.CommandTag{}, nil
@@ -182,6 +187,9 @@ func newProveFx() *proveFx {
 	ci.courses = courses
 	ci.students = students
 	ci.attend = &proveAttend{already: true}
+	// forScan degrades through Ledger.RecordScan now; over these fakes
+	// the insert always reports already, so the award is never reached.
+	ci.ledger = NewLedger(proveTx{}, nil, nil, nil, nil, nil, students, ci.attend, nil, nil)
 	ci.db = proveTx{}
 	ci.qr = gen
 	ci.now = clock.now

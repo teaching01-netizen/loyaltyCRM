@@ -116,7 +116,7 @@ type Querier interface {
 }
 
 // InTx runs fn in a transaction, rolling back on error or panic.
-func (s *Store) InTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
+func (s *Store) InTx(ctx context.Context, fn func(tx Querier) error) error {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
@@ -139,9 +139,9 @@ func (s *Store) InTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
 }
 
 // InTxValue is InTx for a function that produces a value.
-func InTxValue[T any](ctx context.Context, s *Store, fn func(tx pgx.Tx) (T, error)) (T, error) {
+func InTxValue[T any](ctx context.Context, s *Store, fn func(tx Querier) (T, error)) (T, error) {
 	var out T
-	err := s.InTx(ctx, func(tx pgx.Tx) error {
+	err := s.InTx(ctx, func(tx Querier) error {
 		v, err := fn(tx)
 		if err != nil {
 			return err

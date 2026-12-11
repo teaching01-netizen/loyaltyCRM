@@ -184,7 +184,11 @@ func queryTextRows(ctx context.Context, q Querier, sql string, args ...any) ([][
 // An upload is one upload_id across every table, so concurrent uploads never
 // collide, and rows older than the staging TTL are swept here first.
 func (s *Store) StageBundleRows(ctx context.Context, uploadID uuid.UUID, files map[string][][]string) error {
-	return s.InTx(ctx, func(tx pgx.Tx) error {
+	return s.InTx(ctx, func(tx Querier) error {
+		pgTx, ok := tx.(pgx.Tx)
+		if !ok {
+			return fmt.Errorf("stage bundle rows: transaction is not a pgx.Tx")
+		}
 		for _, sp := range BundleSpecs {
 			if _, err := tx.Exec(ctx, "delete from mig2."+sp.Table+" where staged_at < now() - interval '1 hour'"); err != nil {
 				return err
@@ -198,7 +202,7 @@ func (s *Store) StageBundleRows(ctx context.Context, uploadID uuid.UUID, files m
 			}
 			cols := append([]string{"upload_id"}, sp.Columns...)
 			src := &stagedRows{recs: recs, id: idText, idx: -1}
-			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"mig2", sp.Table}, cols, src); err != nil {
+			if _, err := pgTx.CopyFrom(ctx, pgx.Identifier{"mig2", sp.Table}, cols, src); err != nil {
 				return fmt.Errorf("stage %s: %w", sp.File, err)
 			}
 		}
@@ -227,7 +231,7 @@ func (r *stagedRows) Err() error { return nil }
 
 // DeleteStaged removes one upload's staging rows (after a successful apply).
 func (s *Store) DeleteStaged(ctx context.Context, uploadID uuid.UUID) error {
-	return s.InTx(ctx, func(tx pgx.Tx) error {
+	return s.InTx(ctx, func(tx Querier) error {
 		for _, sp := range BundleSpecs {
 			if _, err := tx.Exec(ctx, "delete from mig2."+sp.Table+" where upload_id = $1", uploadID); err != nil {
 				return err
@@ -250,7 +254,7 @@ func (s *Store) Watermark(ctx context.Context) (*time.Time, string, error) {
 
 // SetWatermarkTx records the watermark inside a caller-owned tx (the
 // full-sync load commits it atomically with the rebuilt data).
-func SetWatermarkTx(ctx context.Context, tx pgx.Tx, at time.Time, manifestHash string) error {
+func SetWatermarkTx(ctx context.Context, tx Querier, at time.Time, manifestHash string) error {
 	_, err := tx.Exec(ctx, `
 		update sync_state set last_sync_at = $2, last_manifest_hash = $3, updated_at = now()
 		where id = $1`, 1, at, manifestHash)

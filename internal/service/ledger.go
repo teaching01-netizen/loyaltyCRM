@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
@@ -48,13 +47,11 @@ type EventPublisher interface {
 	PublishCheckin(ev CheckinEvent)
 }
 
-// TxRunner is the transaction seam services write through: it runs a
-// function inside one transaction and, being a store.Querier, also serves
-// as the pool for reads outside one. *store.Store satisfies it; services
-// depend on this interface, never the concrete store.
-type TxRunner interface {
-	store.Querier
-	InTx(ctx context.Context, fn func(pgx.Tx) error) error
+// txRunner is the Ledger module's private transaction seam: it runs a
+// function inside one transaction. The Ledger never reads outside a
+// transaction, so no Querier crosses it.
+type txRunner interface {
+	InTx(ctx context.Context, fn func(store.Querier) error) error
 }
 
 // Consumer interfaces for the Ledger module: exactly the repository methods
@@ -90,6 +87,35 @@ type ledgerAdmin interface {
 
 type ledgerStudents interface {
 	IsEnrolledQ(ctx context.Context, q store.Querier, courseID int64, studentID uuid.UUID) (bool, error)
+}
+
+// ledgerCheckIns is the check-in insert RecordScan records a scan
+// through: exactly the attendance repository method the scan door used.
+type ledgerCheckIns interface {
+	CheckIn(ctx context.Context, q store.Querier, sessionID int64, studentID uuid.UUID, source string, rotation *int16, actorID *uuid.UUID, note *string) (int64, bool, error)
+}
+
+// ledgerScanRecorder is the Ledger's one narrow consumer interface for
+// recording a scan: enrolment recheck plus check-in insert, the two
+// attendance reads/writes the scan door ran inside its transaction.
+type ledgerScanRecorder interface {
+	IsEnrolledQ(ctx context.Context, q store.Querier, courseID int64, studentID uuid.UUID) (bool, error)
+	CheckIn(ctx context.Context, q store.Querier, sessionID int64, studentID uuid.UUID, source string, rotation *int16, actorID *uuid.UUID, note *string) (int64, bool, error)
+}
+
+// scanRecorder adapts the students and attendance repositories to
+// ledgerScanRecorder; neither repository alone carries both methods.
+type scanRecorder struct {
+	students ledgerStudents
+	checkins ledgerCheckIns
+}
+
+func (r scanRecorder) IsEnrolledQ(ctx context.Context, q store.Querier, courseID int64, studentID uuid.UUID) (bool, error) {
+	return r.students.IsEnrolledQ(ctx, q, courseID, studentID)
+}
+
+func (r scanRecorder) CheckIn(ctx context.Context, q store.Querier, sessionID int64, studentID uuid.UUID, source string, rotation *int16, actorID *uuid.UUID, note *string) (int64, bool, error) {
+	return r.checkins.CheckIn(ctx, q, sessionID, studentID, source, rotation, actorID, note)
 }
 
 type hubPublisher struct{ hub *realtime.Hub }
@@ -147,13 +173,13 @@ type ScanResult struct {
 // concurrent use: every method runs its own transaction and keeps per-call
 // state inside it.
 type Ledger struct {
-	db          TxRunner
+	tx          txRunner
 	points      ledgerPoints
 	attend      ledgerAttendance
 	courses     ledgerCourses
 	rewards     ledgerRewards
 	admin       ledgerAdmin
-	students    ledgerStudents
+	scans       ledgerScanRecorder
 	eligibility *Eligibility
 	pub         EventPublisher
 	now         func() time.Time
@@ -162,15 +188,15 @@ type Ledger struct {
 // NewLedger wires the module over injected repositories and transaction
 // runner. pub may be nil where the caller publishes itself (the scan
 // check-in event belongs to the check-in, not the award).
-func NewLedger(tx TxRunner, points ledgerPoints, attend ledgerAttendance, courses ledgerCourses, rewards ledgerRewards, admin ledgerAdmin, students ledgerStudents, eligibility *Eligibility, pub EventPublisher) *Ledger {
+func NewLedger(tx txRunner, points ledgerPoints, attend ledgerAttendance, courses ledgerCourses, rewards ledgerRewards, admin ledgerAdmin, students ledgerStudents, checkins ledgerCheckIns, eligibility *Eligibility, pub EventPublisher) *Ledger {
 	return &Ledger{
-		db:          tx,
+		tx:          tx,
 		points:      points,
 		attend:      attend,
 		courses:     courses,
 		rewards:     rewards,
 		admin:       admin,
-		students:    students,
+		scans:       scanRecorder{students: students, checkins: checkins},
 		eligibility: eligibility,
 		pub:         pub,
 		now:         time.Now,
@@ -195,7 +221,7 @@ func decisionErr(d domain.AwardDecision) error {
 // appendAndBalance is the shared tail of every write: append the entry, move
 // the cached balance by the same signed delta. The caller audits after it,
 // still inside the transaction.
-func (l *Ledger) appendAndBalance(ctx context.Context, tx pgx.Tx, e domain.LedgerEntry) (int64, int32, error) {
+func (l *Ledger) appendAndBalance(ctx context.Context, tx store.Querier, e domain.LedgerEntry) (int64, int32, error) {
 	entryID, err := l.points.AppendEntry(ctx, tx, e)
 	if err != nil {
 		return 0, 0, err
@@ -207,7 +233,7 @@ func (l *Ledger) appendAndBalance(ctx context.Context, tx pgx.Tx, e domain.Ledge
 	return entryID, balance, nil
 }
 
-func (l *Ledger) lockBalance(ctx context.Context, tx pgx.Tx, studentID uuid.UUID) (int32, error) {
+func (l *Ledger) lockBalance(ctx context.Context, tx store.Querier, studentID uuid.UUID) (int32, error) {
 	balance, err := l.attend.LockBalance(ctx, tx, studentID)
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -223,7 +249,7 @@ func (l *Ledger) lockBalance(ctx context.Context, tx pgx.Tx, studentID uuid.UUID
 // class as it is now, not as a caller loaded it before the transaction.
 func (l *Ledger) AwardClass(ctx context.Context, sessionID int64, studentID uuid.UUID, pts int32, actor domain.User) (Result, error) {
 	var result Result
-	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := l.tx.InTx(ctx, func(tx store.Querier) error {
 		session, err := l.courses.CourseSessionsForAward(ctx, tx, sessionID)
 		if err != nil {
 			if store.IsNotFound(err) {
@@ -257,8 +283,7 @@ func (l *Ledger) AwardClass(ctx context.Context, sessionID int64, studentID uuid
 		if err != nil {
 			return err
 		}
-		if err := note(ctx, tx, &actor.ID, ActAward, "student", studentID.String(), nil,
-			map[string]any{"points": pts, "session_id": session.ID, "campaign_id": session.CampaignID, "balance": balance}); err != nil {
+		if err := store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActAward, Entity: "student", EntityID: studentID.String(), Before: nil, After: map[string]any{"points": pts, "session_id": session.ID, "campaign_id": session.CampaignID, "balance": balance}}); err != nil {
 			return err
 		}
 		result = Result{
@@ -285,7 +310,7 @@ func (l *Ledger) AwardClass(ctx context.Context, sessionID int64, studentID uuid
 // award, and says so by name instead of by silent nil.
 func (l *Ledger) AwardScan(ctx context.Context, sessionID int64, studentID uuid.UUID) (ScanResult, error) {
 	var result ScanResult
-	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := l.tx.InTx(ctx, func(tx store.Querier) error {
 		r, err := l.awardScanTx(ctx, tx, sessionID, studentID)
 		result = r
 		return err
@@ -296,13 +321,13 @@ func (l *Ledger) AwardScan(ctx context.Context, sessionID int64, studentID uuid.
 	return result, nil
 }
 
-// awardScanTx is AwardScan's body inside a caller's transaction. The scan
-// check-in runs it in the same transaction as the check-in insert, so a
+// awardScanTx is AwardScan's body inside a caller's transaction. RecordScan
+// runs it in the same transaction as the check-in insert, so a
 // failed award rolls the check-in back with it: a scan either lands whole
 // (check-in plus any award) or not at all, and the student can simply scan
 // again. Refusals and skips are outcomes, not errors, and commit the
 // check-in alone, exactly as AwardScan always has.
-func (l *Ledger) awardScanTx(ctx context.Context, tx pgx.Tx, sessionID int64, studentID uuid.UUID) (ScanResult, error) {
+func (l *Ledger) awardScanTx(ctx context.Context, tx store.Querier, sessionID int64, studentID uuid.UUID) (ScanResult, error) {
 	session, err := l.courses.CourseSessionsForAward(ctx, tx, sessionID)
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -339,8 +364,7 @@ func (l *Ledger) awardScanTx(ctx context.Context, tx pgx.Tx, sessionID int64, st
 	if err != nil {
 		return ScanResult{}, err
 	}
-	if err := note(ctx, tx, nil, ActAward, "student", studentID.String(), nil,
-		map[string]any{"points": campaign.Points, "session_id": session.ID, "campaign_id": session.CampaignID, "balance": balance}); err != nil {
+	if err := store.WriteAudit(ctx, tx, store.AuditSpec{Actor: nil, Action: ActAward, Entity: "student", EntityID: studentID.String(), Before: nil, After: map[string]any{"points": campaign.Points, "session_id": session.ID, "campaign_id": session.CampaignID, "balance": balance}}); err != nil {
 		return ScanResult{}, err
 	}
 	return ScanResult{
@@ -351,6 +375,65 @@ func (l *Ledger) awardScanTx(ctx context.Context, tx pgx.Tx, sessionID int64, st
 		},
 		Outcome: ScanAwarded,
 	}, nil
+}
+
+// ScanCommand is one proven scan to record: the ids the Capability
+// proof established, the source door ("qr" or "login"), and the QR
+// rotation the token carried (nil for a tokenless class check-in).
+type ScanCommand struct {
+	SessionID int64
+	CourseID  int64
+	StudentID uuid.UUID
+	Source    string
+	Rotation  *int32
+}
+
+// RecordedScan is what recording a scan did: whether the check-in row
+// already existed, and the scan award's outcome when it did not.
+type RecordedScan struct {
+	Already bool
+	Scan    ScanResult
+}
+
+// RecordScan records one proven scan and awards it in ONE transaction:
+// enrolment recheck, check-in insert, then the scan award. A duplicate
+// commits as already; a skipped or refused award commits the check-in
+// alone (the teacher awards by hand); a hard award failure rolls the
+// check-in back with it, so the student simply scans again.
+func (l *Ledger) RecordScan(ctx context.Context, cmd ScanCommand) (RecordedScan, error) {
+	var recorded RecordedScan
+	err := l.tx.InTx(ctx, func(q store.Querier) error {
+		enrolled, err := l.scans.IsEnrolledQ(ctx, q, cmd.CourseID, cmd.StudentID)
+		if err != nil {
+			return err
+		}
+		if !enrolled {
+			return errs.NotEnrolled()
+		}
+		var rotation *int16
+		if cmd.Rotation != nil {
+			r := int16(*cmd.Rotation)
+			rotation = &r
+		}
+		_, already, err := l.scans.CheckIn(ctx, q, cmd.SessionID, cmd.StudentID, cmd.Source, rotation, nil, nil)
+		if err != nil {
+			return err
+		}
+		recorded.Already = already
+		if already {
+			return nil
+		}
+		scan, err := l.awardScanTx(ctx, q, cmd.SessionID, cmd.StudentID)
+		if err != nil {
+			return err
+		}
+		recorded.Scan = scan
+		return nil
+	})
+	if err != nil {
+		return RecordedScan{}, errs.As(err)
+	}
+	return recorded, nil
 }
 
 // AwardCampaign gives a student the campaign's points. The amount is the
@@ -377,7 +460,7 @@ func (l *Ledger) AwardEnrollment(ctx context.Context, campaignID int64, studentI
 func (l *Ledger) awardCampaign(ctx context.Context, campaignID int64, studentID uuid.UUID, actor domain.User, courseID *int64) (Result, bool, error) {
 	var result Result
 	var alreadyPaid bool
-	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := l.tx.InTx(ctx, func(tx store.Querier) error {
 		campaign, err := l.attend.CampaignByID(ctx, tx, campaignID)
 		if err != nil {
 			if store.IsNotFound(err) {
@@ -404,7 +487,7 @@ func (l *Ledger) awardCampaign(ctx context.Context, campaignID int64, studentID 
 			}
 			enrolled := false
 			for _, courseID := range courseIDs {
-				ok, err := l.students.IsEnrolledQ(ctx, tx, courseID, studentID)
+				ok, err := l.scans.IsEnrolledQ(ctx, tx, courseID, studentID)
 				if err != nil {
 					return err
 				}
@@ -455,8 +538,7 @@ func (l *Ledger) awardCampaign(ctx context.Context, campaignID int64, studentID 
 		if err != nil {
 			return err
 		}
-		if err := note(ctx, tx, &actor.ID, ActCampaignAward, "student", studentID.String(), nil,
-			map[string]any{"campaign_id": campaignID, "points": campaign.Points, "balance": balance}); err != nil {
+		if err := store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActCampaignAward, Entity: "student", EntityID: studentID.String(), Before: nil, After: map[string]any{"campaign_id": campaignID, "points": campaign.Points, "balance": balance}}); err != nil {
 			return err
 		}
 		result = Result{
@@ -476,7 +558,7 @@ func (l *Ledger) awardCampaign(ctx context.Context, campaignID int64, studentID 
 // correctors serialise on the student's row and only the first reverses.
 func (l *Ledger) Correct(ctx context.Context, entryID int64, reason string, actor domain.User) (Result, error) {
 	var result Result
-	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := l.tx.InTx(ctx, func(tx store.Querier) error {
 		original, err := l.points.EntryByID(ctx, tx, entryID)
 		if err != nil {
 			if store.IsNotFound(err) {
@@ -531,9 +613,7 @@ func (l *Ledger) Correct(ctx context.Context, entryID int64, reason string, acto
 		if err != nil {
 			return err
 		}
-		if err := note(ctx, tx, &actor.ID, ActCorrect, "student", original.StudentID.String(),
-			map[string]any{"entry_id": original.ID, "points": original.Points},
-			map[string]any{"reversal": delta, "reason": desc, "balance": balance}); err != nil {
+		if err := store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActCorrect, Entity: "student", EntityID: original.StudentID.String(), Before: map[string]any{"entry_id": original.ID, "points": original.Points}, After: map[string]any{"reversal": delta, "reason": desc, "balance": balance}}); err != nil {
 			return err
 		}
 		result = Result{
@@ -564,7 +644,7 @@ func (l *Ledger) Adjust(ctx context.Context, studentID uuid.UUID, pts int32, rea
 	}
 
 	var result Result
-	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := l.tx.InTx(ctx, func(tx store.Querier) error {
 		current, err := l.lockBalance(ctx, tx, studentID)
 		if err != nil {
 			return err
@@ -583,8 +663,7 @@ func (l *Ledger) Adjust(ctx context.Context, studentID uuid.UUID, pts int32, rea
 		if err != nil {
 			return err
 		}
-		if err := note(ctx, tx, &actor.ID, ActAdjust, "student", studentID.String(), nil,
-			map[string]any{"points": pts, "balance": balance}); err != nil {
+		if err := store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActAdjust, Entity: "student", EntityID: studentID.String(), Before: nil, After: map[string]any{"points": pts, "balance": balance}}); err != nil {
 			return err
 		}
 		result = Result{
@@ -615,7 +694,7 @@ func (l *Ledger) Redeem(ctx context.Context, studentID uuid.UUID, rewardID int64
 // both the staff and the student route record the student as the actor.
 func (l *Ledger) Spend(ctx context.Context, studentID uuid.UUID, rewardID int64) (Result, error) {
 	var result Result
-	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := l.tx.InTx(ctx, func(tx store.Querier) error {
 		reward, err := l.rewards.RewardByIDTx(ctx, tx, rewardID)
 		if err != nil {
 			if store.IsNotFound(err) {
@@ -648,8 +727,7 @@ func (l *Ledger) Spend(ctx context.Context, studentID uuid.UUID, rewardID int64)
 		if err != nil {
 			return err
 		}
-		if err := note(ctx, tx, nil, ActRedeem, "student", studentID.String(), nil,
-			map[string]any{"reward_id": rewardID, "points": reward.Points, "redemption_id": redemptionID, "balance": newBalance}); err != nil {
+		if err := store.WriteAudit(ctx, tx, store.AuditSpec{Actor: nil, Action: ActRedeem, Entity: "student", EntityID: studentID.String(), Before: nil, After: map[string]any{"reward_id": rewardID, "points": reward.Points, "redemption_id": redemptionID, "balance": newBalance}}); err != nil {
 			return err
 		}
 		result = Result{
@@ -670,7 +748,7 @@ func (l *Ledger) Spend(ctx context.Context, studentID uuid.UUID, rewardID int64)
 // it, so a double-cancel serialises and the loser sees the flipped status.
 func (l *Ledger) Refund(ctx context.Context, studentID uuid.UUID, redemptionID int64) (Result, error) {
 	var result Result
-	err := l.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := l.tx.InTx(ctx, func(tx store.Querier) error {
 		if _, err := l.lockBalance(ctx, tx, studentID); err != nil {
 			return err
 		}
@@ -721,9 +799,7 @@ func (l *Ledger) Refund(ctx context.Context, studentID uuid.UUID, redemptionID i
 		if err != nil {
 			return err
 		}
-		if err := note(ctx, tx, nil, ActCancel, "redemption", strconv.FormatInt(redemptionID, 10),
-			map[string]any{"status": "awaiting", "points": row.Points},
-			map[string]any{"status": "cancelled", "refunded": row.Points, "balance": balance}); err != nil {
+		if err := store.WriteAudit(ctx, tx, store.AuditSpec{Actor: nil, Action: ActCancel, Entity: "redemption", EntityID: strconv.FormatInt(redemptionID, 10), Before: map[string]any{"status": "awaiting", "points": row.Points}, After: map[string]any{"status": "cancelled", "refunded": row.Points, "balance": balance}}); err != nil {
 			return err
 		}
 		result = Result{

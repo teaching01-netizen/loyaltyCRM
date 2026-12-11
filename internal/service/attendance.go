@@ -46,6 +46,13 @@ type attendanceRepo interface {
 	InsertRotation(ctx context.Context, sessionID int64, rotation int16, expiresAt time.Time, actorID uuid.UUID) error
 }
 
+// attendanceAuditer is the class modules' transaction seam: audited
+// transactions plus pool reads outside one. *store.Store satisfies it.
+type attendanceAuditer interface {
+	store.Querier
+	Audited(ctx context.Context, fn func(q store.Querier) (*store.AuditSpec, error)) error
+}
+
 // deps is what the four class modules share: the store, the stream and the
 // clock. It is one value copied into each module, so a test swapping the clock
 // swaps it for all of them.
@@ -53,7 +60,7 @@ type deps struct {
 	courses     attendanceCourses
 	students    attendanceStudents
 	attend      attendanceRepo
-	db          TxRunner
+	db          attendanceAuditer
 	hub         SessionPublisher
 	ledger      *Ledger
 	eligibility *Eligibility
@@ -78,7 +85,7 @@ type Attendance struct {
 // NewAttendance wires the class modules over injected repositories. Check-in gives class
 // points through the Ledger module: the scan and the teacher's stepper reach
 // the same write path, not two.
-func NewAttendance(tx TxRunner, courses attendanceCourses, students attendanceStudents, attend attendanceRepo, eligibility *Eligibility, hub SessionPublisher, gen *qr.Generator, rotations, qrSize int, ledger *Ledger, capability *Capability) *Attendance {
+func NewAttendance(tx attendanceAuditer, courses attendanceCourses, students attendanceStudents, attend attendanceRepo, eligibility *Eligibility, hub SessionPublisher, pub EventPublisher, gen *qr.Generator, rotations, qrSize int, ledger *Ledger, capability *Capability) *Attendance {
 	d := deps{
 		courses:     courses,
 		students:    students,
@@ -96,7 +103,7 @@ func NewAttendance(tx TxRunner, courses attendanceCourses, students attendanceSt
 
 	return &Attendance{
 		Room:     &Room{d},
-		CheckIn:  &CheckIn{d},
+		CheckIn:  &CheckIn{deps: d, pub: pub},
 		Absences: &Absences{d},
 	}
 }

@@ -60,7 +60,7 @@ func TestStudentMutationRequiresCSRFToken(t *testing.T) {
 	}
 	capability := service.NewCapability(db.Students(), db.StudentSessions(), db.Courses(), qr.New(make([]byte, 32), 45*time.Second),
 		db.Attendance(), 30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, time.Now)
-	ledger := service.NewLedger(db, db.Points(), db.Attendance(), db.Courses(), db.Rewards(), db.Admin(), db.Students(), service.NewEligibility(db.Points(), db.Attendance()), nil)
+	ledger := service.NewLedger(db, db.Points(), db.Attendance(), db.Courses(), db.Rewards(), db.Admin(), db.Students(), db.Attendance(), service.NewEligibility(db.Points(), db.Attendance()), nil)
 	pointsSvc := service.NewPoints(db, db.Points(), db.Presets(), db.Students(), bangkok, ledger)
 	srv := New(Deps{
 		Config:     cfg,

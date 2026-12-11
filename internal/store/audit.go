@@ -30,6 +30,12 @@ type Entry struct {
 // Write appends one row. A nil actor is written as null, because an import is
 // not a person.
 func (r *Audit) Write(ctx context.Context, q Querier, actor *uuid.UUID, action, entity, entityID string, before, after any) error {
+	// A student's own act has no staff actor, and a caller may hand us the
+	// zero uuid for one: null it here, or the foreign key refuses the row
+	// and rolls the act back with it.
+	if actor != nil && *actor == uuid.Nil {
+		actor = nil
+	}
 	var beforeJSON, afterJSON []byte
 	var err error
 
@@ -51,12 +57,41 @@ func (r *Audit) Write(ctx context.Context, q Querier, actor *uuid.UUID, action, 
 	return err
 }
 
+// AuditSpec is one audit row to append. Actor may be nil (or the zero
+// uuid, which WriteAudit normalises to nil) for acts no staff member did.
+type AuditSpec struct {
+	Actor    *uuid.UUID
+	Action   string
+	Entity   string
+	EntityID string
+	Before   any
+	After    any
+}
+
 // WriteAudit appends one audit row through q. It is Write without a
-// repository instance, for the service note helper that runs inside the
-// caller's transaction and owns no repository of its own: Write touches
-// only q, never the receiver's database.
-func WriteAudit(ctx context.Context, q Querier, actor *uuid.UUID, action, entity, entityID string, before, after any) error {
-	return (&Audit{}).Write(ctx, q, actor, action, entity, entityID, before, after)
+// repository instance, for callers that run inside a transaction and own
+// no repository of its own: Write touches only q, never the receiver's
+// database.
+func WriteAudit(ctx context.Context, q Querier, a AuditSpec) error {
+	return (&Audit{}).Write(ctx, q, a.Actor, a.Action, a.Entity, a.EntityID, a.Before, a.After)
+}
+
+// Audited runs fn in one transaction and, when fn returns a non-nil
+// AuditSpec, appends that audit row in the same transaction before
+// commit: the act and its record commit together or not at all. A nil
+// spec commits fn's work unaudited, preserving the paths that never
+// audited. Any error from fn or from the audit write rolls back.
+func (s *Store) Audited(ctx context.Context, fn func(q Querier) (*AuditSpec, error)) error {
+	return s.InTx(ctx, func(q Querier) error {
+		spec, err := fn(q)
+		if err != nil {
+			return err
+		}
+		if spec == nil {
+			return nil
+		}
+		return WriteAudit(ctx, q, *spec)
+	})
 }
 
 // ListFilter narrows the log. Every field is optional, so one screen can answer

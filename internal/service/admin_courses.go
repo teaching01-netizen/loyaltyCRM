@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
@@ -34,7 +33,7 @@ type adminCoursesRepo interface {
 }
 
 type adminCourses struct {
-	tx     TxRunner
+	tx     adminAuditer
 	repo   adminCoursesRepo
 	ledger *Ledger
 }
@@ -92,17 +91,13 @@ func (a *adminCourses) CreateCourse(ctx context.Context, d CourseDraft, actor do
 	}
 
 	var id int64
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		var err error
 		id, err = a.repo.CreateCourse(ctx, tx, in)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := note(ctx, tx, &actor.ID, ActCourseCreate, "course", strconv.FormatInt(id, 10), nil,
-			map[string]any{"name": in.Name}); err != nil {
-			return err
-		}
-		return nil
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActCourseCreate, Entity: "course", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"name": in.Name}}, nil
 	})
 	if err != nil {
 		if store.IsUniqueViolation(err, "") {
@@ -131,12 +126,12 @@ func (a *adminCourses) UpdateCourse(ctx context.Context, id int64, d CourseDraft
 		ActorID:     actor.ID,
 	}
 
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		if err := a.repo.UpdateCourse(ctx, tx, id, in); err != nil {
 			if store.IsNotFound(err) {
-				return errs.NotFound("course")
+				return nil, errs.NotFound("course")
 			}
-			return err
+			return nil, err
 		}
 		// Only the campaign links are reassignable. The class rows stay, because
 		// a class that already has a check-in cannot silently change its rule.
@@ -155,14 +150,14 @@ func (a *adminCourses) UpdateCourse(ctx context.Context, id int64, d CourseDraft
 			if _, err := tx.Exec(ctx, `
 				delete from course_campaigns where course_id = $1 and purpose = $2`,
 				id, purpose); err != nil {
-				return err
+				return nil, err
 			}
 			if campaignID != nil {
 				if _, err := tx.Exec(ctx, `
 					insert into course_campaigns (course_id, campaign_id, purpose)
 					values ($1, $2, $3) on conflict do nothing`,
 					id, *campaignID, purpose); err != nil {
-					return err
+					return nil, err
 				}
 			}
 		}
@@ -170,19 +165,18 @@ func (a *adminCourses) UpdateCourse(ctx context.Context, id int64, d CourseDraft
 			if _, err := tx.Exec(ctx, `
 				delete from course_campaigns where course_id = $1 and purpose = 'other'`,
 				id); err != nil {
-				return err
+				return nil, err
 			}
 			for _, otherID := range d.OtherCampaignIDs {
 				if _, err := tx.Exec(ctx, `
 					insert into course_campaigns (course_id, campaign_id, purpose)
 					values ($1, $2, 'other') on conflict do nothing`,
 					id, otherID); err != nil {
-					return err
+					return nil, err
 				}
 			}
 		}
-		return note(ctx, tx, &actor.ID, ActCourseUpdate, "course", strconv.FormatInt(id, 10), nil,
-			map[string]any{"name": in.Name, "is_active": in.IsActive})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActCourseUpdate, Entity: "course", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"name": in.Name, "is_active": in.IsActive}}, nil
 	})
 	if err != nil {
 		return errs.As(err)
@@ -196,12 +190,11 @@ func (a *adminCourses) SetCourseActive(ctx context.Context, id int64, active boo
 	if active {
 		action = ActCourseUpdate
 	}
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		if err := a.repo.SetCourseActive(ctx, tx, id, active, actor.ID); err != nil {
-			return err
+			return nil, err
 		}
-		return note(ctx, tx, &actor.ID, action, "course", strconv.FormatInt(id, 10), nil,
-			map[string]any{"is_active": active})
+		return &store.AuditSpec{Actor: &actor.ID, Action: action, Entity: "course", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"is_active": active}}, nil
 	})
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -225,10 +218,10 @@ func (a *adminCourses) Enroll(ctx context.Context, courseID int64, studentIDs []
 	}
 
 	var addedIDs []uuid.UUID
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		var err error
 		addedIDs, err = a.repo.Enroll(ctx, tx, courseID, studentIDs, actor.ID)
-		return err
+		return nil, err
 	})
 	if err != nil {
 		if store.IsForeignKeyViolation(err) {
@@ -304,14 +297,13 @@ func (a *adminCourses) CreateCampaign(ctx context.Context, d CampaignDraft, acto
 	d.Code = strings.TrimSpace(d.Code)
 	d.Name = strings.TrimSpace(d.Name)
 	var id int64
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		var err error
 		id, err = a.repo.CreateCampaign(ctx, tx, d)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		return note(ctx, tx, &actor.ID, ActCampaignCreate, "campaign", strconv.FormatInt(id, 10), nil,
-			map[string]any{"name": d.Name, "kind": string(d.Kind), "points": d.Points})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActCampaignCreate, Entity: "campaign", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"name": d.Name, "kind": string(d.Kind), "points": d.Points}}, nil
 	})
 	if err != nil {
 		if store.IsUniqueViolation(err, "campaigns_code_key") {
@@ -329,12 +321,11 @@ func (a *adminCourses) UpdateCampaign(ctx context.Context, id int64, d CampaignD
 	}
 	d.Code = strings.TrimSpace(d.Code)
 	d.Name = strings.TrimSpace(d.Name)
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		if err := a.repo.UpdateCampaign(ctx, tx, id, d); err != nil {
-			return err
+			return nil, err
 		}
-		return note(ctx, tx, &actor.ID, ActCampaignUpdate, "campaign", strconv.FormatInt(id, 10), nil,
-			map[string]any{"name": d.Name, "kind": string(d.Kind), "points": d.Points})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActCampaignUpdate, Entity: "campaign", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"name": d.Name, "kind": string(d.Kind), "points": d.Points}}, nil
 	})
 	if err != nil {
 		if store.IsNotFound(err) {

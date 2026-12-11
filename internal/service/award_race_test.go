@@ -117,7 +117,7 @@ func newRaceAttendance(pool *pgxpool.Pool) *Attendance {
 	hub := realtime.NewHub()
 	capability := NewCapability(db.Students(), db.StudentSessions(), db.Courses(), gen, db.Attendance(),
 		30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, time.Now)
-	return NewAttendance(db, db.Courses(), db.Students(), db.Attendance(), testEligibility(db), hub, gen, 5, 480, testLedger(db, HubPublisher(hub)), capability)
+	return NewAttendance(db, db.Courses(), db.Students(), db.Attendance(), testEligibility(db), hub, HubPublisher(hub), gen, 5, 480, testLedger(db, HubPublisher(hub)), capability)
 }
 
 // raceLedger is the Ledger module the race fixtures award through, now that

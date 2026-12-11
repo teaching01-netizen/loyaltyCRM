@@ -39,7 +39,7 @@ func (r *recordingPublisher) count() int {
 
 // testLedger wires a Ledger over db's repositories the way main does.
 func testLedger(db *store.Store, pub EventPublisher) *Ledger {
-	return NewLedger(db, db.Points(), db.Attendance(), db.Courses(), db.Rewards(), db.Admin(), db.Students(), NewEligibility(db.Points(), db.Attendance()), pub)
+	return NewLedger(db, db.Points(), db.Attendance(), db.Courses(), db.Rewards(), db.Admin(), db.Students(), db.Attendance(), NewEligibility(db.Points(), db.Attendance()), pub)
 }
 
 // testEligibility wires an Eligibility over db's repositories.

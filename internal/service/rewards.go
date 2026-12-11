@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
@@ -25,15 +24,22 @@ type rewardsRepo interface {
 	SetRedemptionStatus(ctx context.Context, q store.Querier, id int64, status domain.RedemptionStatus, reason string, actorID *uuid.UUID) error
 }
 
+// rewardsAuditer is the Rewards module's transaction seam: audited
+// transactions plus pool reads outside one. *store.Store satisfies it.
+type rewardsAuditer interface {
+	store.Querier
+	Audited(ctx context.Context, fn func(q store.Querier) (*store.AuditSpec, error)) error
+}
+
 type Rewards struct {
 	rewards rewardsRepo
-	db      TxRunner
+	db      rewardsAuditer
 	ledger  *Ledger
 	now     func() time.Time
 }
 
 // NewRewards wires the rewards service over an injected repository.
-func NewRewards(tx TxRunner, rewards rewardsRepo, ledger *Ledger) *Rewards {
+func NewRewards(tx rewardsAuditer, rewards rewardsRepo, ledger *Ledger) *Rewards {
 	return &Rewards{
 		rewards: rewards,
 		db:      tx,
@@ -187,13 +193,12 @@ func (r *Rewards) Deliver(ctx context.Context, ids []int64, actor domain.User) (
 		// rolls this row's flip back instead of delivering it unaudited.
 		// Other rows already delivered stand; a retry reports them as
 		// NOT_AWAITING failures rather than double-delivering.
-		err = r.db.InTx(ctx, func(tx pgx.Tx) error {
+		err = r.db.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 			if err := r.rewards.SetRedemptionStatus(ctx, tx, id,
 				domain.RedemptionDelivered, "", &actor.ID); err != nil {
-				return err
+				return nil, err
 			}
-			return note(ctx, tx, &actor.ID, ActDeliver, "redemption", key,
-				map[string]any{"status": "awaiting"}, map[string]any{"status": "delivered"})
+			return &store.AuditSpec{Actor: &actor.ID, Action: ActDeliver, Entity: "redemption", EntityID: key, Before: map[string]any{"status": "awaiting"}, After: map[string]any{"status": "delivered"}}, nil
 		})
 		if err != nil {
 			// ErrNotAwaiting: a concurrent decision (student cancel, another
@@ -221,16 +226,16 @@ func (r *Rewards) Reject(ctx context.Context, id int64, reason string, actor dom
 
 	// The status flip and its audit row commit together. Auditing first (the
 	// old pool write) recorded rejections that then failed to land.
-	err := r.db.InTx(ctx, func(tx pgx.Tx) error {
+	err := r.db.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		row, err := r.rewards.RedemptionByID(ctx, tx, id)
 		if err != nil {
 			if store.IsNotFound(err) {
-				return errs.NotFound("redemption")
+				return nil, errs.NotFound("redemption")
 			}
-			return err
+			return nil, err
 		}
 		if !row.Status.CanReject() {
-			return errs.Conflict(fmt.Sprintf("That redemption is already %s.", row.Status))
+			return nil, errs.Conflict(fmt.Sprintf("That redemption is already %s.", row.Status))
 		}
 		if err := r.rewards.SetRedemptionStatus(ctx, tx, id,
 			domain.RedemptionRejected, reason, &actor.ID); err != nil {
@@ -238,13 +243,11 @@ func (r *Rewards) Reject(ctx context.Context, id int64, reason string, actor dom
 			// the row is already decided, which is a conflict about the
 			// redemption, not about the reason.
 			if errors.Is(err, store.ErrNotAwaiting) || store.IsCheckViolation(err) {
-				return errs.Conflict("That redemption has already been decided.")
+				return nil, errs.Conflict("That redemption has already been decided.")
 			}
-			return err
+			return nil, err
 		}
-		return note(ctx, tx, &actor.ID, ActReject, "redemption", strconv.FormatInt(id, 10),
-			map[string]any{"status": row.Status},
-			map[string]any{"status": "rejected", "reason": reason})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActReject, Entity: "redemption", EntityID: strconv.FormatInt(id, 10), Before: map[string]any{"status": row.Status}, After: map[string]any{"status": "rejected", "reason": reason}}, nil
 	})
 	if err != nil {
 		return errs.As(err)

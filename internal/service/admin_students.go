@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
@@ -28,7 +27,7 @@ type adminStudentSessions interface {
 }
 
 type adminStudents struct {
-	tx       TxRunner
+	tx       adminAuditer
 	repo     adminStudentsRepo
 	sessions adminStudentSessions
 }
@@ -51,14 +50,13 @@ func (a *adminStudents) CreateStudent(ctx context.Context, d StudentDraft, actor
 	d.ParentPhone = onlyDigits(d.ParentPhone)
 	d.AvatarURL = strings.TrimSpace(d.AvatarURL)
 	var id uuid.UUID
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		var err error
 		id, err = a.repo.CreateStudent(ctx, tx, d)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		return note(ctx, tx, &actor.ID, ActStudentCreate, "student", id.String(), nil,
-			map[string]any{"wcode": d.WCode})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActStudentCreate, Entity: "student", EntityID: id.String(), Before: nil, After: map[string]any{"wcode": d.WCode}}, nil
 	})
 	if err != nil {
 		if store.IsUniqueViolation(err, "students_wcode_key") {
@@ -85,12 +83,11 @@ func (a *adminStudents) UpdateStudent(ctx context.Context, id uuid.UUID, d Stude
 	d.Phone = onlyDigits(d.Phone)
 	d.ParentPhone = onlyDigits(d.ParentPhone)
 	d.AvatarURL = strings.TrimSpace(d.AvatarURL)
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		if err := a.repo.UpdateStudent(ctx, tx, id, d); err != nil {
-			return err
+			return nil, err
 		}
-		return note(ctx, tx, &actor.ID, ActStudentUpdate, "student", id.String(), nil,
-			map[string]any{"wcode": d.WCode})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActStudentUpdate, Entity: "student", EntityID: id.String(), Before: nil, After: map[string]any{"wcode": d.WCode}}, nil
 	})
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -112,15 +109,14 @@ func (a *adminStudents) UpdateStudent(ctx context.Context, id uuid.UUID, d Stude
 // without the session wipe in the same commit, a terminated student would
 // keep browsing rewards until the session's own window ended.
 func (a *adminStudents) Terminate(ctx context.Context, id uuid.UUID, actor domain.User) error {
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		if err := a.repo.Terminate(ctx, tx, id); err != nil {
-			return err
+			return nil, err
 		}
 		if err := a.sessions.DeleteAllForStudent(ctx, tx, id); err != nil {
-			return err
+			return nil, err
 		}
-		return note(ctx, tx, &actor.ID, ActStudentTerminate, "student", id.String(),
-			map[string]any{"is_active": true}, map[string]any{"is_active": false})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActStudentTerminate, Entity: "student", EntityID: id.String(), Before: map[string]any{"is_active": true}, After: map[string]any{"is_active": false}}, nil
 	})
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -133,12 +129,11 @@ func (a *adminStudents) Terminate(ctx context.Context, id uuid.UUID, actor domai
 
 // Reactivate restores a student and its audit row in one transaction.
 func (a *adminStudents) Reactivate(ctx context.Context, id uuid.UUID, actor domain.User) error {
-	err := a.tx.InTx(ctx, func(tx pgx.Tx) error {
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		if err := a.repo.Reactivate(ctx, tx, id); err != nil {
-			return err
+			return nil, err
 		}
-		return note(ctx, tx, &actor.ID, ActStudentReactivate, "student", id.String(),
-			map[string]any{"is_active": false}, map[string]any{"is_active": true})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActStudentReactivate, Entity: "student", EntityID: id.String(), Before: map[string]any{"is_active": false}, After: map[string]any{"is_active": true}}, nil
 	})
 	if err != nil {
 		if store.IsNotFound(err) {

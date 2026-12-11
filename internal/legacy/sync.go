@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/service"
@@ -1611,7 +1610,7 @@ func (m *Legacy) runSyncJob(jobID int64, lakeDir string, started time.Time) {
 			return
 		}
 		if job.ActorID != nil {
-			if err := m.db.InTx(ctx, func(tx pgx.Tx) error {
+			if err := m.db.InTx(ctx, func(tx store.Querier) error {
 				return noteAudit(ctx, tx, job.ActorID, service.ActMigrationSync, "migration", fmt.Sprint(jobID), nil,
 					map[string]any{"lake_dir": lakeDir, "manifest_hash": manifestHash})
 			}); err != nil {

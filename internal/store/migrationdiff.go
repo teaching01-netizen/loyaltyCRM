@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -500,7 +499,7 @@ func (s *Store) ApplyBundle(ctx context.Context, uploadID uuid.UUID, watermark *
 			continue
 		}
 		res := ApplyEntityResult{Entity: st.entity}
-		err := s.InTx(ctx, func(tx pgx.Tx) error {
+		err := s.InTx(ctx, func(tx Querier) error {
 			exec := func(sql string) (pgconn.CommandTag, error) {
 				args := []any{uploadID}
 				if strings.Contains(sql, "$2") {
@@ -530,7 +529,7 @@ func (s *Store) ApplyBundle(ctx context.Context, uploadID uuid.UUID, watermark *
 	// Advance serials past any preserved ids the successful entities landed.
 	// A failure here leaves serials behind preserved ids, so the next plain
 	// insert can collide: fail the apply rather than succeed silently.
-	if err := s.InTx(ctx, func(tx pgx.Tx) error {
+	if err := s.InTx(ctx, func(tx Querier) error {
 		for _, t := range []string{"roles", "campaigns", "courses", "rewards", "attendance_sessions", "redemptions", "points_ledger"} {
 			// COALESCE: max(id) is NULL on an empty table and setval would error.
 			q := fmt.Sprintf("SELECT setval(pg_get_serial_sequence('%s','id'), COALESCE((SELECT max(id) FROM %s), 1))", t, t)

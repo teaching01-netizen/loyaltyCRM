@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/store"
@@ -54,8 +53,8 @@ const (
 	ActMigrationFullSync  = "migration.full_sync"
 )
 
-// Audit is the read side. Writes go through note, which every mutation calls
-// inside its own transaction, so an act and its record commit together.
+// Audit is the read side. Writes go through store.WriteAudit, which every
+// mutation calls inside its own transaction, so an act and its record commit together.
 // auditReader is the consumer interface for Audit: exactly the read methods
 // it calls, copied from the store repository.
 type auditReader interface {
@@ -69,21 +68,6 @@ type Audit struct {
 
 func NewAudit(repo auditReader) *Audit {
 	return &Audit{store: repo}
-}
-
-// note writes one row inside the transaction that performed the act. It is a
-// helper, not a method, because every service calls it and none of them owns it.
-//
-// A failure here fails the act: an unaudited points award is exactly the debt
-// this table exists to remove.
-func note(ctx context.Context, q pgx.Tx, actor *uuid.UUID, action, entity, entityID string, before, after any) error {
-	// A student's own act has no staff actor, and a caller may hand us the
-	// zero uuid for one: null it here, exactly as Record does, or the
-	// foreign key refuses the row and rolls the act back with it.
-	if actor != nil && *actor == uuid.Nil {
-		actor = nil
-	}
-	return store.WriteAudit(ctx, q, actor, action, entity, entityID, before, after)
 }
 
 // ListFilter is the screen's filter, mirrored from the store.
