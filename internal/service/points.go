@@ -32,18 +32,25 @@ type pointsStudents interface {
 	ByID(ctx context.Context, id uuid.UUID) (domain.Student, error)
 }
 
+// pointsAuditer is the Points module's transaction seam: audited
+// transactions plus pool reads outside one. *store.Store satisfies it.
+type pointsAuditer interface {
+	store.Querier
+	Audited(ctx context.Context, fn func(q store.Querier) (*store.AuditSpec, error)) error
+}
+
 type Points struct {
 	points   pointsPoints
 	presets  pointsPresets
 	students pointsStudents
-	db       TxRunner
+	db       pointsAuditer
 	ledger   *Ledger
 	now      func() time.Time
 	loc      *time.Location
 }
 
 // NewPoints wires the ledger service over injected repositories.
-func NewPoints(tx TxRunner, points pointsPoints, presets pointsPresets, students pointsStudents, loc *time.Location, ledger *Ledger) *Points {
+func NewPoints(tx pointsAuditer, points pointsPoints, presets pointsPresets, students pointsStudents, loc *time.Location, ledger *Ledger) *Points {
 	return &Points{
 		points:   points,
 		presets:  presets,
@@ -159,13 +166,13 @@ func (p *Points) CreatePreset(ctx context.Context, reason string, points int32, 
 		return PresetView{}, errs.FieldValidation("points", "A preset is a non-zero amount within one adjustment.")
 	}
 	var row store.AdjustmentPreset
-	err := p.db.InTx(ctx, func(tx store.Querier) error {
+	err := p.db.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		var err error
 		row, err = p.presets.Create(ctx, tx, reason, points, actor.ID)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActPresetCreate, Entity: "adjustment_preset", EntityID: strconv.FormatInt(row.ID, 10), Before: nil, After: map[string]any{"reason": reason, "points": points}})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActPresetCreate, Entity: "adjustment_preset", EntityID: strconv.FormatInt(row.ID, 10), Before: nil, After: map[string]any{"reason": reason, "points": points}}, nil
 	})
 	if err != nil {
 		return PresetView{}, errs.Internal(err)
@@ -176,11 +183,11 @@ func (p *Points) CreatePreset(ctx context.Context, reason string, points int32, 
 // DeletePreset removes a preset and writes its audit row in one transaction.
 // Entries already written from it stay.
 func (p *Points) DeletePreset(ctx context.Context, id int64, actor domain.User) error {
-	err := p.db.InTx(ctx, func(tx store.Querier) error {
+	err := p.db.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		if err := p.presets.Delete(ctx, tx, id); err != nil {
-			return err
+			return nil, err
 		}
-		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActPresetDelete, Entity: "adjustment_preset", EntityID: strconv.FormatInt(id, 10), Before: map[string]any{"deleted": true}, After: nil})
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActPresetDelete, Entity: "adjustment_preset", EntityID: strconv.FormatInt(id, 10), Before: map[string]any{"deleted": true}, After: nil}, nil
 	})
 	if err != nil {
 		if store.IsNotFound(err) {

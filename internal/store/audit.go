@@ -76,6 +76,24 @@ func WriteAudit(ctx context.Context, q Querier, a AuditSpec) error {
 	return (&Audit{}).Write(ctx, q, a.Actor, a.Action, a.Entity, a.EntityID, a.Before, a.After)
 }
 
+// Audited runs fn in one transaction and, when fn returns a non-nil
+// AuditSpec, appends that audit row in the same transaction before
+// commit: the act and its record commit together or not at all. A nil
+// spec commits fn's work unaudited, preserving the paths that never
+// audited. Any error from fn or from the audit write rolls back.
+func (s *Store) Audited(ctx context.Context, fn func(q Querier) (*AuditSpec, error)) error {
+	return s.InTx(ctx, func(q Querier) error {
+		spec, err := fn(q)
+		if err != nil {
+			return err
+		}
+		if spec == nil {
+			return nil
+		}
+		return WriteAudit(ctx, q, *spec)
+	})
+}
+
 // ListFilter narrows the log. Every field is optional, so one screen can answer
 // "what happened to this student" and "what did this person do".
 type ListFilter struct {
