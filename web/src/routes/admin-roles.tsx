@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { problemDetail } from '../shared/api/client'
 import { createRole, deleteRole, listRoles, updateRolePermissions } from '../shared/api/ops/staff'
@@ -7,6 +7,7 @@ import type { RoleList, RoleRow } from '../shared/api/types'
 import { queryGate } from '../shared/ui/async'
 import { Button } from '../shared/ui/button'
 import { BottomDialog } from '../shared/ui/dialog'
+import { ConfirmDialog } from '../shared/ui/form'
 
 // Role and permission. The ten flags are the whole model, and this is the only
 // screen that changes them.
@@ -14,22 +15,17 @@ export function AdminRolesRoute() {
   const queryClient = useQueryClient()
   const [selected, setSelected] = useState<RoleRow | null>(null)
   const [creating, setCreating] = useState(false)
-  const [confirmDelete, setConfirmDelete] = useState<number | null>(null)
-  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState<RoleRow | null>(null)
 
   const remove = useMutation({
     mutationFn: (id: number) => deleteRole(id),
     onSuccess: (_data, id) => {
-      setConfirmDelete(null)
-      setDeleteError(null)
+      setDeleting(null)
       queryClient.setQueryData<RoleList>(qk.roles(), (old) =>
         old ? { ...old, roles: old.roles.filter((r) => r.role_id !== id) } : old,
       )
     },
-    onError: (err) => {
-      setConfirmDelete(null)
-      setDeleteError(problemDetail(err, 'That role could not be deleted.'))
-    },
+    // No onError close: the ConfirmDialog stays open and carries the error.
   })
 
   const roles = useQuery({
@@ -48,12 +44,6 @@ export function AdminRolesRoute() {
           Create role
         </Button>
       </div>
-      {deleteError ? (
-        <p role="alert" className="mt-3 text-sub text-red">
-          {deleteError}
-        </p>
-      ) : null}
-
       {queryGate(roles, 'roles')}
 
       {roles.data ? (
@@ -67,25 +57,12 @@ export function AdminRolesRoute() {
                     {role.permissions.length} of {roles.data.all_permissions.length} permissions
                   </p>
                 </div>
-                {confirmDelete === role.role_id ? (
-                  <>
-                    <Button variant="danger" size="sm" pending={remove.isPending} onClick={() => remove.mutate(role.role_id)}>
-                      Confirm delete
-                    </Button>
-                    <Button variant="quiet" size="sm" onClick={() => setConfirmDelete(null)}>
-                      Keep
-                    </Button>
-                  </>
-                ) : (
-                  <>
-                    <Button variant="secondary" size="xs" onClick={() => setSelected(role)}>
-                      Edit
-                    </Button>
-                    <Button variant="dangerQuiet" size="xs" onClick={() => setConfirmDelete(role.role_id)}>
-                      Delete
-                    </Button>
-                  </>
-                )}
+                <Button variant="secondary" size="xs" onClick={() => setSelected(role)}>
+                  Edit
+                </Button>
+                <Button variant="dangerQuiet" size="xs" onClick={() => setDeleting(role)}>
+                  Delete
+                </Button>
               </div>
             </li>
           ))}
@@ -122,6 +99,19 @@ export function AdminRolesRoute() {
             })
             setSelected(null)
           }}
+        />
+      ) : null}
+
+      {deleting ? (
+        <ConfirmDialog
+          open
+          title={`Delete ${deleting.name}?`}
+          description="The role is removed. If any account still carries this role, the server refuses the delete until those accounts are reassigned — and it refuses to delete the last administrator role."
+          confirmLabel="Delete role"
+          busy={remove.isPending}
+          error={remove.isError ? problemDetail(remove.error, 'That role could not be deleted.') : null}
+          onConfirm={() => remove.mutate(deleting.role_id)}
+          onClose={() => setDeleting(null)}
         />
       ) : null}
     </section>
@@ -192,10 +182,14 @@ function PermissionSheet({
     <BottomDialog
       open
       onOpenChange={(next) => {
-        if (!next) onClose()
+        if (!next && !save.isPending) onClose()
       }}
       title={role.name}
       description={`${flags.length} of ${allPermissions.length} selected`}
+      onOpenAutoFocus={(event) => {
+        event.preventDefault()
+        ;(event.currentTarget as HTMLElement).querySelector<HTMLElement>('input')?.focus()
+      }}
     >
 
         <PermissionChecklist allPermissions={allPermissions} flags={flags} onToggle={toggle} />
@@ -210,7 +204,7 @@ function PermissionSheet({
         <Button className="flex-1" pending={save.isPending} pendingLabel="Saving" onClick={() => save.mutate()}>
           Save permissions
         </Button>
-        <Button variant="quiet" onClick={onClose}>
+        <Button variant="quiet" disabled={save.isPending} onClick={onClose}>
           Cancel
         </Button>
       </div>
@@ -230,6 +224,7 @@ function CreateRoleSheet({
   const [name, setName] = useState('')
   const [flags, setFlags] = useState<string[]>([])
   const [error, setError] = useState<string | null>(null)
+  const nameRef = useRef<HTMLInputElement>(null)
 
   const create = useMutation({
     mutationFn: () => createRole(name.trim(), flags),
@@ -245,14 +240,19 @@ function CreateRoleSheet({
     <BottomDialog
       open
       onOpenChange={(next) => {
-        if (!next) onClose()
+        if (!next && !create.isPending) onClose()
       }}
       title="New role"
       description="Name it for the job it does, then tick what its people may reach."
+      onOpenAutoFocus={(event) => {
+        event.preventDefault()
+        nameRef.current?.focus()
+      }}
     >
       <label className="mt-4 block">
         <span className="text-sub font-medium text-ink">Role name</span>
         <input
+          ref={nameRef}
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="Front desk"
@@ -278,7 +278,7 @@ function CreateRoleSheet({
         >
           Create role
         </Button>
-        <Button variant="quiet" onClick={onClose}>
+        <Button variant="quiet" disabled={create.isPending} onClick={onClose}>
           Cancel
         </Button>
       </div>
