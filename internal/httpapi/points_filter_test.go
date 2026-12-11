@@ -23,6 +23,14 @@ type filterPointsSvc struct {
 	recipAfter      *int64
 	recipLimit      int
 	recipRows       []service.MovementView
+
+	balancesRows  []domain.Student
+	balancesQuery string
+	balancesLimit int
+
+	bulkPresetID int64
+	bulkWcodes   []string
+	bulkResult   service.BulkAdjustResult
 }
 
 func (f *filterPointsSvc) CampaignRecipients(_ context.Context, campaignID int64, afterID *int64, limit int) ([]service.MovementView, error) {
@@ -37,8 +45,16 @@ func (f *filterPointsSvc) Movement(_ context.Context, flt service.MovementFilter
 	return nil, nil
 }
 
-func (f *filterPointsSvc) Balances(context.Context, string, int) ([]domain.Student, error) {
-	return nil, nil
+func (f *filterPointsSvc) Balances(_ context.Context, q string, limit int) ([]domain.Student, error) {
+	f.balancesQuery = q
+	f.balancesLimit = limit
+	return f.balancesRows, nil
+}
+
+func (f *filterPointsSvc) BulkAdjustByPreset(_ context.Context, presetID int64, wcodes []string, _ domain.User) (service.BulkAdjustResult, error) {
+	f.bulkPresetID = presetID
+	f.bulkWcodes = wcodes
+	return f.bulkResult, nil
 }
 
 func (f *filterPointsSvc) Presets(context.Context) ([]service.PresetView, error) { return nil, nil }

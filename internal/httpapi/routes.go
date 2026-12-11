@@ -166,9 +166,12 @@ func (s *Server) staffRoutes() []route {
 		{http.MethodGet, "/points/movement", s.handleMovement, domain.PermPoint},
 		{http.MethodGet, "/points/movement.csv", s.handleMovementCSV, domain.PermPoint},
 		{http.MethodGet, "/points/balances", s.handleBalances, domain.PermPoint},
+		{http.MethodGet, "/points/balances.csv", s.handleBalancesCSV, domain.PermPoint},
 		{http.MethodGet, "/points/presets", s.handlePresets, domain.PermPoint},
+		{http.MethodGet, "/points/presets/import-template", s.handleAdjustmentImportTemplate, domain.PermPoint},
 		{http.MethodPost, "/points/presets", s.handleCreatePreset, domain.PermPoint},
 		{http.MethodDelete, "/points/presets/{presetID}", s.handleDeletePreset, domain.PermPoint},
+		{http.MethodPost, "/points/presets/{presetID}/adjustments/import", s.handleBulkAdjustImport, domain.PermPoint},
 
 		// Spreadsheet imports and their templates. The template handler
 		// checks the same permission per kind that its import route carries.

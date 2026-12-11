@@ -1,14 +1,11 @@
 package httpapi
 
 import (
-	"context"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/xlsx"
@@ -247,20 +244,8 @@ func (s *Server) handleBulkAdjustImport(w http.ResponseWriter, r *http.Request) 
 			"No student codes were found in that file. Put one W-code per row in column A."))
 		return
 	}
-	// BulkAdjustByPreset lives on *service.Points but is not yet on the
-	// pointsSvc consumer interface in server.go (forbidden here; the
-	// orchestrator promotes it when registering the route). Assert the
-	// narrow capability and fail loud as INTERNAL rather than silently
-	// importing nothing if the wiring is missing.
-	bulk, ok := s.Points.(interface {
-		BulkAdjustByPreset(ctx context.Context, presetID int64, wcodes []string, actor domain.User) (service.BulkAdjustResult, error)
-	})
-	if !ok {
-		writeProblem(w, r, errs.Internal(fmt.Errorf("bulk adjustment is not wired")))
-		return
-	}
 	user, _ := UserFrom(r.Context())
-	result, err := bulk.BulkAdjustByPreset(r.Context(), presetID, wcodes, user)
+	result, err := s.Points.BulkAdjustByPreset(r.Context(), presetID, wcodes, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
