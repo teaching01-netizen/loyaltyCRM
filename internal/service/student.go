@@ -76,15 +76,15 @@ func NewStudent(students studentStudents, rewards studentRewards, attend student
 
 // Class is one class as one student sees it.
 type Class struct {
-	SessionID    int64
-	SessionName  string
-	CourseID     int64
-	CourseName   string
-	Status       string
-	StartsAt     *time.Time
-	Points       int32
-	CheckedIn    bool
-	PointsEarned int32
+	SessionID    int64      `json:"session_id"`
+	SessionName  string     `json:"session_name"`
+	CourseID     int64      `json:"course_id"`
+	CourseName   string     `json:"course_name"`
+	Status       string     `json:"status"`
+	StartsAt     *time.Time `json:"starts_at,omitempty"`
+	Points       int32      `json:"points"`
+	CheckedIn    bool       `json:"checked_in"`
+	PointsEarned int32      `json:"points_earned"`
 }
 
 // Home is the student's own page when they are signed in: who they are, their

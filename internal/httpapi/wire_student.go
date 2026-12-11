@@ -100,21 +100,9 @@ func toProfile(p service.Profile, collectionPlace, collectionHours string) profi
 	}
 }
 
-type classRow struct {
-	SessionID    int64      `json:"session_id"`
-	SessionName  string     `json:"session_name"`
-	CourseID     int64      `json:"course_id"`
-	CourseName   string     `json:"course_name"`
-	Status       string     `json:"status"`
-	StartsAt     *time.Time `json:"starts_at,omitempty"`
-	Points       int32      `json:"points"`
-	CheckedIn    bool       `json:"checked_in"`
-	PointsEarned int32      `json:"points_earned"`
-}
-
 type homeResponse struct {
 	Student studentRow      `json:"student"`
-	Classes []classRow      `json:"classes"`
+	Classes []service.Class `json:"classes"`
 	Courses []homeCourseRow `json:"courses"`
 }
 
@@ -148,19 +136,9 @@ type homeNextRow struct {
 }
 
 func toHome(h service.Home) homeResponse {
-	classes := make([]classRow, 0, len(h.Classes))
-	for _, c := range h.Classes {
-		classes = append(classes, classRow{
-			SessionID:    c.SessionID,
-			SessionName:  c.SessionName,
-			CourseID:     c.CourseID,
-			CourseName:   c.CourseName,
-			Status:       c.Status,
-			StartsAt:     c.StartsAt,
-			Points:       c.Points,
-			CheckedIn:    c.CheckedIn,
-			PointsEarned: c.PointsEarned,
-		})
+	classes := h.Classes
+	if classes == nil {
+		classes = []service.Class{}
 	}
 	courses := make([]homeCourseRow, 0, len(h.Courses))
 	for _, c := range h.Courses {

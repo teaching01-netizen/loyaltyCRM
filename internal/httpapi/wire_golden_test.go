@@ -115,7 +115,7 @@ func TestWireGoldenZeroValues(t *testing.T) {
 		{"bagRow", bagRow{}, `{"redemption_id":0,"reward":` + redemptionRewardZero + `,"points":0,"status":"","at":` + gt0 + `,"reason":""}`},
 		{"service.SessionState", service.SessionState{}, `{"session_id":0,"session_name":"","course_id":0,"course_name":"","checked_in":false,"points_earned":0}`},
 		{"profileResponse", profileResponse{}, `{"student":` + studentRowZero + `,"months":null,"month":"","entries":null,"bag":null,"you":null}`},
-		{"classRow", classRow{}, `{"session_id":0,"session_name":"","course_id":0,"course_name":"","status":"","points":0,"checked_in":false,"points_earned":0}`},
+		{"service.Class", service.Class{}, `{"session_id":0,"session_name":"","course_id":0,"course_name":"","status":"","points":0,"checked_in":false,"points_earned":0}`},
 		{"homeResponse", homeResponse{}, `{"student":` + studentRowZero + `,"classes":null,"courses":null}`},
 		{"homeCourseRow", homeCourseRow{}, `{"course_id":0,"course_name":"","teacher_name":"","starts_on":"","ends_on":"","attended":0,"held":0,"upcoming":0,"points_earned":0,"attendance":null,"next":null}`},
 		{"homeAttendanceRow", homeAttendanceRow{}, `{"seq":0,"state":""}`},
@@ -219,7 +219,7 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 	bag := bagRow{RedemptionID: 1, Reward: redReward, Points: 100, Status: domain.RedemptionAwaiting, At: t1, Reason: "why"}
 	sessState := service.SessionState{SessionID: 11, SessionName: "S1", CourseID: 12, CourseName: "Math", CheckedIn: true, CheckedInAt: timep(t1), Source: "qr", PointsEarned: 5}
 	stuRow := studentRow{StudentID: uid, WCode: "W1", FullName: "Stu", Nickname: "Nick", School: "School", Balance: 90}
-	classOne := classRow{SessionID: 11, SessionName: "S1", CourseID: 12, CourseName: "Math", Status: "live", StartsAt: timep(t1), Points: 5, CheckedIn: true, PointsEarned: 5}
+	classOne := service.Class{SessionID: 11, SessionName: "S1", CourseID: 12, CourseName: "Math", Status: "live", StartsAt: timep(t1), Points: 5, CheckedIn: true, PointsEarned: 5}
 	attOne := homeAttendanceRow{Seq: 1, State: "attended"}
 	nextOne := homeNextRow{SessionID: 11, Seq: 2, SessionName: "S2", StartsAt: timep(t1), Points: 5, Status: "scheduled"}
 	homeCourse := homeCourseRow{CourseID: 12, CourseName: "Math", TeacherName: "T", StartsOn: "2026-01-01", EndsOn: "2026-03-01", Attended: 3, Held: 4, Upcoming: 5, PointsEarned: 15, Attendance: []homeAttendanceRow{attOne}, Next: &nextOne}
@@ -307,8 +307,8 @@ func TestWireGoldenPopulatedValues(t *testing.T) {
 		{"service.SessionState", sessState, sessionStateJSON},
 		{"service.SessionState nil optionals omitted", service.SessionState{SessionID: 11, SessionName: "S1", CourseID: 12, CourseName: "Math", PointsEarned: 5}, `{"session_id":11,"session_name":"S1","course_id":12,"course_name":"Math","checked_in":false,"points_earned":5}`},
 		{"profileResponse", profileResponse{Student: stuRow, Months: []string{"2026-01"}, Month: "2026-01", Entries: []ledgerRow{ledgerOne}, Bag: []bagRow{bag}, You: &sessState, CollectionPlace: "office", CollectionHours: "9-17"}, `{"student":` + studentRowJSON + `,"months":["2026-01"],"month":"2026-01","entries":[` + ledgerJSON + `],"bag":[` + bagJSON + `],"you":` + sessionStateJSON + `,"collection_place":"office","collection_hours":"9-17"}`},
-		{"classRow", classOne, classJSON},
-		{"homeResponse", homeResponse{Student: stuRow, Classes: []classRow{classOne}, Courses: []homeCourseRow{homeCourse}}, `{"student":` + studentRowJSON + `,"classes":[` + classJSON + `],"courses":[` + homeCourseJSON + `]}`},
+		{"service.Class", classOne, classJSON},
+		{"homeResponse", homeResponse{Student: stuRow, Classes: []service.Class{classOne}, Courses: []homeCourseRow{homeCourse}}, `{"student":` + studentRowJSON + `,"classes":[` + classJSON + `],"courses":[` + homeCourseJSON + `]}`},
 		{"homeCourseRow", homeCourse, homeCourseJSON},
 		{"homeAttendanceRow", attOne, attendanceJSON},
 		{"homeNextRow", nextOne, nextJSON},

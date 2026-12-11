@@ -51,7 +51,7 @@ var clientTypes = []clientType{
 	{bagRow{}, "StudentBagRow"},
 	{service.SessionState{}, "StudentSessionState"},
 	{profileResponse{}, "StudentProfile"},
-	{classRow{}, "StudentClass"},
+	{service.Class{}, "StudentClass"},
 	{homeResponse{}, "StudentHome"},
 	{auditRow{}, "AuditEntry"},
 	{sessionRow{}, "MySession"},
