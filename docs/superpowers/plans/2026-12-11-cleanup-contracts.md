@@ -62,3 +62,19 @@ docs/superpowers/plans/2026-12-11-backend-cleanup-parallel-plan.md
   GET /students list) stay "" — session-scoped staff actions, decision recorded here.
 - routes_test.go gains an allowlist: every staff route with perm "" must be listed
   with a one-line reason; unlisted "" route fails the test.
+## Wave 2 amendments (orchestrator, after Wave 1)
+
+- C3 addendum: testdb gains OpenWithMaxConns(t, n) (pools with MaxConns=n, same
+  skip/require semantics). errdiscipline migrates award_race_test.go testPool(t)
+  (MaxConns=24 race pool) and every remaining testPool caller to testdb, preserving
+  any wcode-sequence ensure the old helper provided; deletes testPool at 0 callers.
+  Wave-1 testdb deliberately skipped award_race (custom pool config) — this closes it.
+- store/migration*.go STAY in internal/store (SQL layer); internal/legacy imports
+  store concretes (Pool() still exported until Wave 3). Only service legacysync*/
+  migration_bundle* move to internal/legacy; service/migration.go becomes the
+  C1 facade (Backend iface + DTOs + MigrationConfig stay in service).
+- server.go (405 Allow header) is Wave-3 admin-split scope; Wave-2 errdiscipline
+  adds errs constructors + respond mapping only.
+- Env note: scripts/go.sh TMPDIR module cache fails to download in sandbox;
+  plain `go` (system cache) works. Workers may validate with plain go.
+  Fresh worktrees also need the gitignored webui/dist copied in to vet httpapi.
