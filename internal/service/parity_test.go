@@ -15,13 +15,14 @@ import (
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/store"
+	"github.com/warwick/checkin/internal/testdb"
 	"github.com/warwick/checkin/internal/xlsx"
 )
 
 // Parity features (docs/architecture/07-source-vs-rebuild-diff.md):
 // enrolment auto-award, per-class campaign limits, role lifecycle,
 // adjustment presets, specify-course scoping, and spreadsheet import.
-// All need a real database (TEST_DATABASE_URL), like the race suite.
+// All need a real database (via testdb.Open), like the race suite.
 
 type parityFixture struct {
 	courseID     int64
@@ -106,7 +107,7 @@ func newParityFixture(t *testing.T, pool *pgxpool.Pool) parityFixture {
 }
 
 func TestEnrollAwardsEnrollmentCampaignOnce(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
 	ledger := NewLedger(store.New(pool), nil)
 	admin := NewAdmin(store.New(pool), ledger)
@@ -137,7 +138,7 @@ func TestEnrollAwardsEnrollmentCampaignOnce(t *testing.T) {
 }
 
 func TestClassAwardCampaignLimitIsPerClass(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
 	ledger := NewLedger(store.New(pool), nil)
 	ctx := context.Background()
@@ -168,7 +169,7 @@ func TestClassAwardCampaignLimitIsPerClass(t *testing.T) {
 }
 
 func TestRoleCreateDeleteGuards(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
 	admin := NewAdmin(store.New(pool), nil)
 	ctx := context.Background()
@@ -197,7 +198,7 @@ func TestRoleCreateDeleteGuards(t *testing.T) {
 }
 
 func TestAdjustByPreset(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
 	ledger := NewLedger(store.New(pool), nil)
 	points := NewPoints(store.New(pool), timeBangkok(t), ledger)
@@ -233,7 +234,7 @@ func timeBangkok(t *testing.T) *time.Location {
 }
 
 func TestSpecifyCampaignRequiresLinkedEnrollment(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
 	ledger := NewLedger(store.New(pool), nil)
 	ctx := context.Background()
@@ -270,7 +271,7 @@ func TestSpecifyCampaignRequiresLinkedEnrollment(t *testing.T) {
 }
 
 func TestImportStudentsEnrollmentsAndAwards(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
 	ledger := NewLedger(store.New(pool), nil)
 	admin := NewAdmin(store.New(pool), ledger)
@@ -317,7 +318,7 @@ func TestImportStudentsEnrollmentsAndAwards(t *testing.T) {
 }
 
 func TestMediaUploadValidation(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
 	media := NewMediaService(store.New(pool))
 	ctx := context.Background()
@@ -351,7 +352,7 @@ func TestMediaUploadValidation(t *testing.T) {
 	}
 }
 func TestImportCampaignsCoursesAndAwards(t *testing.T) {
-	pool := testPool(t)
+	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
 	ledger := NewLedger(store.New(pool), nil)
 	admin := NewAdmin(store.New(pool), ledger)
