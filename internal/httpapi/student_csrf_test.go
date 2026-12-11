@@ -1,8 +1,6 @@
 package httpapi
 
 import (
-	"context"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,61 +12,39 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/warwick/checkin/internal/config"
-	"github.com/warwick/checkin/internal/qr"
+	"github.com/warwick/checkin/internal/domain"
+	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
-	"github.com/warwick/checkin/internal/testdb"
 )
 
 // Student mutations carry the same double-submit CSRF check as staff
 // mutations: the session's derived token rides in the readable
 // student_csrf cookie (distinct from the staff csrf cookie, so the two
 // doors sharing a browser cannot clobber each other) and must be echoed
-// in X-CSRF-Token. Needs a test database like the
-// service race tests; without one the test skips.
-
+// in X-CSRF-Token.
+//
+// Fake split: fakeCapability derives the CSRF token with the real
+// StudentCSRFToken/HashToken functions (as production Resolve does) for a
+// canned student, and fakeLedgerWriter refuses the redeem with a 404.
+// Session storage/renewal semantics stay service-tested; permission
+// strings stay covered by routes_test.go. What stays asserted here is the
+// middleware wiring: no header 403s and re-issues the student cookie, the
+// derived header passes through to the handler.
 func TestStudentMutationRequiresCSRFToken(t *testing.T) {
-	pool := testdb.Open(t)
-	ctx := context.Background()
-
-	var studentID uuid.UUID
-	for attempt := 0; ; attempt++ {
-		wcode := fmt.Sprintf("W%06d", uuid.New().ID()%1000000)
-		err := pool.QueryRow(ctx, `
-			insert into students (wcode, first_name_en, last_name_en)
-			values ($1, 'CSRF', 'Test') returning id`, wcode).Scan(&studentID)
-		if err == nil {
-			break
-		}
-		if attempt >= 5 {
-			t.Fatalf("student: %v", err)
-		}
-	}
 	token := "csrf-test-token-" + uuid.NewString()
-	if _, err := pool.Exec(ctx, `
-		insert into student_sessions (token_hash, student_id, kind, expires_at, absolute_expires_at)
-		values ($1, $2, 'login', now() + interval '1 hour', now() + interval '1 day')`,
-		store.HashToken(token), studentID); err != nil {
-		t.Fatalf("session: %v", err)
+	student := domain.Student{
+		ID:          uuid.MustParse("33333333-3333-3333-3333-333333333333"),
+		WCode:       "W123456",
+		FirstNameEN: "CSRF",
+		LastNameEN:  "Test",
+		IsActive:    true,
 	}
-
-	db := store.New(pool)
-	cfg := &config.Config{Env: "dev"}
-	bangkok, err := time.LoadLocation("Asia/Bangkok")
-	if err != nil {
-		t.Fatalf("location: %v", err)
-	}
-	capability := service.NewCapability(db.Students(), db.StudentSessions(), db.Courses(), qr.New(make([]byte, 32), 45*time.Second),
-		db.Attendance(), 30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, time.Now)
-	ledger := service.NewLedger(db, db.Points(), db.Attendance(), db.Courses(), db.Rewards(), db.Admin(), db.Students(), db.Attendance(), service.NewEligibility(db.Points(), db.Attendance()), nil)
-	pointsSvc := service.NewPoints(db, db.Points(), db.Presets(), db.Students(), bangkok, ledger)
 	srv := &Server{
-		Config:     cfg,
+		Config:     &config.Config{Env: "dev"},
 		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
-		DB:         db,
-		Capability: capability,
-		Students:   service.NewStudent(db.Students(), db.Rewards(), db.Attendance(), pointsSvc, db.Courses(), ledger, time.Now),
-		Ledger:     ledger,
+		Capability: &fakeCapability{student: student},
+		Ledger:     &fakeLedgerWriter{redeemErr: errs.NotFound("reward")},
 		Started:    time.Now(),
 	}
 	router := srv.Router()

@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -10,57 +9,43 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/warwick/checkin/internal/config"
-	"github.com/warwick/checkin/internal/legacy"
-	"github.com/warwick/checkin/internal/service"
-	"github.com/warwick/checkin/internal/store"
-	"github.com/warwick/checkin/internal/testdb"
+	"github.com/warwick/checkin/internal/errs"
 )
 
 // Doc 10 appendix A handler gates: full-sync is administrator-only and
-// answers 503 (not a job) while legacy or the rebuild target is unset.
+// answers 503 (not a job) while the rebuild target is unset.
+//
+// Fake split: as in migration_test.go, fakeAuth carries the real
+// permission strings for the PermAdministrator gate and fakeMigration
+// returns the same 503 sentence the legacy implementation returns for an
+// unset FULL_SYNC_TARGET_DATABASE_URL. The gate logic itself (configured
+// checks, same-database guard) stays tested in the legacy suite.
 func TestMigrationFullSyncGates(t *testing.T) {
-	pool := testdb.Open(t)
-	ctx := context.Background()
-	mkUser := func(role string) (string, string) {
-		hash, err := service.HashPassword("test-password-123")
-		if err != nil {
-			t.Fatal(err)
-		}
-		email := "fs-http-" + uuid.NewString()[:8] + "@test.local"
-		var id string
-		if err := pool.QueryRow(ctx, `
-			insert into users (email, full_name, password_hash, role_id)
-			select $1, 'FS HTTP', $2, r.id from roles r where r.name = $3 returning id::text`,
-			email, hash, role).Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		return email, "test-password-123"
-	}
 	loc, _ := time.LoadLocation("Asia/Bangkok")
-	cfg := &config.Config{Env: "dev", BangkokLocation: loc, SessionIdleTTL: time.Hour, SessionMaxTTL: 24 * time.Hour}
-	db := store.New(pool)
-	auth := service.NewAuth(store.NewUsers(pool), cfg.SessionIdleTTL, cfg.SessionMaxTTL)
-	// Legacy configured (fake values, never dialled: the target check
-	// fires first), rebuild target unset.
-	mig := legacy.New(db, service.MigrationConfig{
-		OldSiteBaseURL: "http://127.0.0.1:1", OldSiteUsername: "a@test.local",
-		OldSitePassword: "secret", Bangkok: loc,
-	}, nil)
+	cfg := &config.Config{Env: "dev", BangkokLocation: loc}
+	const (
+		teacherSID  = "teacher-session"
+		teacherCSRF = "teacher-csrf"
+		adminSID    = "admin-session"
+		adminCSRF   = "admin-csrf"
+	)
 	srv := &Server{
-		Config: cfg, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DB: db, Auth: auth,
-		Migration: mig, Started: time.Now(),
+		Config: cfg,
+		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Auth: &fakeAuth{bySession: map[string]fakeAuthResult{
+			teacherSID: {user: fakeTeacherUser(), csrf: teacherCSRF, stored: teacherSID},
+			adminSID:   {user: fakeAdminUser(), csrf: adminCSRF, stored: adminSID},
+		}},
+		// Legacy configured (sync_configured true), rebuild target unset.
+		Migration: &fakeMigration{
+			jobsConfigured: true,
+			fullSyncErr:    errs.ServiceUnavailable("Full sync is not configured on this server (FULL_SYNC_TARGET_DATABASE_URL is unset)."),
+		},
+		Started: time.Now(),
 	}
 	router := srv.Router()
-	signIn := func(email, pw string) (string, string) {
-		sess, err := auth.SignIn(ctx, email, pw, "127.0.0.1", "fs-test")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return sess.ID, sess.CSRFToken
-	}
+
 	doFullSync := func(sid, csrf string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/migration/full-sync", strings.NewReader(`{}`))
 		req.Header.Set("Content-Type", "application/json")
@@ -70,13 +55,10 @@ func TestMigrationFullSyncGates(t *testing.T) {
 		router.ServeHTTP(rec, req)
 		return rec
 	}
-	teacherEmail, teacherPW := mkUser("Teacher")
-	teacherSID, teacherCSRF := signIn(teacherEmail, teacherPW)
+
 	if rec := doFullSync(teacherSID, teacherCSRF); rec.Code != http.StatusForbidden {
 		t.Fatalf("teacher full-sync: got %d, want 403 (body %s)", rec.Code, rec.Body.String())
 	}
-	adminEmail, adminPW := mkUser("Administrator")
-	adminSID, adminCSRF := signIn(adminEmail, adminPW)
 	rec := doFullSync(adminSID, adminCSRF)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("admin full-sync with unset target: got %d, want 503 (body %s)", rec.Code, rec.Body.String())
