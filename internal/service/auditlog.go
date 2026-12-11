@@ -53,8 +53,8 @@ const (
 	ActMigrationFullSync  = "migration.full_sync"
 )
 
-// Audit is the read side. Writes go through note, which every mutation calls
-// inside its own transaction, so an act and its record commit together.
+// Audit is the read side. Writes go through store.WriteAudit, which every
+// mutation calls inside its own transaction, so an act and its record commit together.
 // auditReader is the consumer interface for Audit: exactly the read methods
 // it calls, copied from the store repository.
 type auditReader interface {
@@ -68,15 +68,6 @@ type Audit struct {
 
 func NewAudit(repo auditReader) *Audit {
 	return &Audit{store: repo}
-}
-
-// note writes one row inside the transaction that performed the act. It is a
-// helper, not a method, because every service calls it and none of them owns it.
-//
-// A failure here fails the act: an unaudited points award is exactly the debt
-// this table exists to remove.
-func note(ctx context.Context, q store.Querier, actor *uuid.UUID, action, entity, entityID string, before, after any) error {
-	return store.WriteAudit(ctx, q, actor, action, entity, entityID, before, after)
 }
 
 // ListFilter is the screen's filter, mirrored from the store.

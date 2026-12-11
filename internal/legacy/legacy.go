@@ -138,14 +138,10 @@ func (m *Legacy) newClient() (*legacyClient, error) {
 	return c, nil
 }
 
-// noteAudit writes one audit row inside tx. It mirrors service's unexported
-// note helper exactly (including the zero-uuid actor nulling) because the
-// helper lives in a package legacy cannot call into.
+// noteAudit writes one audit row inside tx. The zero-uuid actor nulling
+// lives in store.WriteAudit now, so this is a mechanical adapter only.
 func noteAudit(ctx context.Context, q store.Querier, actor *uuid.UUID, action, entity, entityID string, before, after any) error {
-	if actor != nil && *actor == uuid.Nil {
-		actor = nil
-	}
-	return store.WriteAudit(ctx, q, actor, action, entity, entityID, before, after)
+	return store.WriteAudit(ctx, q, store.AuditSpec{Actor: actor, Action: action, Entity: entity, EntityID: entityID, Before: before, After: after})
 }
 
 // detachedCtx mirrors service's unexported helper (10s, WithoutCancel):

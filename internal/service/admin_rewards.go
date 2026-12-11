@@ -43,8 +43,7 @@ func (a *adminRewards) CreateReward(ctx context.Context, d RewardDraft, actor do
 		if err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActRewardCreate, "reward", strconv.FormatInt(id, 10), nil,
-			map[string]any{"name": d.Name, "points": d.Points})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActRewardCreate, Entity: "reward", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"name": d.Name, "points": d.Points}})
 	})
 	if err != nil {
 		return 0, errs.Internal(err)
@@ -64,8 +63,7 @@ func (a *adminRewards) UpdateReward(ctx context.Context, id int64, d RewardDraft
 		if err := a.repo.UpdateReward(ctx, tx, id, d); err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActRewardUpdate, "reward", strconv.FormatInt(id, 10), nil,
-			map[string]any{"name": d.Name, "points": d.Points})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActRewardUpdate, Entity: "reward", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"name": d.Name, "points": d.Points}})
 	})
 	if err != nil {
 		if store.IsNotFound(err) {

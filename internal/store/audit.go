@@ -57,12 +57,23 @@ func (r *Audit) Write(ctx context.Context, q Querier, actor *uuid.UUID, action, 
 	return err
 }
 
+// AuditSpec is one audit row to append. Actor may be nil (or the zero
+// uuid, which WriteAudit normalises to nil) for acts no staff member did.
+type AuditSpec struct {
+	Actor    *uuid.UUID
+	Action   string
+	Entity   string
+	EntityID string
+	Before   any
+	After    any
+}
+
 // WriteAudit appends one audit row through q. It is Write without a
-// repository instance, for the service note helper that runs inside the
-// caller's transaction and owns no repository of its own: Write touches
-// only q, never the receiver's database.
-func WriteAudit(ctx context.Context, q Querier, actor *uuid.UUID, action, entity, entityID string, before, after any) error {
-	return (&Audit{}).Write(ctx, q, actor, action, entity, entityID, before, after)
+// repository instance, for callers that run inside a transaction and own
+// no repository of its own: Write touches only q, never the receiver's
+// database.
+func WriteAudit(ctx context.Context, q Querier, a AuditSpec) error {
+	return (&Audit{}).Write(ctx, q, a.Actor, a.Action, a.Entity, a.EntityID, a.Before, a.After)
 }
 
 // ListFilter narrows the log. Every field is optional, so one screen can answer

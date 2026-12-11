@@ -191,8 +191,7 @@ func (r *Rewards) Deliver(ctx context.Context, ids []int64, actor domain.User) (
 				domain.RedemptionDelivered, "", &actor.ID); err != nil {
 				return err
 			}
-			return note(ctx, tx, &actor.ID, ActDeliver, "redemption", key,
-				map[string]any{"status": "awaiting"}, map[string]any{"status": "delivered"})
+			return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActDeliver, Entity: "redemption", EntityID: key, Before: map[string]any{"status": "awaiting"}, After: map[string]any{"status": "delivered"}})
 		})
 		if err != nil {
 			// ErrNotAwaiting: a concurrent decision (student cancel, another
@@ -241,9 +240,7 @@ func (r *Rewards) Reject(ctx context.Context, id int64, reason string, actor dom
 			}
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActReject, "redemption", strconv.FormatInt(id, 10),
-			map[string]any{"status": row.Status},
-			map[string]any{"status": "rejected", "reason": reason})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActReject, Entity: "redemption", EntityID: strconv.FormatInt(id, 10), Before: map[string]any{"status": row.Status}, After: map[string]any{"status": "rejected", "reason": reason}})
 	})
 	if err != nil {
 		return errs.As(err)

@@ -56,8 +56,7 @@ func (a *adminStudents) CreateStudent(ctx context.Context, d StudentDraft, actor
 		if err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActStudentCreate, "student", id.String(), nil,
-			map[string]any{"wcode": d.WCode})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActStudentCreate, Entity: "student", EntityID: id.String(), Before: nil, After: map[string]any{"wcode": d.WCode}})
 	})
 	if err != nil {
 		if store.IsUniqueViolation(err, "students_wcode_key") {
@@ -88,8 +87,7 @@ func (a *adminStudents) UpdateStudent(ctx context.Context, id uuid.UUID, d Stude
 		if err := a.repo.UpdateStudent(ctx, tx, id, d); err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActStudentUpdate, "student", id.String(), nil,
-			map[string]any{"wcode": d.WCode})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActStudentUpdate, Entity: "student", EntityID: id.String(), Before: nil, After: map[string]any{"wcode": d.WCode}})
 	})
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -118,8 +116,7 @@ func (a *adminStudents) Terminate(ctx context.Context, id uuid.UUID, actor domai
 		if err := a.sessions.DeleteAllForStudent(ctx, tx, id); err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActStudentTerminate, "student", id.String(),
-			map[string]any{"is_active": true}, map[string]any{"is_active": false})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActStudentTerminate, Entity: "student", EntityID: id.String(), Before: map[string]any{"is_active": true}, After: map[string]any{"is_active": false}})
 	})
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -136,8 +133,7 @@ func (a *adminStudents) Reactivate(ctx context.Context, id uuid.UUID, actor doma
 		if err := a.repo.Reactivate(ctx, tx, id); err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActStudentReactivate, "student", id.String(),
-			map[string]any{"is_active": false}, map[string]any{"is_active": true})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActStudentReactivate, Entity: "student", EntityID: id.String(), Before: map[string]any{"is_active": false}, After: map[string]any{"is_active": true}})
 	})
 	if err != nil {
 		if store.IsNotFound(err) {

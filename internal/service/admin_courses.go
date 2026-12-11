@@ -97,8 +97,7 @@ func (a *adminCourses) CreateCourse(ctx context.Context, d CourseDraft, actor do
 		if err != nil {
 			return err
 		}
-		if err := note(ctx, tx, &actor.ID, ActCourseCreate, "course", strconv.FormatInt(id, 10), nil,
-			map[string]any{"name": in.Name}); err != nil {
+		if err := store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActCourseCreate, Entity: "course", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"name": in.Name}}); err != nil {
 			return err
 		}
 		return nil
@@ -180,8 +179,7 @@ func (a *adminCourses) UpdateCourse(ctx context.Context, id int64, d CourseDraft
 				}
 			}
 		}
-		return note(ctx, tx, &actor.ID, ActCourseUpdate, "course", strconv.FormatInt(id, 10), nil,
-			map[string]any{"name": in.Name, "is_active": in.IsActive})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActCourseUpdate, Entity: "course", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"name": in.Name, "is_active": in.IsActive}})
 	})
 	if err != nil {
 		return errs.As(err)
@@ -199,8 +197,7 @@ func (a *adminCourses) SetCourseActive(ctx context.Context, id int64, active boo
 		if err := a.repo.SetCourseActive(ctx, tx, id, active, actor.ID); err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, action, "course", strconv.FormatInt(id, 10), nil,
-			map[string]any{"is_active": active})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: action, Entity: "course", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"is_active": active}})
 	})
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -309,8 +306,7 @@ func (a *adminCourses) CreateCampaign(ctx context.Context, d CampaignDraft, acto
 		if err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActCampaignCreate, "campaign", strconv.FormatInt(id, 10), nil,
-			map[string]any{"name": d.Name, "kind": string(d.Kind), "points": d.Points})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActCampaignCreate, Entity: "campaign", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"name": d.Name, "kind": string(d.Kind), "points": d.Points}})
 	})
 	if err != nil {
 		if store.IsUniqueViolation(err, "campaigns_code_key") {
@@ -332,8 +328,7 @@ func (a *adminCourses) UpdateCampaign(ctx context.Context, id int64, d CampaignD
 		if err := a.repo.UpdateCampaign(ctx, tx, id, d); err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActCampaignUpdate, "campaign", strconv.FormatInt(id, 10), nil,
-			map[string]any{"name": d.Name, "kind": string(d.Kind), "points": d.Points})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActCampaignUpdate, Entity: "campaign", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"name": d.Name, "kind": string(d.Kind), "points": d.Points}})
 	})
 	if err != nil {
 		if store.IsNotFound(err) {

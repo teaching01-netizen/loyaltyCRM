@@ -199,8 +199,7 @@ func (imp *Importer) finishBatch(ctx context.Context, batchID int64, kind string
 		if err := imp.imports.Finish(dctx, tx, batchID, total, succeeded, failures, status); err != nil {
 			return err
 		}
-		return note(dctx, tx, &actor.ID, ActImport, "import", strconv.FormatInt(batchID, 10), nil,
-			map[string]any{"kind": kind, "succeeded": succeeded, "failed": len(failures), "status": status})
+		return store.WriteAudit(dctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActImport, Entity: "import", EntityID: strconv.FormatInt(batchID, 10), Before: nil, After: map[string]any{"kind": kind, "succeeded": succeeded, "failed": len(failures), "status": status}})
 	})
 	if err != nil {
 		return ImportResult{}, errs.Internal(err)

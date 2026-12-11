@@ -165,9 +165,7 @@ func (p *Points) CreatePreset(ctx context.Context, reason string, points int32, 
 		if err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActPresetCreate, "adjustment_preset",
-			strconv.FormatInt(row.ID, 10), nil,
-			map[string]any{"reason": reason, "points": points})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActPresetCreate, Entity: "adjustment_preset", EntityID: strconv.FormatInt(row.ID, 10), Before: nil, After: map[string]any{"reason": reason, "points": points}})
 	})
 	if err != nil {
 		return PresetView{}, errs.Internal(err)
@@ -182,8 +180,7 @@ func (p *Points) DeletePreset(ctx context.Context, id int64, actor domain.User) 
 		if err := p.presets.Delete(ctx, tx, id); err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActPresetDelete, "adjustment_preset",
-			strconv.FormatInt(id, 10), map[string]any{"deleted": true}, nil)
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActPresetDelete, Entity: "adjustment_preset", EntityID: strconv.FormatInt(id, 10), Before: map[string]any{"deleted": true}, After: nil})
 	})
 	if err != nil {
 		if store.IsNotFound(err) {

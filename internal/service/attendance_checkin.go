@@ -152,8 +152,7 @@ func (a *CheckIn) Manual(ctx context.Context, sessionID int64, studentID uuid.UU
 		if already {
 			return nil
 		}
-		return note(ctx, tx, &actor.ID, ActCheckInManual, "student", studentID.String(),
-			nil, map[string]any{"session_id": sessionID, "note": noteText})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActCheckInManual, Entity: "student", EntityID: studentID.String(), Before: nil, After: map[string]any{"session_id": sessionID, "note": noteText}})
 	})
 	if err != nil {
 		if store.IsCheckViolation(err) {
@@ -188,8 +187,7 @@ func (a *CheckIn) Undo(ctx context.Context, sessionID int64, studentID uuid.UUID
 		if !removed {
 			return nil
 		}
-		return note(ctx, tx, &actor.ID, ActCheckInRemove, "student", studentID.String(),
-			map[string]any{"session_id": sessionID}, nil)
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActCheckInRemove, Entity: "student", EntityID: studentID.String(), Before: map[string]any{"session_id": sessionID}, After: nil})
 	})
 	if err != nil {
 		return errs.Internal(err)

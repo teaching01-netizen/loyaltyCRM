@@ -121,8 +121,7 @@ func (a *adminStaff) CreateStaff(ctx context.Context, email, fullName, password 
 		if err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActStaffCreate, "user", id.String(), nil,
-			map[string]any{"email": email, "role_id": roleID})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActStaffCreate, Entity: "user", EntityID: id.String(), Before: nil, After: map[string]any{"email": email, "role_id": roleID}})
 	})
 	if err != nil {
 		if store.IsUniqueViolation(err, "users_email_key") {
@@ -146,8 +145,7 @@ func (a *adminStaff) SetStaffActive(ctx context.Context, id uuid.UUID, active bo
 		if err := a.repo.SetStaffActive(ctx, tx, id, active); err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActStaffActive, "user", id.String(), nil,
-			map[string]any{"is_active": active})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActStaffActive, Entity: "user", EntityID: id.String(), Before: nil, After: map[string]any{"is_active": active}})
 	})
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -167,8 +165,7 @@ func (a *adminStaff) SetStaffRole(ctx context.Context, id uuid.UUID, roleID int6
 		if err := a.repo.SetStaffRole(ctx, tx, id, roleID); err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActStaffRole, "user", id.String(), nil,
-			map[string]any{"role_id": roleID})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActStaffRole, Entity: "user", EntityID: id.String(), Before: nil, After: map[string]any{"role_id": roleID}})
 	})
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -209,8 +206,7 @@ func (a *adminStaff) SetRolePermissions(ctx context.Context, id int64, permissio
 		if err := a.repo.SetRolePermissions(ctx, tx, id, flags); err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActRoleUpdate, "role", strconv.FormatInt(id, 10),
-			map[string]any{"permissions": before.Permissions}, map[string]any{"permissions": flags})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActRoleUpdate, Entity: "role", EntityID: strconv.FormatInt(id, 10), Before: map[string]any{"permissions": before.Permissions}, After: map[string]any{"permissions": flags}})
 	})
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -240,8 +236,7 @@ func (a *adminStaff) CreateRole(ctx context.Context, name string, permissions []
 		if err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActRoleCreate, "role", strconv.FormatInt(id, 10), nil,
-			map[string]any{"name": name, "permissions": flags})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActRoleCreate, Entity: "role", EntityID: strconv.FormatInt(id, 10), Before: nil, After: map[string]any{"name": name, "permissions": flags}})
 	})
 	if err != nil {
 		if store.IsUniqueViolation(err, "roles_name_key") {
@@ -283,8 +278,7 @@ func (a *adminStaff) DeleteRole(ctx context.Context, id int64, actor domain.User
 		if err := a.repo.DeleteRole(ctx, tx, id); err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActRoleDelete, "role", strconv.FormatInt(id, 10),
-			map[string]any{"name": before.Name, "permissions": before.Permissions}, nil)
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActRoleDelete, Entity: "role", EntityID: strconv.FormatInt(id, 10), Before: map[string]any{"name": before.Name, "permissions": before.Permissions}, After: nil})
 	})
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -318,8 +312,7 @@ func (a *adminStaff) ResetStaffPassword(ctx context.Context, id uuid.UUID, passw
 		if err := a.users.DeleteUserSessionsQ(ctx, tx, id); err != nil {
 			return err
 		}
-		return note(ctx, tx, &actor.ID, ActStaffPassword, "user", id.String(), nil,
-			map[string]any{"sessions_revoked": true})
+		return store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActStaffPassword, Entity: "user", EntityID: id.String(), Before: nil, After: map[string]any{"sessions_revoked": true}})
 	})
 	if err != nil {
 		return errs.As(err)
