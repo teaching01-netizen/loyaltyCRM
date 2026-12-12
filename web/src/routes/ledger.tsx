@@ -44,6 +44,24 @@ export function LedgerRoute() {
   // typed for one student can never be submitted to another.
   const identityResolved = data.student_id === studentId
 
+  // S01: while identity is unresolved (placeholder data still belongs to
+  // the previous student), never render that student's header, month
+  // pills or adjustment form as if they were this student's. A skeleton
+  // stands in until the route's own record lands.
+  if (!identityResolved) {
+    return (
+      <section>
+        <BackLink to="/admin/students">Back to Students</BackLink>
+        <p className="mt-4 text-sub text-secondary" role="status">
+          Loading…
+        </p>
+        <div className="mt-4">
+          <LedgerSkeleton />
+        </div>
+      </section>
+    )
+  }
+
   return (
     <section>
       <BackLink to="/admin/students">Back to Students</BackLink>
@@ -78,7 +96,7 @@ export function LedgerRoute() {
 
         <div className="flex-1" />
 
-        <Button variant="secondary" size="sm" onClick={() => setAdjusting(true)}>
+        <Button variant="secondary" size="sm" disabled={!identityResolved} onClick={() => setAdjusting(true)}>
           Adjust
         </Button>
       </div>
@@ -88,9 +106,15 @@ export function LedgerRoute() {
           key={studentId}
           studentId={studentId}
           blocked={!identityResolved}
-          onDone={() => {
+          onDone={(capturedStudentId) => {
+            // S01: only the student the form was bound to may be closed
+            // and invalidated. A completion arriving after navigation
+            // belongs to the captured id, never the current route id.
+            if (capturedStudentId !== studentId) {
+              return
+            }
             setAdjusting(false)
-            void queryClient.invalidateQueries({ queryKey: qk.ledgerPrefix(studentId) })
+            void queryClient.invalidateQueries({ queryKey: qk.ledgerPrefix(capturedStudentId) })
             void queryClient.invalidateQueries({ queryKey: qk.studentsPrefix() })
           }}
         />
@@ -149,7 +173,7 @@ function LedgerRow({ entry }: { entry: LedgerEntry }) {
   )
 }
 
-function AdjustForm({ studentId, blocked, onDone }: { studentId: string; blocked: boolean; onDone: () => void }) {
+function AdjustForm({ studentId, blocked, onDone }: { studentId: string; blocked: boolean; onDone: (targetStudentId: string) => void }) {
   // The submit target is bound at mount (the parent keys this form by
   // student, so a route change discards the draft instead of retargeting
   // it). blocked additionally refuses every submit while identity is
@@ -171,7 +195,7 @@ function AdjustForm({ studentId, blocked, onDone }: { studentId: string; blocked
 
   const adjust = useMutation({
     mutationFn: () => adjustStudent(targetStudentId, usePreset && chosenPreset ? { preset_id: chosenPreset.preset_id } : { points: Number(points), reason }),
-    onSuccess: onDone,
+    onSuccess: () => onDone(targetStudentId),
     onError: (err) => {
       setError(problemDetail(err, 'The adjustment failed. Try again.'))
     },
@@ -253,7 +277,7 @@ function AdjustForm({ studentId, blocked, onDone }: { studentId: string; blocked
         >
           Save adjustment
         </Button>
-        <Button variant="quiet" size="sm" onClick={onDone}>
+        <Button variant="quiet" size="sm" onClick={() => onDone(targetStudentId)}>
           Cancel
         </Button>
       </div>

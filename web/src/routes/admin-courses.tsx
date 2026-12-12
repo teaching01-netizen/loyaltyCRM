@@ -336,7 +336,15 @@ function CourseForm({
     if (!course || !links.data) {
       return
     }
-    setLoadedRevision(links.data.link_revision ?? '')
+    // S03: while any group is dirty, a refetch must not advance the
+    // loaded revision the save will send -- that would silently bless
+    // links the coordinator never loaded. Untouched groups below still
+    // take the refreshed values; only the revision stays put until the
+    // form is clean.
+    const anyDirty = dirty.current.attendance || dirty.current.enrollment || dirty.current.other
+    if (!anyDirty) {
+      setLoadedRevision(links.data.link_revision ?? '')
+    }
     if (!dirty.current.attendance) {
       setAttendance(links.data.attendance_campaign_id ? String(links.data.attendance_campaign_id) : '')
     }

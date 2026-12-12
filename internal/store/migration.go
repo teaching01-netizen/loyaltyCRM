@@ -341,11 +341,29 @@ func (s *Store) CreateSyncJobOwned(ctx context.Context, kind string, actorID *uu
 func (s *Store) RenewSyncJobLease(ctx context.Context, id int64, owner string) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `
 		update sync_jobs set lease_expires_at = now() + $3::interval
-		where id = $1 and owner_token = $2 and status = 'running'`, id, owner, SyncJobLeaseTTL.String())
+		where id = $1 and owner_token = $2 and status = 'running'
+		  and (lease_expires_at is null or lease_expires_at > now())`, id, owner, SyncJobLeaseTTL.String())
 	if err != nil {
 		return false, err
 	}
 	return tag.RowsAffected() > 0, nil
+}
+
+// SyncJobLeaseLive reports whether id is still this owner's running job
+// with a live lease (S19). A NULL lease counts live only when the owner
+// token matches, mirroring UpdateSyncJobOwned's fence: publication
+// points (watermark, audit, target commit) re-check this before
+// committing to a result the takeover may already have replaced.
+func (s *Store) SyncJobLeaseLive(ctx context.Context, id int64, owner string) (bool, error) {
+	var live bool
+	err := s.pool.QueryRow(ctx, `
+		select exists(select 1 from sync_jobs
+		where id = $1 and owner_token = $2 and status = 'running'
+		  and (lease_expires_at is null or lease_expires_at > now()))`, id, owner).Scan(&live)
+	if err != nil {
+		return false, err
+	}
+	return live, nil
 }
 
 // CreateExportJob records a completed bundle export directly (exports never

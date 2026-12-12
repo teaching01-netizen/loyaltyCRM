@@ -2,9 +2,12 @@ package legacy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/warwick/checkin/internal/store"
 )
 
 // jobRunner is the shared scaffolding for the sync and full-sync jobs
@@ -25,11 +28,13 @@ type jobRunner struct {
 
 	mu       sync.Mutex
 	lastProg time.Time
+	cancel   context.CancelFunc // job context cancel, set in run (S19 progress fencing)
 }
 
 func (r *jobRunner) run(work func(ctx context.Context)) {
 	r.m.logger().Info("legacy job started", "job_id", r.jobID, "kind", r.kind)
 	ctx, cancel := context.WithTimeout(context.Background(), r.timeout)
+	r.cancel = cancel
 	defer cancel()
 	if r.owner != "" {
 		stop := make(chan struct{})
@@ -102,5 +107,8 @@ func (r *jobRunner) progress(ctx context.Context, stage string) {
 	r.lastProg = now
 	if err := r.writeJob(ctx, "running", stage, nil, "", false); err != nil {
 		r.m.logger().Warn("legacy job progress update failed", "job_id", r.jobID, "kind", r.kind, "stage", stage, "err", err)
+		if errors.Is(err, store.ErrSyncJobFenced) && r.cancel != nil {
+			r.cancel()
+		}
 	}
 }
