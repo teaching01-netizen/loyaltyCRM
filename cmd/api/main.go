@@ -80,8 +80,8 @@ func run() error {
 
 	db := store.New(pool)
 
-	// Sync jobs a dead process left running become failed at boot (doc 09,
-	// the mig 0013 pattern): history must never show a stuck 'running'.
+	// Sync jobs whose lease expired become failed at boot (S19): a live
+	// owner's running job is never stolen, a dead owner's never sticks.
 	if n, err := db.FailStaleRunningSyncJobs(ctx); err != nil {
 		log.Warn("reconcile sync jobs", "err", err)
 	} else if n > 0 {

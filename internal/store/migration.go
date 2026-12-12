@@ -289,20 +289,63 @@ type SyncJob struct {
 	Error      string
 }
 
+// SyncJobLeaseTTL is how long a running sync job's owner token stays
+// valid without renewal (S19). The job runner renews at a third of this.
+const SyncJobLeaseTTL = 90 * time.Second
+
 // CreateSyncJob opens a job/history row. A second running sync violates the
 // partial unique index and reports ErrSyncRunning.
 func (s *Store) CreateSyncJob(ctx context.Context, kind string, actorID *uuid.UUID, lakeDir string) (int64, error) {
-	var id int64
-	err := s.pool.QueryRow(ctx, `
-		insert into sync_jobs (kind, status, actor_id, lake_dir)
-		values ($1, 'running', $2, $3) returning id`, kind, actorID, lakeDir).Scan(&id)
-	if err != nil {
-		if IsUniqueViolation(err, "") {
-			return 0, ErrSyncRunning
+	id, _, err := s.CreateSyncJobOwned(ctx, kind, actorID, lakeDir)
+	return id, err
+}
+
+// CreateSyncJobOwned opens a job row owned by a fresh token with a leased
+// expiry (S19), returning both. If the running slot is held only by an
+// expired lease (dead owner), that job is fenced to failed and creation
+// retries once; a live owner's slot still reports ErrSyncRunning.
+func (s *Store) CreateSyncJobOwned(ctx context.Context, kind string, actorID *uuid.UUID, lakeDir string) (int64, string, error) {
+	owner := uuid.NewString()
+	for attempt := 0; attempt < 2; attempt++ {
+		var id int64
+		err := s.pool.QueryRow(ctx, `
+			insert into sync_jobs (kind, status, actor_id, lake_dir, owner_token, lease_expires_at)
+			values ($1, 'running', $2, $3, $4, now() + $5::interval) returning id`,
+			kind, actorID, lakeDir, owner, SyncJobLeaseTTL.String()).Scan(&id)
+		if err == nil {
+			return id, owner, nil
 		}
-		return 0, err
+		if !IsUniqueViolation(err, "") {
+			return 0, "", err
+		}
+		if attempt == 1 {
+			return 0, "", ErrSyncRunning
+		}
+		tag, terr := s.pool.Exec(ctx, `
+			update sync_jobs set status = 'failed', stage = 'interrupted',
+			    error = 'sync lease expired; taken over by a new run', finished_at = now()
+			where status = 'running' and (lease_expires_at is null or lease_expires_at < now())`)
+		if terr != nil {
+			return 0, "", terr
+		}
+		if tag.RowsAffected() == 0 {
+			return 0, "", ErrSyncRunning
+		}
 	}
-	return id, nil
+	return 0, "", ErrSyncRunning
+}
+
+// RenewSyncJobLease extends a running job's lease. It reports false when
+// the caller no longer owns the job (taken over or finished): the runner
+// must stop before any further side effect (S19).
+func (s *Store) RenewSyncJobLease(ctx context.Context, id int64, owner string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		update sync_jobs set lease_expires_at = now() + $3::interval
+		where id = $1 and owner_token = $2 and status = 'running'`, id, owner, SyncJobLeaseTTL.String())
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // CreateExportJob records a completed bundle export directly (exports never
@@ -343,6 +386,35 @@ func (s *Store) UpdateSyncJob(ctx context.Context, id int64, status, stage strin
 	return nil
 }
 
+// ErrSyncJobFenced is returned when a job write loses ownership (S19): the
+// row is no longer this owner's to advance.
+var ErrSyncJobFenced = errors.New("sync job ownership lost")
+
+// UpdateSyncJobOwned is UpdateSyncJob fenced on the owner token and a live
+// lease (S19): a replaced owner cannot publish progress or results late.
+func (s *Store) UpdateSyncJobOwned(ctx context.Context, id int64, owner, status, stage string, report any, errText string, finished bool) error {
+	var raw []byte
+	if report != nil {
+		var err error
+		if raw, err = json.Marshal(report); err != nil {
+			return err
+		}
+	}
+	tag, err := s.pool.Exec(ctx, `
+		update sync_jobs
+		set status = $2, stage = $3, report = coalesce($4::jsonb, report), error = $5,
+		    finished_at = case when $6 then now() else finished_at end
+		where id = $1 and status = 'running' and owner_token = $7
+		  and (lease_expires_at is null or lease_expires_at > now())`, id, status, stage, raw, errText, finished, owner)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: sync job %d", ErrSyncJobFenced, id)
+	}
+	return nil
+}
+
 // GetSyncJob reads one job.
 func (s *Store) GetSyncJob(ctx context.Context, id int64) (SyncJob, error) {
 	var j SyncJob
@@ -359,12 +431,14 @@ func (s *Store) GetSyncJob(ctx context.Context, id int64) (SyncJob, error) {
 }
 
 // FailStaleRunningSyncJobs reconciles jobs a dead process left 'running'
-// (boot-time, the mig 0013 pattern): they become failed, never stuck.
+// (boot-time, the mig 0013 pattern): only jobs whose lease has expired (or
+// pre-lease rows with none) become failed — a job still owned by a live
+// overlapping process is never stolen at boot (S19).
 func (s *Store) FailStaleRunningSyncJobs(ctx context.Context) (int64, error) {
 	tag, err := s.pool.Exec(ctx, `
 		update sync_jobs set status = 'failed', stage = 'interrupted',
 		    error = 'server restarted while the sync was running', finished_at = now()
-		where status = 'running'`)
+		where status = 'running' and (lease_expires_at is null or lease_expires_at < now())`)
 	if err != nil {
 		return 0, err
 	}

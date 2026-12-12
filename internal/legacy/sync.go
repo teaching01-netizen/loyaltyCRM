@@ -1479,7 +1479,7 @@ func (m *Legacy) StartSync(ctx context.Context, actorID uuid.UUID) (int64, error
 		return 0, errs.ServiceUnavailable("Legacy sync is not configured on this server (OLD_SITE_* env is unset).")
 	}
 	lakeDir := m.syncLakeDir(uuid.NewString())
-	jobID, err := m.db.CreateSyncJob(ctx, "sync", &actorID, lakeDir)
+	jobID, owner, err := m.db.CreateSyncJobOwned(ctx, "sync", &actorID, lakeDir)
 	if err != nil {
 		if err == storeErrSyncRunning {
 			return 0, errs.Conflict("A sync is already running.")
@@ -1487,12 +1487,12 @@ func (m *Legacy) StartSync(ctx context.Context, actorID uuid.UUID) (int64, error
 		return 0, errs.Internal(err)
 	}
 	started := m.now().UTC()
-	go m.runSyncJob(jobID, lakeDir, started)
+	go m.runSyncJob(jobID, owner, lakeDir, started)
 	return jobID, nil
 }
 
-func (m *Legacy) runSyncJob(jobID int64, lakeDir string, started time.Time) {
-	r := &jobRunner{m: m, kind: "sync", jobID: jobID, timeout: 30 * time.Minute, panicPrefix: "sync panicked"}
+func (m *Legacy) runSyncJob(jobID int64, owner, lakeDir string, started time.Time) {
+	r := &jobRunner{m: m, kind: "sync", jobID: jobID, owner: owner, timeout: 30 * time.Minute, panicPrefix: "sync panicked"}
 	r.run(func(ctx context.Context) {
 		fail := func(stage string, err error) { r.fail(ctx, stage, err) }
 		progress := func(stage string) { r.progress(ctx, stage) }
@@ -1618,7 +1618,7 @@ func (m *Legacy) runSyncJob(jobID int64, lakeDir string, started time.Time) {
 				return
 			}
 		}
-		if err := m.db.UpdateSyncJob(ctx, jobID, "completed", "completed", syncReport, "", true); err != nil {
+		if err := m.db.UpdateSyncJobOwned(ctx, jobID, owner, "completed", "completed", syncReport, "", true); err != nil {
 			fail("diffing", err)
 			return
 		}

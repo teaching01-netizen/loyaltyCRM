@@ -37,16 +37,37 @@ func (r *Admin) DeleteRole(ctx context.Context, q Querier, id int64) error {
 
 // RoleUserCount counts the accounts carrying a role.
 func (r *Admin) RoleUserCount(ctx context.Context, id int64) (int, error) {
+	return RoleUserCountQ(ctx, r.db, id)
+}
+
+// RoleUserCountQ is RoleUserCount through a caller-owned transaction (S14):
+// the service must never acquire a second pool connection while its
+// audited transaction already holds one.
+func RoleUserCountQ(ctx context.Context, q Querier, id int64) (int, error) {
 	var n int
-	err := r.db.QueryRow(ctx, `select count(*)::int from users where role_id = $1`, id).Scan(&n)
+	err := q.QueryRow(ctx, `select count(*)::int from users where role_id = $1`, id).Scan(&n)
 	return n, err
+}
+
+// LockRolesAdmin serializes last-administrator checks across role writes
+// (S14): concurrent editors cannot both pass the count check and delete
+// the final administrator role.
+func LockRolesAdmin(ctx context.Context, q Querier) error {
+	_, err := q.Exec(ctx, `select pg_advisory_xact_lock(hashtext('staff-roles-admin'))`)
+	return err
 }
 
 // AdministratorRoleCount counts roles carrying the administrator permission,
 // so deleting one cannot strand the system with nobody able to administer it.
 func (r *Admin) AdministratorRoleCount(ctx context.Context) (int, error) {
+	return AdministratorRoleCountQ(ctx, r.db)
+}
+
+// AdministratorRoleCountQ is AdministratorRoleCount through a caller-owned
+// transaction (S14); see RoleUserCountQ.
+func AdministratorRoleCountQ(ctx context.Context, q Querier) (int, error) {
 	var n int
-	err := r.db.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select count(*)::int from roles where 'administrator' = any(permissions)`).Scan(&n)
 	return n, err
 }
@@ -205,11 +226,20 @@ func (r *Admin) SetRolePermissions(ctx context.Context, q Querier, id int64, per
 
 // RoleByID loads one role with its flags.
 func (r *Admin) RoleByID(ctx context.Context, id int64) (domain.Role, error) {
+	return RoleByIDQ(ctx, r.db, id, false)
+}
+
+// RoleByIDQ loads one role through q. With forUpdate it takes the row lock,
+// so a role write's before-image, validation and update are one serialized
+// unit inside the caller's transaction (S14) — never a second pool read.
+func RoleByIDQ(ctx context.Context, q Querier, id int64, forUpdate bool) (domain.Role, error) {
 	var role domain.Role
 	var perms []string
-	err := r.db.QueryRow(ctx, `
-		select id, name, permissions from roles where id = $1`, id).
-		Scan(&role.ID, &role.Name, &perms)
+	sql := `select id, name, permissions from roles where id = $1`
+	if forUpdate {
+		sql += " for update"
+	}
+	err := q.QueryRow(ctx, sql, id).Scan(&role.ID, &role.Name, &perms)
 	if err != nil {
 		return domain.Role{}, err
 	}
@@ -218,6 +248,26 @@ func (r *Admin) RoleByID(ctx context.Context, id int64) (domain.Role, error) {
 		role.Permissions[i] = domain.Permission(p)
 	}
 	return role, nil
+}
+
+// RoleByIDQ is RoleByIDQ as a repository method (see the package func).
+func (r *Admin) RoleByIDQ(ctx context.Context, q Querier, id int64, forUpdate bool) (domain.Role, error) {
+	return RoleByIDQ(ctx, q, id, forUpdate)
+}
+
+// RoleUserCountQ is RoleUserCount as a repository method.
+func (r *Admin) RoleUserCountQ(ctx context.Context, q Querier, id int64) (int, error) {
+	return RoleUserCountQ(ctx, q, id)
+}
+
+// AdministratorRoleCountQ is AdministratorRoleCount as a repository method.
+func (r *Admin) AdministratorRoleCountQ(ctx context.Context, q Querier) (int, error) {
+	return AdministratorRoleCountQ(ctx, q)
+}
+
+// LockRolesAdmin is LockRolesAdmin as a repository method.
+func (r *Admin) LockRolesAdmin(ctx context.Context, q Querier) error {
+	return LockRolesAdmin(ctx, q)
 }
 
 // StaffSessions lists the live sessions of one account, which the plan's session
