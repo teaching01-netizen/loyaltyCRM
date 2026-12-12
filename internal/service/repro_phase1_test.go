@@ -231,17 +231,40 @@ func TestReproInterruptedImportLeavesBatchRecord(t *testing.T) {
 		t.Fatalf("write sheet: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	// Interrupt deterministically: run the import in the background and
+	// cancel as soon as the first rows have landed, instead of racing a
+	// fixed short deadline (flaky under -race / suite load, where parsing
+	// and the first inserts alone can exceed a few hundred ms).
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, _ = imp.ImportStudents(ctx, data, "repro-import.xlsx", fx.actor)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = imp.ImportStudents(ctx, data, "repro-import.xlsx", fx.actor)
+	}()
+	created := 0
+	deadline := time.Now().Add(30 * time.Second)
+	for created == 0 {
+		if err := pool.QueryRow(context.Background(),
+			`select count(*) from students where wcode = any($1)`, wcodes).Scan(&created); err != nil {
+			t.Fatalf("created count: %v", err)
+		}
+		if created > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatal("repro precondition failed: import created no rows within 30s")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
 
-	var created int
 	if err := pool.QueryRow(context.Background(),
 		`select count(*) from students where wcode = any($1)`, wcodes).Scan(&created); err != nil {
 		t.Fatalf("created count: %v", err)
-	}
-	if created == 0 {
-		t.Fatal("repro precondition failed: import created no rows before the deadline; raise rows/timeout")
 	}
 	var batches int
 	if err := pool.QueryRow(context.Background(),
