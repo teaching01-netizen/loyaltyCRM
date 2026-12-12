@@ -108,14 +108,44 @@ type RedemptionFilter struct {
 	Limit    int
 }
 
+// ErrInvalidCursor is returned by Queue when AfterID names no redemption:
+// the public numeric cursor cannot be resolved to a (created_at, id)
+// boundary, so guessing a position would either restart the walk and
+// duplicate rows or invent a boundary and hide rows. Callers should
+// restart from the first page instead.
+var ErrInvalidCursor = errors.New("store: redemption cursor does not name a redemption")
+
 // Queue returns redemptions, oldest first, because the queue is worked from the
 // front. Cursor pagination, not offset: the queue shrinks as it is worked.
+//
+// AfterID is the public numeric cursor (the last row's id). It is resolved
+// to that row's immutable (created_at, id) pair with no status or other
+// filter applied, so a boundary row that has since been delivered still
+// anchors the next page. Paging then compares the whole tuple:
+// (rd.created_at, rd.id) > (cursor.created_at, cursor.id), matching the
+// ORDER BY. Filtering by id alone would skip and repeat rows whenever id
+// order and created_at order disagree (backdated/imported rows).
 func (r *Rewards) Queue(ctx context.Context, f RedemptionFilter) ([]RedemptionRow, error) {
 	if f.Limit <= 0 {
 		f.Limit = 50
 	}
 	if f.Limit > 10000 {
 		f.Limit = 10000
+	}
+	var cursorCreatedAt *time.Time
+	var cursorID *int64
+	if f.AfterID != nil {
+		var createdAt time.Time
+		err := r.db.QueryRow(ctx, `select created_at from redemptions where id = $1`, *f.AfterID).Scan(&createdAt)
+		if errors.Is(err, ErrNoRows) {
+			return nil, ErrInvalidCursor
+		}
+		if err != nil {
+			return nil, err
+		}
+		cursorCreatedAt = &createdAt
+		id := *f.AfterID
+		cursorID = &id
 	}
 	rows, err := r.db.Query(ctx, `
 		select `+redemptionColumns+`
@@ -126,12 +156,12 @@ func (r *Rewards) Queue(ctx context.Context, f RedemptionFilter) ([]RedemptionRo
 		where ($1::text is null or rd.status = $1)
 		  and ($2::bigint is null or rd.reward_id = $2)
 		  and ($3 = '' or s.full_name ilike '%' || $3 || '%' or s.wcode = upper($3))
-		  and ($4::bigint is null or rd.id > $4)
-		  and ($5::timestamptz is null or rd.created_at >= $5)
-		  and ($6::timestamptz is null or rd.created_at < $6)
+		  and ($4::timestamptz is null or (rd.created_at, rd.id) > ($4::timestamptz, $5::bigint))
+		  and ($6::timestamptz is null or rd.created_at >= $6)
+		  and ($7::timestamptz is null or rd.created_at < $7)
 		order by rd.created_at, rd.id
-		limit $7`,
-		f.Status, f.RewardID, f.Query, f.AfterID, f.From, f.To, f.Limit)
+		limit $8`,
+		f.Status, f.RewardID, f.Query, cursorCreatedAt, cursorID, f.From, f.To, f.Limit)
 	if err != nil {
 		return nil, err
 	}
