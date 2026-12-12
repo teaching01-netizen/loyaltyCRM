@@ -679,14 +679,59 @@ function useRoomStream(sessionId: number, enabled: boolean) {
 
     const source = new EventSource(`/api/v1/sessions/${sessionId}/stream`)
 
+    // Authoritative refresh for events whose wire shape cannot carry the
+    // totals (points-only awards, and QR scans that may have auto-awarded):
+    // never synthesize points_awarded/can_award from possibly-duplicate
+    // events. Bursts coalesce to one fetch in flight plus at most one
+    // trailing fetch when events arrive during it.
+    let disposed = false
+    let refreshInFlight = false
+    let refreshPending = false
+    const scheduleRefresh = () => {
+      if (disposed) {
+        return
+      }
+      if (refreshInFlight) {
+        refreshPending = true
+        return
+      }
+      refreshInFlight = true
+      void (async () => {
+        try {
+          do {
+            refreshPending = false
+            await queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
+          } while (refreshPending && !disposed)
+        } finally {
+          refreshInFlight = false
+        }
+      })()
+    }
+
     source.addEventListener('checkin', (event) => {
       const payload = JSON.parse((event as MessageEvent<string>).data) as {
         student_id: string
-        checked_in_at: string
-        source: string
-        full_name: string
-        wcode: string
+        checked_in_at?: string
+        source?: string
+        full_name?: string
+        wcode?: string
+        points_awarded?: number
+        awarded_by?: string
+        added_by?: string
         removed_by?: string
+      }
+
+      // The four producers fill disjoint fields. A class award is
+      // points-only (points_awarded/awarded_by, no source or time): it
+      // must never be read as an attendance change, so an absent student
+      // stays absent, with no time/source and no headcount move.
+      const isRemoval = Boolean(payload.removed_by)
+      const isAttendance = Boolean(payload.source || payload.checked_in_at)
+      const isPoints = payload.points_awarded != null || Boolean(payload.awarded_by)
+
+      if (!isRemoval && !isAttendance) {
+        scheduleRefresh()
+        return
       }
 
       queryClient.setQueryData<Room>(qk.room(sessionId), (old) => {
@@ -714,7 +759,9 @@ function useRoomStream(sessionId: number, enabled: boolean) {
             checked_in: true,
             checked_in_at: payload.checked_in_at,
             checkin_source: payload.source,
-            added_by: payload.source === 'manual' ? payload.full_name : undefined,
+            // Manual events carry the staff name as added_by (the actor);
+            // full_name is absent on that wire shape and is the student's.
+            added_by: payload.source === 'manual' ? payload.added_by : undefined,
           }
         })
 
@@ -727,6 +774,14 @@ function useRoomStream(sessionId: number, enabled: boolean) {
           },
         }
       })
+
+      // A scan may have auto-awarded points the wire does not carry, and a
+      // combined points+attendance event would too: take totals/can_award
+      // from the server. Manual check-ins and removals award nothing, so
+      // their attendance patch above stands on its own.
+      if (!isRemoval && (isPoints || payload.source !== 'manual')) {
+        scheduleRefresh()
+      }
     })
 
     source.addEventListener('qr', () => {
@@ -763,6 +818,7 @@ function useRoomStream(sessionId: number, enabled: boolean) {
     source.addEventListener('close', markDown)
 
     return () => {
+      disposed = true
       source.onopen = null
       source.onerror = null
       source.removeEventListener('close', markDown)
