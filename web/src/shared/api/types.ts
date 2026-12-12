@@ -517,6 +517,9 @@ export type ImportResult = {
   enrolled?: number
   awarded?: number
   award_refused?: number
+  already_paid?: number
+  already_enrolled?: number
+  no_campaign?: number
 }
 
 export type MediaUpload = { id: string; url: string; content_type: string; byte_size: number }

@@ -267,6 +267,10 @@ func (a *AdminCourses) Enroll(ctx context.Context, courseID int64, studentIDs []
 		return EnrollResult{}, errs.Internal(err)
 	}
 	if links.EnrollmentID == nil {
+		// S05: say so explicitly — enrolled, but no enrolment campaign
+		// exists to pay. Callers (the importer) report this apart from
+		// a refused award so "no campaign" is never counted as one.
+		out.NoCampaign = true
 		return out, nil
 	}
 	// Award every requested student, not only the newly added: the enrolment
@@ -286,7 +290,11 @@ func (a *AdminCourses) Enroll(ctx context.Context, courseID int64, studentIDs []
 			})
 			continue
 		}
-		if !alreadyPaid {
+		if alreadyPaid {
+			// S05: paid in an earlier episode/attempt exactly-once;
+			// counted apart from this call's fresh awards.
+			out.AlreadyPaid++
+		} else {
 			out.Awarded++
 		}
 	}
@@ -472,6 +480,13 @@ type EnrollResult struct {
 	Added         int
 	Awarded       int
 	AwardFailures []BulkFailure
+	// AlreadyPaid counts requested students whose enrolment award had
+	// already been paid before this call (S05): they stay enrolled and
+	// are not paid again, and are not failures either.
+	AlreadyPaid int
+	// NoCampaign is true when the course has no enrolment campaign
+	// linked (EnrollmentID == nil), so nobody could be awarded (S05).
+	NoCampaign bool
 }
 
 // TeacherOption is one assignable teacher for the course form picker.

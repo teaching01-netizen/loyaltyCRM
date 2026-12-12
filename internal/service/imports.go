@@ -30,9 +30,22 @@ type ImportResult struct {
 	// Enrolment imports only (S05): enrollment success is reported apart
 	// from its award outcome, so an enrolled-but-unpaid row is never
 	// silently counted as fully done.
-	Enrolled     int `json:"enrolled,omitempty"`
-	Awarded      int `json:"awarded,omitempty"`
-	AwardRefused int `json:"award_refused,omitempty"`
+	//
+	// Enrolled is the number of DISTINCT students enrolled in the course
+	// after this call: students newly added by this import plus distinct
+	// queued students who were already enrolled before it (duplicate
+	// rows for one student count once, first row wins). The award
+	// partition of those distinct students is: Awarded (paid by this
+	// call) + AlreadyPaid (paid exactly-once earlier) + AwardRefused
+	// (a campaign exists but refused them) + NoCampaign (the course has
+	// no enrolment campaign). AlreadyEnrolled is the already-enrolled
+	// part of Enrolled.
+	Enrolled        int `json:"enrolled,omitempty"`
+	Awarded         int `json:"awarded,omitempty"`
+	AwardRefused    int `json:"award_refused,omitempty"`
+	AlreadyPaid     int `json:"already_paid,omitempty"`
+	AlreadyEnrolled int `json:"already_enrolled,omitempty"`
+	NoCampaign      int `json:"no_campaign,omitempty"`
 }
 
 // Importer runs spreadsheet imports through the same service writes the
@@ -198,10 +211,30 @@ func (imp *Importer) startBatch(ctx context.Context, kind, filename string, tota
 	return id, nil
 }
 
+// importBreakdown is an enrolment import's truthful award partition
+// (S05), persisted in the batch audit row so the counts survive the
+// response even if the staff member navigates away.
+type importBreakdown struct {
+	Enrolled        int
+	Awarded         int
+	AwardRefused    int
+	AlreadyPaid     int
+	AlreadyEnrolled int
+	NoCampaign      int
+}
+
 // finishBatch closes the batch and writes its audit row together, on a
 // detached context for the reason above. interrupted marks an import the
 // request context cut short: counts then describe the partial landing.
 func (imp *Importer) finishBatch(ctx context.Context, batchID int64, kind string, total, succeeded int, failures []store.ImportFailure, interrupted bool, actor domain.User) (ImportResult, error) {
+	return imp.finishBatchBreakdown(ctx, batchID, kind, total, succeeded, failures, interrupted, actor, nil)
+}
+
+// finishBatchBreakdown is finishBatch with the enrolment breakdown (S05)
+// recorded in the audit After map and returned on the result. The counts
+// are computed by the caller BEFORE finishing, because the batch row and
+// its audit commit here, once, at the end.
+func (imp *Importer) finishBatchBreakdown(ctx context.Context, batchID int64, kind string, total, succeeded int, failures []store.ImportFailure, interrupted bool, actor domain.User, breakdown *importBreakdown) (ImportResult, error) {
 	status := "completed"
 	if interrupted {
 		status = "failed"
@@ -212,7 +245,16 @@ func (imp *Importer) finishBatch(ctx context.Context, batchID int64, kind string
 		if err := imp.imports.Finish(dctx, tx, batchID, total, succeeded, failures, status); err != nil {
 			return nil, err
 		}
-		return &store.AuditSpec{Actor: &actor.ID, Action: ActImport, Entity: "import", EntityID: strconv.FormatInt(batchID, 10), Before: nil, After: map[string]any{"kind": kind, "succeeded": succeeded, "failed": len(failures), "status": status}}, nil
+		after := map[string]any{"kind": kind, "succeeded": succeeded, "failed": len(failures), "status": status}
+		if breakdown != nil {
+			after["enrolled"] = breakdown.Enrolled
+			after["awarded"] = breakdown.Awarded
+			after["award_refused"] = breakdown.AwardRefused
+			after["already_paid"] = breakdown.AlreadyPaid
+			after["already_enrolled"] = breakdown.AlreadyEnrolled
+			after["no_campaign"] = breakdown.NoCampaign
+		}
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActImport, Entity: "import", EntityID: strconv.FormatInt(batchID, 10), Before: nil, After: after}, nil
 	})
 	if err != nil {
 		return ImportResult{}, errs.Internal(err)
@@ -221,7 +263,16 @@ func (imp *Importer) finishBatch(ctx context.Context, batchID int64, kind string
 	for _, f := range failures {
 		views = append(views, ImportFailureView{Row: f.Row, Message: f.Message})
 	}
-	return ImportResult{BatchID: batchID, Kind: kind, Total: total, Succeeded: succeeded, Failures: views}, nil
+	result := ImportResult{BatchID: batchID, Kind: kind, Total: total, Succeeded: succeeded, Failures: views}
+	if breakdown != nil {
+		result.Enrolled = breakdown.Enrolled
+		result.Awarded = breakdown.Awarded
+		result.AwardRefused = breakdown.AwardRefused
+		result.AlreadyPaid = breakdown.AlreadyPaid
+		result.AlreadyEnrolled = breakdown.AlreadyEnrolled
+		result.NoCampaign = breakdown.NoCampaign
+	}
+	return result, nil
 }
 
 // interruptedAt reports whether the request context has ended the import,
@@ -460,6 +511,10 @@ func (imp *Importer) ImportEnrollments(ctx context.Context, courseID int64, data
 	var queue []pending
 	var failures []store.ImportFailure
 	interrupted := false
+	// S05: dedupe by student, first row wins. A duplicated W-code used
+	// to be enrolled (and counted) twice; it now lands once, under its
+	// first row number, and later duplicates change nothing.
+	seenStudents := make(map[uuid.UUID]bool)
 	for i, row := range sh.rows {
 		if failures, interrupted = interruptedAt(ctx, failures, i+2); interrupted {
 			break
@@ -473,10 +528,15 @@ func (imp *Importer) ImportEnrollments(ctx context.Context, courseID int64, data
 			}
 			continue
 		}
+		if seenStudents[student.ID] {
+			continue
+		}
+		seenStudents[student.ID] = true
 		queue = append(queue, pending{rowNo: i + 2, id: student.ID})
 	}
 	succeeded := 0
 	enrolledTotal, awardedTotal, awardRefusedTotal := 0, 0, 0
+	alreadyPaidTotal, alreadyEnrolledTotal, noCampaignTotal := 0, 0, 0
 	for start := 0; !interrupted && start < len(queue); start += 500 {
 		if failures, interrupted = interruptedAt(ctx, failures, queue[start].rowNo); interrupted {
 			break
@@ -502,8 +562,22 @@ func (imp *Importer) ImportEnrollments(ctx context.Context, courseID int64, data
 		// award refusals, per original row, instead of counting the
 		// chunk as one blanket success.
 		succeeded += len(chunk)
-		enrolledTotal += len(chunk)
+		// S05: Enrolled counts DISTINCT students enrolled after this
+		// call (the queue is deduped, so len(chunk) is distinct): the
+		// newly added (res.Added) plus those already enrolled before
+		// the call (the rest of the chunk). The award partition below
+		// is over that same distinct set.
+		alreadyEnrolledChunk := len(chunk) - res.Added
+		if alreadyEnrolledChunk < 0 {
+			alreadyEnrolledChunk = 0
+		}
+		enrolledTotal += res.Added + alreadyEnrolledChunk
+		alreadyEnrolledTotal += alreadyEnrolledChunk
 		awardedTotal += res.Awarded
+		alreadyPaidTotal += res.AlreadyPaid
+		if res.NoCampaign {
+			noCampaignTotal += len(chunk)
+		}
 		if len(res.AwardFailures) > 0 {
 			refused := make(map[string]string, len(res.AwardFailures))
 			for _, f := range res.AwardFailures {
@@ -517,14 +591,17 @@ func (imp *Importer) ImportEnrollments(ctx context.Context, courseID int64, data
 			}
 		}
 	}
-	result, err := imp.finishBatch(ctx, batchID, "enrollments", len(sh.rows), succeeded, failures, interrupted, actor)
-	if err != nil {
-		return result, err
+	// S05: the breakdown is computed before finishing so finishBatch
+	// persists it in the audit row and returns it on the result.
+	breakdown := &importBreakdown{
+		Enrolled:        enrolledTotal,
+		Awarded:         awardedTotal,
+		AwardRefused:    awardRefusedTotal,
+		AlreadyPaid:     alreadyPaidTotal,
+		AlreadyEnrolled: alreadyEnrolledTotal,
+		NoCampaign:      noCampaignTotal,
 	}
-	result.Enrolled = enrolledTotal
-	result.Awarded = awardedTotal
-	result.AwardRefused = awardRefusedTotal
-	return result, nil
+	return imp.finishBatchBreakdown(ctx, batchID, "enrollments", len(sh.rows), succeeded, failures, interrupted, actor, breakdown)
 }
 
 // ImportCampaignAwards gives one campaign's points to the W-codes in the
