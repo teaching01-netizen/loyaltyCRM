@@ -514,6 +514,9 @@ export type ImportResult = {
   total: number
   succeeded: number
   failures: ImportFailure[]
+  enrolled?: number
+  awarded?: number
+  award_refused?: number
 }
 
 export type MediaUpload = { id: string; url: string; content_type: string; byte_size: number }

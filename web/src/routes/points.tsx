@@ -354,13 +354,35 @@ function PresetBulkImport({
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<BulkAdjustResult | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // S04: one operation id per intentional import of one file. It is kept
+  // when the outcome is unknown (error / lost response) so picking the
+  // same file again resumes instead of deducting twice, and cleared on a
+  // confirmed result so the next intentional import is a new action.
+  const operationRef = useRef<{ key: string; id: string } | null>(null)
+
+  function operationIdFor(file: File): string {
+    const key = `${presetId}:${file.name}:${file.size}:${file.lastModified}`
+    if (!operationRef.current || operationRef.current.key !== key) {
+      const id =
+        typeof crypto !== 'undefined' && 'randomUUID' in crypto
+          ? crypto.randomUUID()
+          : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+              const r = (Math.random() * 16) | 0
+              const v = c === 'x' ? r : (r & 0x3) | 0x8
+              return v.toString(16)
+            })
+      operationRef.current = { key, id }
+    }
+    return operationRef.current.id
+  }
 
   async function onFile(file: File | undefined) {
     if (!file) return
     setBusy(true)
     setError(null)
     try {
-      const res = await importStudentsForPreset(presetId, file)
+      const res = await importStudentsForPreset(presetId, file, operationIdFor(file))
+      operationRef.current = null
       setResult(res)
       onDone()
     } catch (err) {

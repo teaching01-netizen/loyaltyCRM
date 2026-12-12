@@ -27,6 +27,12 @@ type ImportResult struct {
 	Total     int                 `json:"total"`
 	Succeeded int                 `json:"succeeded"`
 	Failures  []ImportFailureView `json:"failures"`
+	// Enrolment imports only (S05): enrollment success is reported apart
+	// from its award outcome, so an enrolled-but-unpaid row is never
+	// silently counted as fully done.
+	Enrolled     int `json:"enrolled,omitempty"`
+	Awarded      int `json:"awarded,omitempty"`
+	AwardRefused int `json:"award_refused,omitempty"`
 }
 
 // Importer runs spreadsheet imports through the same service writes the
@@ -288,28 +294,35 @@ func (imp *Importer) ImportCampaigns(ctx context.Context, data []byte, filename 
 		if failures, interrupted = interruptedAt(ctx, failures, i+2); interrupted {
 			break
 		}
-		points, err := strconv.Atoi(sh.cell(row, "points"))
+		// S06: parse in signed 32-bit bounds BEFORE any narrowing, so a
+		// value like 4294967306 is refused instead of wrapping to 10.
+		points64, err := strconv.ParseInt(sh.cell(row, "points"), 10, 32)
 		if err != nil {
-			failures = fail(failures, i+2, errs.FieldValidation("points", "Points must be a whole number."))
+			failures = fail(failures, i+2, errs.FieldValidation("points", "Points must be a whole number in range."))
 			continue
 		}
 		var limit *int32
 		if raw := sh.cell(row, "limit_per_student"); raw != "" {
-			n, err := strconv.Atoi(raw)
+			n, err := strconv.ParseInt(raw, 10, 32)
 			if err != nil || n <= 0 {
-				failures = fail(failures, i+2, errs.FieldValidation("limit_per_student", "Limit must be a positive whole number, or blank."))
+				failures = fail(failures, i+2, errs.FieldValidation("limit_per_student", "Limit must be a positive whole number in range, or blank."))
 				continue
 			}
 			v := int32(n)
 			limit = &v
 		}
+		isActive, err := parseBoolStrict(sh.cell(row, "is_active"), true)
+		if err != nil {
+			failures = fail(failures, i+2, errs.FieldValidation("is_active", "Active must be true or false, or blank."))
+			continue
+		}
 		_, err = imp.admin.CreateCampaign(ctx, CampaignDraft{
 			Code:            sh.cell(row, "code"),
 			Name:            sh.cell(row, "name"),
 			Kind:            domain.CampaignKind(strings.ToLower(sh.cell(row, "kind"))),
-			Points:          int32(points),
+			Points:          int32(points64),
 			LimitPerStudent: limit,
-			IsActive:        parseBool(sh.cell(row, "is_active"), true),
+			IsActive:        isActive,
 		}, actor)
 		if err != nil {
 			failures = fail(failures, i+2, err)
@@ -365,14 +378,24 @@ func (imp *Importer) ImportCourses(ctx context.Context, data []byte, filename st
 			failures = fail(failures, rowNo, errs.FieldValidation("starts_on", "Dates must look like 2026-10-01."))
 			continue
 		}
+		isActive, berr := parseBoolStrict(sh.cell(row, "is_active"), true)
+		if berr != nil {
+			failures = fail(failures, rowNo, errs.FieldValidation("is_active", "Active must be true or false, or blank."))
+			continue
+		}
+		classCount, cerr := parseClassCount(sh.cell(row, "class_count"))
+		if cerr != nil {
+			failures = fail(failures, rowNo, errs.FieldValidation("class_count", "Classes must be a whole number in range, or blank."))
+			continue
+		}
 		draft := CourseDraft{
 			Name:       sh.cell(row, "name"),
 			Detail:     sh.cell(row, "detail"),
 			ImageURL:   sh.cell(row, "image_url"),
 			StartsOn:   starts,
 			EndsOn:     ends,
-			IsActive:   parseBool(sh.cell(row, "is_active"), true),
-			ClassCount: parseNonNegativeInt(sh.cell(row, "class_count")),
+			IsActive:   isActive,
+			ClassCount: classCount,
 		}
 		if email := sh.cell(row, "teacher_email"); email != "" {
 			id, found := teacherByEmail[strings.ToLower(email)]
@@ -383,9 +406,9 @@ func (imp *Importer) ImportCourses(ctx context.Context, data []byte, filename st
 			draft.TeacherID = &id
 		}
 		if raw := sh.cell(row, "limit_participation_points"); raw != "" {
-			n, err := strconv.Atoi(raw)
+			n, err := strconv.ParseInt(raw, 10, 32)
 			if err != nil || n <= 0 {
-				failures = fail(failures, rowNo, errs.FieldValidation("limit_participation_points", "Limit must be a positive whole number, or blank."))
+				failures = fail(failures, rowNo, errs.FieldValidation("limit_participation_points", "Limit must be a positive whole number in range, or blank."))
 				continue
 			}
 			v := int32(n)
@@ -453,6 +476,7 @@ func (imp *Importer) ImportEnrollments(ctx context.Context, courseID int64, data
 		queue = append(queue, pending{rowNo: i + 2, id: student.ID})
 	}
 	succeeded := 0
+	enrolledTotal, awardedTotal, awardRefusedTotal := 0, 0, 0
 	for start := 0; !interrupted && start < len(queue); start += 500 {
 		if failures, interrupted = interruptedAt(ctx, failures, queue[start].rowNo); interrupted {
 			break
@@ -466,15 +490,41 @@ func (imp *Importer) ImportEnrollments(ctx context.Context, courseID int64, data
 		for i, p := range chunk {
 			ids[i] = p.id
 		}
-		if _, err := imp.admin.Enroll(ctx, courseID, ids, actor); err != nil {
+		res, err := imp.admin.Enroll(ctx, courseID, ids, actor)
+		if err != nil {
 			for _, p := range chunk {
 				failures = fail(failures, p.rowNo, err)
 			}
 			continue
 		}
+		// S05: the enrolment committed for the whole chunk; a refused
+		// award never un-enrols. Report enrollment success apart from
+		// award refusals, per original row, instead of counting the
+		// chunk as one blanket success.
 		succeeded += len(chunk)
+		enrolledTotal += len(chunk)
+		awardedTotal += res.Awarded
+		if len(res.AwardFailures) > 0 {
+			refused := make(map[string]string, len(res.AwardFailures))
+			for _, f := range res.AwardFailures {
+				refused[f.ID] = f.Detail
+			}
+			for _, p := range chunk {
+				if detail, bad := refused[p.id.String()]; bad {
+					failures = append(failures, store.ImportFailure{Row: p.rowNo, Message: "Enrolled, but the enrolment award was refused: " + detail})
+					awardRefusedTotal++
+				}
+			}
+		}
 	}
-	return imp.finishBatch(ctx, batchID, "enrollments", len(sh.rows), succeeded, failures, interrupted, actor)
+	result, err := imp.finishBatch(ctx, batchID, "enrollments", len(sh.rows), succeeded, failures, interrupted, actor)
+	if err != nil {
+		return result, err
+	}
+	result.Enrolled = enrolledTotal
+	result.Awarded = awardedTotal
+	result.AwardRefused = awardRefusedTotal
+	return result, nil
 }
 
 // ImportCampaignAwards gives one campaign's points to the W-codes in the
@@ -513,21 +563,32 @@ func (imp *Importer) ImportCampaignAwards(ctx context.Context, campaignID int64,
 	return imp.finishBatch(ctx, batchID, "campaign_awards", len(sh.rows), succeeded, failures, interrupted, actor)
 }
 
-func parseBool(raw string, fallback bool) bool {
+// parseBoolStrict rejects a nonblank value that is not a recognised
+// boolean instead of silently disabling the rule (S06). Blank keeps the
+// documented fallback.
+func parseBoolStrict(raw string, fallback bool) (bool, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "":
-		return fallback
+		return fallback, nil
 	case "true", "1", "yes", "y":
-		return true
+		return true, nil
+	case "false", "0", "no", "n":
+		return false, nil
 	default:
-		return false
+		return false, errs.Validation("not a boolean")
 	}
 }
 
-func parseNonNegativeInt(raw string) int {
-	n, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil || n < 0 {
-		return 0
+// parseClassCount parses a bounded non-negative class count (S06). Blank
+// keeps the documented 0.
+func parseClassCount(raw string) (int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
 	}
-	return n
+	n, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil || n < 0 {
+		return 0, errs.Validation("not a non-negative whole number in range")
+	}
+	return int(n), nil
 }

@@ -67,8 +67,35 @@ func (f *fakeBulkStudents) ByWCode(_ context.Context, wcode string) (domain.Stud
 // a below-zero refusal is the real Ledger.Adjust judging real (fake) state,
 // not a stubbed error. The write audit lands on fakeBulkQuerier.Exec.
 type fakeBulkLedgerDeps struct {
-	balances map[uuid.UUID]int32
-	appended []domain.LedgerEntry
+	balances  map[uuid.UUID]int32
+	appended  []domain.LedgerEntry
+	opHashes  map[string]string
+	opTargets map[string]int64
+}
+
+func (f *fakeBulkLedgerDeps) EnsureAdjustmentOperation(_ context.Context, _ store.Querier, operationID, actorID uuid.UUID, kind, hash string) (string, error) {
+	if f.opHashes == nil {
+		f.opHashes = map[string]string{}
+	}
+	key := operationID.String() + "|" + actorID.String() + "|" + kind
+	if existing, ok := f.opHashes[key]; ok {
+		return existing, nil
+	}
+	f.opHashes[key] = hash
+	return hash, nil
+}
+
+func (f *fakeBulkLedgerDeps) AdjustmentTargetLedgerID(_ context.Context, _ store.Querier, operationID, actorID, studentID uuid.UUID, kind string) (int64, bool, error) {
+	id, ok := f.opTargets[operationID.String()+"|"+actorID.String()+"|"+kind+"|"+studentID.String()]
+	return id, ok, nil
+}
+
+func (f *fakeBulkLedgerDeps) InsertAdjustmentTarget(_ context.Context, _ store.Querier, operationID, actorID, studentID uuid.UUID, kind string, ledgerID int64, _ int32) error {
+	if f.opTargets == nil {
+		f.opTargets = map[string]int64{}
+	}
+	f.opTargets[operationID.String()+"|"+actorID.String()+"|"+kind+"|"+studentID.String()] = ledgerID
+	return nil
 }
 
 func (f *fakeBulkLedgerDeps) LockBalance(_ context.Context, _ store.Querier, studentID uuid.UUID) (int32, error) {
@@ -196,7 +223,7 @@ func TestBulkAdjustByPresetDedupeNormalizeSkipAndApply(t *testing.T) {
 	actor := domain.User{ID: uuid.New(), IsActive: true}
 
 	got, err := p.BulkAdjustByPreset(context.Background(), 7,
-		[]string{" w240001 ", "W240001", "w240002", "W999999", "", "  "}, actor)
+		[]string{" w240001 ", "W240001", "w240002", "W999999", "", "  "}, actor, uuid.New())
 	if err != nil {
 		t.Fatalf("BulkAdjustByPreset: %v", err)
 	}
@@ -234,7 +261,7 @@ func TestBulkAdjustByPresetMissingPresetFailsWholeCall(t *testing.T) {
 	p.presets = &fakeBulkPresets{err: store.ErrNoRows}
 	actor := domain.User{ID: uuid.New(), IsActive: true}
 
-	got, err := p.BulkAdjustByPreset(context.Background(), 999, []string{"W240001"}, actor)
+	got, err := p.BulkAdjustByPreset(context.Background(), 999, []string{"W240001"}, actor, uuid.New())
 	var e *errs.Error
 	if !errors.As(err, &e) || e.Code != errs.CodeNotFound || e.Detail != "That preset no longer exists." {
 		t.Fatalf("missing preset error: got %v, want NOT_FOUND preset", err)
@@ -251,7 +278,7 @@ func TestBulkAdjustByPresetBlankCodesApplyNothing(t *testing.T) {
 	p, students, _, _, _ := bulkAdjustFixture(t)
 	actor := domain.User{ID: uuid.New(), IsActive: true}
 
-	got, err := p.BulkAdjustByPreset(context.Background(), 7, []string{"", "  "}, actor)
+	got, err := p.BulkAdjustByPreset(context.Background(), 7, []string{"", "  "}, actor, uuid.New())
 	if err != nil {
 		t.Fatalf("BulkAdjustByPreset: %v", err)
 	}

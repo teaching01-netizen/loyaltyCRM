@@ -42,8 +42,11 @@ export interface BulkAdjustResult {
   skipped: BulkAdjustSkip[]
 }
 
-export function importStudentsForPreset(presetId: number, file: File) {
-  return uploadFile<BulkAdjustResult>('/points/presets/' + presetId + '/adjustments/import', file)
+export function importStudentsForPreset(presetId: number, file: File, operationId: string) {
+  return uploadFile<BulkAdjustResult>(
+    '/points/presets/' + presetId + '/adjustments/import?operation_id=' + encodeURIComponent(operationId),
+    file,
+  )
 }
 
 export function adjustStudent(

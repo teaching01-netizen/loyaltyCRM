@@ -51,7 +51,7 @@ func (f *filterPointsSvc) Balances(_ context.Context, q string, limit int) ([]do
 	return f.balancesRows, nil
 }
 
-func (f *filterPointsSvc) BulkAdjustByPreset(_ context.Context, presetID int64, wcodes []string, _ domain.User) (service.BulkAdjustResult, error) {
+func (f *filterPointsSvc) BulkAdjustByPreset(_ context.Context, presetID int64, wcodes []string, _ domain.User, _ uuid.UUID) (service.BulkAdjustResult, error) {
 	f.bulkPresetID = presetID
 	f.bulkWcodes = wcodes
 	return f.bulkResult, nil

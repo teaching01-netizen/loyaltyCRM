@@ -88,7 +88,7 @@ type absencesSvc interface {
 type pointsSvc interface {
 	Movement(ctx context.Context, f service.MovementFilter) ([]service.MovementView, error)
 	CampaignRecipients(ctx context.Context, campaignID int64, afterID *int64, limit int) ([]service.MovementView, error)
-	BulkAdjustByPreset(ctx context.Context, presetID int64, wcodes []string, actor domain.User) (service.BulkAdjustResult, error)
+	BulkAdjustByPreset(ctx context.Context, presetID int64, wcodes []string, actor domain.User, operationID uuid.UUID) (service.BulkAdjustResult, error)
 	Balances(ctx context.Context, query string, limit int) ([]domain.Student, error)
 	Presets(ctx context.Context) ([]service.PresetView, error)
 	CreatePreset(ctx context.Context, reason string, points int32, actor domain.User) (service.PresetView, error)

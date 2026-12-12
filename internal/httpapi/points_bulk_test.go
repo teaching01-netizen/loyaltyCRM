@@ -54,7 +54,7 @@ func bulkImportRequest(t *testing.T, rows [][]string) *http.Request {
 	if err := mw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/points/presets/7/adjustments/import", &buf)
+	req := httptest.NewRequest(http.MethodPost, "/points/presets/7/adjustments/import?operation_id=11111111-1111-4111-8111-111111111111", &buf)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	return withChiParam(req, "presetID", "7")
 }

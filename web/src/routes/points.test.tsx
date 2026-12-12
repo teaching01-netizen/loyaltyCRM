@@ -45,7 +45,7 @@ function stubPoints(presets: unknown[] = []) {
       const inJanuary = params.get('from') === '2026-01-01' && params.get('to') === '2026-01-31'
       return { status: 200, body: { entries: inJanuary ? [JANUARY] : [MARCH, JANUARY] } }
     }
-    if (method === 'POST' && /^\/points\/presets\/\d+\/adjustments\/import$/.test(path)) {
+    if (method === 'POST' && /^\/points\/presets\/\d+\/adjustments\/import(\?.*)?$/.test(path)) {
       return {
         status: 200,
         body: { applied: 2, skipped: [{ wcode: 'W999999', reason: 'Unknown student code' }] },
@@ -161,8 +161,9 @@ describe('Points preset bulk import', () => {
     expect(await screen.findByText(/Applied 2/)).toBeInTheDocument()
     expect(screen.getByText(/W999999 — Unknown student code/)).toBeInTheDocument()
 
-    const post = calls.find((c) => c.method === 'POST' && c.path === '/points/presets/7/adjustments/import')
+    const post = calls.find((c) => c.method === 'POST' && c.path.startsWith('/points/presets/7/adjustments/import'))
     expect(post).toBeDefined()
+    expect(post?.path).toContain('operation_id=')
     expect(post?.body).toEqual({ file: '[form-data]' })
   })
 })

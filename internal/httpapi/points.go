@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/xlsx"
@@ -244,8 +246,16 @@ func (s *Server) handleBulkAdjustImport(w http.ResponseWriter, r *http.Request) 
 			"No student codes were found in that file. Put one W-code per row in column A."))
 		return
 	}
+	// S04: a bulk preset import is one deliberate action with a durable
+	// operation id. A retry after a lost response reuses it and resumes;
+	// a missing/invalid id is refused, never treated as retry-safe.
+	operationID, oerr := uuid.Parse(r.URL.Query().Get("operation_id"))
+	if oerr != nil || operationID == uuid.Nil {
+		writeProblem(w, r, errs.FieldValidation("operation_id", "This import needs an operation id so a retry cannot deduct twice. Refresh the page and try again."))
+		return
+	}
 	user, _ := UserFrom(r.Context())
-	result, err := s.Points.BulkAdjustByPreset(r.Context(), presetID, wcodes, user)
+	result, err := s.Points.BulkAdjustByPreset(r.Context(), presetID, wcodes, user, operationID)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
