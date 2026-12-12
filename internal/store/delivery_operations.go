@@ -46,9 +46,16 @@ func (r *Rewards) DeliveryTargetOutcome(ctx context.Context, q Querier, operatio
 }
 
 // InsertDeliveryTarget records one row's outcome inside its transaction.
+// On conflict it may move ONLY out of 'unresolved' (S13): an unresolved
+// first attempt means "never confirmed", so a retry that now knows the
+// outcome (delivered or refused) replaces it — but a confirmed outcome
+// is never rewritten by a later attempt.
 func (r *Rewards) InsertDeliveryTarget(ctx context.Context, q Querier, operationID, actorID uuid.UUID, redemptionID int64, kind, outcome string) error {
 	_, err := q.Exec(ctx, `
 		insert into delivery_operation_targets (operation_id, actor_id, kind, redemption_id, outcome)
-		values ($1, $2, $3, $4, $5) on conflict do nothing`, operationID, actorID, kind, redemptionID, outcome)
+		values ($1, $2, $3, $4, $5)
+		on conflict (operation_id, actor_id, kind, redemption_id)
+		do update set outcome = excluded.outcome
+		where delivery_operation_targets.outcome = 'unresolved'`, operationID, actorID, kind, redemptionID, outcome)
 	return err
 }

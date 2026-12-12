@@ -137,8 +137,18 @@ type QueueRow struct {
 	AgeHours   float64
 }
 
-// Queue returns the fulfilment queue.
+// Queue returns the fulfilment queue. The screen ceiling is its own:
+// a caller asking for more than the export ceiling gets the ceiling,
+// never the export probe row (S17). ExportQueue uses queue() directly
+// with its 10001 probe limit, bypassing this clamp.
 func (r *Rewards) Queue(ctx context.Context, f QueueFilter) ([]QueueRow, error) {
+	if f.Limit > exportQueueCeiling {
+		f.Limit = exportQueueCeiling
+	}
+	return r.queue(ctx, f)
+}
+
+func (r *Rewards) queue(ctx context.Context, f QueueFilter) ([]QueueRow, error) {
 	if f.From != nil && f.To != nil && !f.To.After(*f.From) {
 		return nil, errs.FieldValidation("to", "The end of the range is before its start.")
 	}
@@ -189,28 +199,20 @@ const exportQueueCeiling = 10000
 
 // ExportQueue returns the filtered queue for CSV export, capped at the
 // store's export ceiling. It shares Queue's validation so the screen and
-// its export can never disagree about what the filters mean. When more
-// rows match than the ceiling holds, it probes one row past the page
-// (tuple cursor) and refuses with guidance rather than shipping a
-// partial file (S17).
+// its export can never disagree about what the filters mean. The probe
+// is a SINGLE query for ceiling+1 rows (S17): the store clamp admits
+// 10001, and receiving that extra row proves more match than the
+// ceiling holds — refuse with guidance rather than shipping a partial
+// file. (The previous two-query tuple-cursor probe also worked; it cost
+// a second round trip on exactly the largest exports.)
 func (r *Rewards) ExportQueue(ctx context.Context, f QueueFilter) ([]QueueRow, error) {
-	f.Limit = exportQueueCeiling
-	rows, err := r.Queue(ctx, f)
+	f.Limit = exportQueueCeiling + 1
+	rows, err := r.queue(ctx, f)
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) == exportQueueCeiling {
-		probe := f
-		last := rows[len(rows)-1].ID
-		probe.AfterID = &last
-		probe.Limit = 1
-		more, err := r.Queue(ctx, probe)
-		if err != nil {
-			return nil, err
-		}
-		if len(more) > 0 {
-			return nil, errs.FieldValidation("export", "Too many rows to export at once (over 10000). Narrow the filters or the date range and export again.")
-		}
+	if len(rows) > exportQueueCeiling {
+		return nil, errs.FieldValidation("export", "Too many rows to export at once (over 10000). Narrow the filters or the date range and export again.")
 	}
 	return rows, nil
 }
@@ -293,7 +295,7 @@ func (r *Rewards) deliverOne(ctx context.Context, id int64, actor domain.User, o
 				return nil, nil
 			}
 			// prev == "unresolved": fall through and re-judge the row
-			// against its live status below.
+			// against its live status below (S13).
 		}
 		row, err := r.rewards.RedemptionByID(ctx, tx, id)
 		if err != nil {
@@ -311,17 +313,15 @@ func (r *Rewards) deliverOne(ctx context.Context, id int64, actor domain.User, o
 		}
 		if !row.Status.CanDeliver() {
 			status = string(row.Status)
-			// Delivered by THIS operation after an unresolved first
-			// attempt (we flipped it, then the outcome was lost): the
-			// retry confirms it without a second flip. Delivered by
-			// anyone else is a refusal, exactly as before.
-			if row.Status == domain.RedemptionDelivered && prevOutcome == "unresolved" {
-				if err := insertOutcome("delivered"); err != nil {
-					return nil, err
-				}
-				kind = "delivered"
-				return nil, nil
-			}
+			// S13: prevOutcome=="unresolved" + live status delivered
+			// is a REFUSAL, not a confirmation. Our own flip, receipt
+			// and audit commit atomically, so had THIS operation
+			// delivered the row its receipt would say "delivered"
+			// (handled above) — an unresolved receipt plus a
+			// delivered row means another actor delivered it after
+			// our attempt failed unconfirmed. The caller reports
+			// NOT_AWAITING with this status, and the receipt moves
+			// unresolved -> refused (see InsertDeliveryTarget).
 			if err := insertOutcome("refused"); err != nil {
 				return nil, err
 			}
@@ -353,8 +353,13 @@ func (r *Rewards) deliverOne(ctx context.Context, id int64, actor domain.User, o
 	if err != nil {
 		if errs.As(err).Code != errs.CodeConflict && r.receipts != nil {
 			// Best effort: remember the uncertainty so a retry with this
-			// operation id knows this row was never confirmed.
+			// operation id knows this row was never confirmed. Ensure
+			// the operation row FIRST (S13): the failed transaction
+			// rolled its own Ensure back, so the target insert alone
+			// would violate the FK and the unresolved marker would be
+			// lost exactly when it is needed.
 			_ = r.db.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
+				_, _ = r.receipts.EnsureDeliveryOperation(ctx, tx, operationID, actor.ID, DeliveryKindBulkDeliver, opHash)
 				_ = r.receipts.InsertDeliveryTarget(ctx, tx, operationID, actor.ID, id, DeliveryKindBulkDeliver, "unresolved")
 				return nil, nil
 			})

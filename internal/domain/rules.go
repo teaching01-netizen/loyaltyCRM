@@ -36,6 +36,15 @@ type AwardDecision struct {
 // stepper is a mistake, and the design's stepper never goes past 100.
 const MaxAwardPoints = 1000
 
+// MaxPointsLimit caps a cumulative limit (a campaign's per-student award
+// count, a course's per-class participation points). It is deliberately
+// NOT MaxAwardPoints: that bounds ONE award, while these limits sum many
+// awards of at most MaxAwardPoints each, so a course totalling more than
+// 1000 participation points is legitimate. 100000 is far above any real
+// course yet far below int32 overflow, so a pasted 2147483647 is refused
+// as the mistake it is instead of being stored as an unreachable cap.
+const MaxPointsLimit = 100000
+
 // EligibilityRequest is what "may this student be given more points from this
 // class?" needs. It names no amount, because the roster asks the question
 // before anybody has typed one.
@@ -202,8 +211,8 @@ func ValidateCourse(name string, startsOn, endsOn time.Time, classCount int, att
 	if classCount > 0 && attendanceCampaign == nil {
 		return &ValidationError{Field: "attendance_campaign_id", Message: "Choose an attendance campaign before generating classes."}
 	}
-	if limitPoints != nil && *limitPoints <= 0 {
-		return &ValidationError{Field: "limit_participation_points", Message: "A limit is a positive number, or blank."}
+	if limitPoints != nil && (*limitPoints <= 0 || *limitPoints > MaxPointsLimit) {
+		return &ValidationError{Field: "limit_participation_points", Message: "A limit is a positive number, or blank for unlimited."}
 	}
 	return nil
 }
@@ -222,7 +231,7 @@ func ValidateCampaign(name string, kind CampaignKind, points int32, limitPerStud
 	if points > MaxAwardPoints {
 		return &ValidationError{Field: "points", Message: "That is more than one award allows."}
 	}
-	if limitPerStudent != nil && *limitPerStudent <= 0 {
+	if limitPerStudent != nil && (*limitPerStudent <= 0 || *limitPerStudent > MaxPointsLimit) {
 		return &ValidationError{Field: "limit_per_student", Message: "A limit is a positive number, or blank for unlimited."}
 	}
 	return nil

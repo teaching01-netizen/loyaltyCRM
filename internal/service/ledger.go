@@ -808,15 +808,21 @@ func (l *Ledger) AdjustIdempotent(ctx context.Context, studentID uuid.UUID, pts 
 		if existingHash != opHash {
 			return errs.Conflict("That operation was already used for a different request. Start a new import to apply it again.")
 		}
+		// Serialize per student BEFORE the target recheck (S04): two
+		// concurrent submissions of the same operation both pass an
+		// early exists-check, then race to insert the receipt. Taking
+		// the balance lock first makes the loser wait, and its recheck
+		// below then sees the winner's committed target and reports
+		// already-applied instead of surfacing a PK rollback error.
+		current, err := l.lockBalance(ctx, tx, studentID)
+		if err != nil {
+			return err
+		}
 		if _, found, err := l.receipts.AdjustmentTargetLedgerID(ctx, tx, operationID, actor.ID, studentID, AdjustmentKindPresetAdjust); err != nil {
 			return err
 		} else if found {
 			already = true
 			return nil
-		}
-		current, err := l.lockBalance(ctx, tx, studentID)
-		if err != nil {
-			return err
 		}
 		if current+pts < 0 {
 			return errs.FieldValidation("points",
