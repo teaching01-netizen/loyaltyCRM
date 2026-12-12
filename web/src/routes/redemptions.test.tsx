@@ -160,7 +160,10 @@ describe('Redemptions bulk deliver confirmation', () => {
     // The shared dialog blocks closing while busy.
     expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled()
     expect(deliverCalls(calls)).toHaveLength(1)
-    expect(deliverCalls(calls)[0]?.body).toEqual({ redemption_ids: [1, 2] })
+    expect(deliverCalls(calls)[0]?.body).toEqual({
+      redemption_ids: [1, 2],
+      operation_id: expect.any(String),
+    })
 
     releaseDeliver?.()
     expect(await screen.findByText(/2 delivered/)).toBeInTheDocument()

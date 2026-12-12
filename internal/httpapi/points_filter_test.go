@@ -24,6 +24,8 @@ type filterPointsSvc struct {
 	recipLimit      int
 	recipRows       []service.MovementView
 
+	movementRows []service.MovementView
+
 	balancesRows  []domain.Student
 	balancesQuery string
 	balancesLimit int
@@ -42,7 +44,7 @@ func (f *filterPointsSvc) CampaignRecipients(_ context.Context, campaignID int64
 
 func (f *filterPointsSvc) Movement(_ context.Context, flt service.MovementFilter) ([]service.MovementView, error) {
 	f.got = flt
-	return nil, nil
+	return f.movementRows, nil
 }
 
 func (f *filterPointsSvc) Balances(_ context.Context, q string, limit int) ([]domain.Student, error) {

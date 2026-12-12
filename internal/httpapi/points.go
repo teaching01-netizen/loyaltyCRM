@@ -83,10 +83,17 @@ func (s *Server) handleMovementCSV(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, err)
 		return
 	}
-	f.Limit = 500
+	// S17: fetch one past the 500-row export ceiling BEFORE writing any
+	// CSV, so an oversized export fails whole with guidance instead of
+	// silently shipping a truncated file that looks complete.
+	f.Limit = 501
 	rows, err := s.Points.Movement(r.Context(), f)
 	if err != nil {
 		writeProblem(w, r, err)
+		return
+	}
+	if len(rows) > 500 {
+		writeProblem(w, r, errs.FieldValidation("export", "Too many rows to export at once (over 500). Narrow the filters or the date range and export again."))
 		return
 	}
 	out := make([][]string, 0, len(rows))
@@ -128,13 +135,18 @@ func (s *Server) handleBalances(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBalancesCSV(w http.ResponseWriter, r *http.Request) {
-	// The store caps Balances at 500 rows (a limit over 500 resets to 100),
-	// so 500 is the largest effective export and the same ceiling
-	// handleMovementCSV imposes. The search rides the same q param as the
-	// on-screen balances list, so the file always matches what is shown.
-	rows, err := s.Points.Balances(r.Context(), r.URL.Query().Get("q"), 500)
+	// 500 rows is the export ceiling (the same as movement). Fetch one
+	// past it BEFORE writing CSV so overflow fails whole with guidance
+	// instead of silently truncating (S17). The search rides the same q
+	// param as the on-screen balances list, so the file always matches
+	// what is shown.
+	rows, err := s.Points.Balances(r.Context(), r.URL.Query().Get("q"), 501)
 	if err != nil {
 		writeProblem(w, r, err)
+		return
+	}
+	if len(rows) > 500 {
+		writeProblem(w, r, errs.FieldValidation("export", "Too many rows to export at once (over 500). Narrow the search and export again."))
 		return
 	}
 	out := make([][]string, 0, len(rows))

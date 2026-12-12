@@ -101,7 +101,7 @@ type rewardsSvc interface {
 	List(ctx context.Context, query string, limit int) ([]service.RewardView, error)
 	Queue(ctx context.Context, f service.QueueFilter) ([]service.QueueRow, error)
 	ExportQueue(ctx context.Context, f service.QueueFilter) ([]service.QueueRow, error)
-	Deliver(ctx context.Context, ids []int64, actor domain.User) (service.BulkResult, error)
+	Deliver(ctx context.Context, ids []int64, actor domain.User, operationID uuid.UUID) (service.BulkResult, error)
 	Reject(ctx context.Context, id int64, reason string, actor domain.User) error
 }
 

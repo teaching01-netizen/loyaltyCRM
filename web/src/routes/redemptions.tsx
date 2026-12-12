@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   type InfiniteData,
   keepPreviousData,
@@ -150,6 +150,27 @@ export function RedemptionsRoute() {
     )
   }
 
+  // S13: one operation id per intentional delivery batch. Kept while any
+  // row is UNRESOLVED (or the request fails) so the retry replays receipts
+  // instead of prompting a second handover; cleared once every row is
+  // confirmed, so the next batch is a new action.
+  const operationRef = useRef<{ key: string; id: string } | null>(null)
+  function operationIdFor(list: number[]): string {
+    const key = [...list].sort((a, b) => a - b).join(',')
+    if (!operationRef.current || operationRef.current.key !== key) {
+      const id =
+        typeof crypto !== 'undefined' && 'randomUUID' in crypto
+          ? crypto.randomUUID()
+          : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+              const r = (Math.random() * 16) | 0
+              const v = c === 'x' ? r : (r & 0x3) | 0x8
+              return v.toString(16)
+            })
+      operationRef.current = { key, id }
+    }
+    return operationRef.current.id
+  }
+
   function deliver() {
     setNotice(null)
     setFailures({})
@@ -157,7 +178,10 @@ export function RedemptionsRoute() {
       ids,
       verb: 'delivered',
       run: async (list) => {
-        const outcome = await deliverRedemptions(list)
+        const outcome = await deliverRedemptions(list, operationIdFor(list))
+        if (!outcome.failed.some((f) => f.code === 'UNRESOLVED')) {
+          operationRef.current = null
+        }
         return { done: outcome.delivered, failed: outcome.failed }
       },
     })

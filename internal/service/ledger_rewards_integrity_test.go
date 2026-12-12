@@ -125,7 +125,7 @@ func TestLedgerSpendBlockedWhileAwaitingAndAfterDeliver(t *testing.T) {
 		t.Fatalf("balance after refused duplicate (awaiting): got %d, want 140", got)
 	}
 
-	out, err := rewardsSvc.Deliver(ctx, []int64{*first.RedemptionID}, fx.actor)
+	out, err := rewardsSvc.Deliver(ctx, []int64{*first.RedemptionID}, fx.actor, uuid.New())
 	if err != nil || len(out.Done) != 1 {
 		t.Fatalf("deliver: out=%+v err=%v, want one delivered", out, err)
 	}
@@ -214,7 +214,7 @@ func TestLedgerCorrectRejectsRedemptionSpend(t *testing.T) {
 	}
 
 	// Delivered: still refused, still no change.
-	if out, err := rewardsSvc.Deliver(ctx, []int64{*spent.RedemptionID}, fx.actor); err != nil || len(out.Done) != 1 {
+	if out, err := rewardsSvc.Deliver(ctx, []int64{*spent.RedemptionID}, fx.actor, uuid.New()); err != nil || len(out.Done) != 1 {
 		t.Fatalf("deliver: out=%+v err=%v", out, err)
 	}
 	_, err = ledger.Correct(ctx, spent.EntryID, "staff undo spend", fx.actor)
@@ -390,7 +390,7 @@ func TestLedgerCorrectRedemptionSpendConcurrentDecisions(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		<-start2
-		out, err := rewardsSvc2.Deliver(ctx, []int64{*spent2.RedemptionID}, fx2.actor)
+		out, err := rewardsSvc2.Deliver(ctx, []int64{*spent2.RedemptionID}, fx2.actor, uuid.New())
 		deliverErr = err
 		deliverDone = len(out.Done)
 	}()
@@ -572,7 +572,7 @@ func TestRewardsRejectConcurrentDecisions07(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		<-start2
-		out, err := rewardsSvc2.Deliver(ctx, []int64{*spent2.RedemptionID}, fx2.actor)
+		out, err := rewardsSvc2.Deliver(ctx, []int64{*spent2.RedemptionID}, fx2.actor, uuid.New())
 		deliverErr = err
 		deliverDone = len(out.Done)
 	}()

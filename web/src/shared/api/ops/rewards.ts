@@ -32,8 +32,8 @@ export function listRedemptions(
   return api<RedemptionsPage>(`/redemptions?${params.toString()}`)
 }
 
-export function deliverRedemptions(redemptionIds: number[]) {
-  return post<BulkOutcome>('/redemptions/deliver', { redemption_ids: redemptionIds })
+export function deliverRedemptions(redemptionIds: number[], operationId: string) {
+  return post<BulkOutcome>('/redemptions/deliver', { redemption_ids: redemptionIds, operation_id: operationId })
 }
 
 export function rejectRedemption(redemptionId: number, reason: string) {
