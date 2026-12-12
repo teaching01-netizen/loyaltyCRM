@@ -149,9 +149,16 @@ func run() error {
 		Handler:           srv.Router(),
 		ReadHeaderTimeout: 10 * time.Second,
 		// Imports read whole upload bodies under their 120s route
-		// deadline (S07); ordinary handlers stay ctx-bounded at 30s by
-		// their route deadline, so this only bounds slow uploads.
-		ReadTimeout: 120 * time.Second,
+		// deadline (S07). That 120s starts when the handler starts,
+		// but the server's read clock starts earlier -- when the
+		// request begins arriving, headers and body included -- so a
+		// 120s ReadTimeout could kill an import whose route deadline
+		// still had time left. 150s leaves the route deadline (120s
+		// from handler start) as the binding bound, with headroom for
+		// the upload that preceded it. Ordinary handlers stay
+		// ctx-bounded at 30s by their route deadline, so this only
+		// bounds slow uploads.
+		ReadTimeout: 150 * time.Second,
 		// A room screen holds an SSE stream open, so the write timeout must not
 		// cut it. Handlers that need one set it themselves.
 		WriteTimeout: 0,
