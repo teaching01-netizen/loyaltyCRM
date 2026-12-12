@@ -16,13 +16,59 @@ type Attendance struct{ db Querier }
 
 func NewAttendance(db Querier) *Attendance { return &Attendance{db: db} }
 
+// SessionLock is the session row a scan or a room transition takes under
+// FOR UPDATE. It carries exactly what the locked re-reads judge: the live
+// status, the course identity (enrolment is rechecked against this course,
+// never a caller's earlier snapshot) and whether that course is still
+// published. Finding 08: every session transition -- scan record, close,
+// reopen, rotate, restart -- takes this row lock first, in this order, so
+// whichever transaction commits first wins whole and the loser re-reads.
+type SessionLock struct {
+	ID             int64
+	CourseID       int64
+	CampaignID     int64
+	Status         domain.SessionStatus
+	CourseIsActive bool
+}
+
+// LockSession selects the session row FOR UPDATE over q and returns its
+// locked state. ErrNoRows when no such session.
+func (r *Attendance) LockSession(ctx context.Context, q Querier, sessionID int64) (SessionLock, error) {
+	var locked SessionLock
+	err := q.QueryRow(ctx, `
+		select s.id, s.course_id, s.campaign_id, s.status, c.is_active
+		from attendance_sessions s
+		join courses c on c.id = s.course_id
+		where s.id = $1
+		for update of s`, sessionID).Scan(
+		&locked.ID, &locked.CourseID, &locked.CampaignID, &locked.Status, &locked.CourseIsActive)
+	if err != nil {
+		return SessionLock{}, err
+	}
+	return locked, nil
+}
+
+// SetSessionStatusQ is Courses.SetSessionStatus inside a caller's
+// transaction -- the room transitions stamp the status while holding the
+// session lock, never as a separate autocommit.
+func (r *Attendance) SetSessionStatusQ(ctx context.Context, q Querier, id int64, status domain.SessionStatus, actorID any) error {
+	return setSessionStatus(ctx, q, id, status, actorID)
+}
+
 // CurrentRotation returns the highest QR rotation issued for a session, or
 // 0 when none has been issued yet. The room writes rotations; every reader
 // (room display, scan resolution) reads them through here so the query
 // exists once.
 func (r *Attendance) CurrentRotation(ctx context.Context, sessionID int64) (int16, error) {
+	return r.CurrentRotationQ(ctx, r.db, sessionID)
+}
+
+// CurrentRotationQ is CurrentRotation over a caller's transaction: the
+// scan revalidates the token's rotation under the session lock, where no
+// rotate/restart can interleave.
+func (r *Attendance) CurrentRotationQ(ctx context.Context, q Querier, sessionID int64) (int16, error) {
 	var rotation int16
-	err := r.db.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select coalesce(max(rotation), 0) from qr_rotations where session_id = $1`,
 		sessionID).Scan(&rotation)
 	if errors.Is(err, ErrNoRows) {
@@ -35,7 +81,12 @@ func (r *Attendance) CurrentRotation(ctx context.Context, sessionID int64) (int1
 // calls it when a closed class reopens and when a spent cycle restarts, so a
 // new cycle never resurrects codes from the old one.
 func (r *Attendance) DeleteRotations(ctx context.Context, sessionID int64) error {
-	_, err := r.db.Exec(ctx, `
+	return r.DeleteRotationsQ(ctx, r.db, sessionID)
+}
+
+// DeleteRotationsQ is DeleteRotations over a caller's transaction.
+func (r *Attendance) DeleteRotationsQ(ctx context.Context, q Querier, sessionID int64) error {
+	_, err := q.Exec(ctx, `
 		delete from qr_rotations where session_id = $1`, sessionID)
 	return err
 }
@@ -44,7 +95,12 @@ func (r *Attendance) DeleteRotations(ctx context.Context, sessionID int64) error
 // Idempotent: issuing the same rotation twice keeps the first row, matching
 // the room's reopen path re-issuing rotation 0.
 func (r *Attendance) InsertRotation(ctx context.Context, sessionID int64, rotation int16, expiresAt time.Time, actorID uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `
+	return r.InsertRotationQ(ctx, r.db, sessionID, rotation, expiresAt, actorID)
+}
+
+// InsertRotationQ is InsertRotation over a caller's transaction.
+func (r *Attendance) InsertRotationQ(ctx context.Context, q Querier, sessionID int64, rotation int16, expiresAt time.Time, actorID uuid.UUID) error {
+	_, err := q.Exec(ctx, `
 		insert into qr_rotations (session_id, rotation, expires_at, issued_by)
 		values ($1, $2, $3, $4)
 		on conflict (session_id, rotation) do nothing`,

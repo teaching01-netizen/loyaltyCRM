@@ -5,11 +5,10 @@ import (
 	"context"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/qr"
+	"github.com/warwick/checkin/internal/store"
 )
 
 // Room is the module a room screen calls. Its interface is the class, its code
@@ -36,53 +35,69 @@ type RoomView struct {
 
 // Open starts a class and issues the first rotation. Idempotent: opening a
 // live room returns the current state instead of an error.
+//
+// The whole transition runs in one transaction under the session row lock
+// (finding 08): the locked re-read decides wasClosed and the archived
+// check, status/rotation writes commit together, and the live event is
+// published only after commit -- a scan racing the open either lands
+// entirely before it or re-reads the new state after it.
 func (a *Room) Open(ctx context.Context, sessionID int64, actor domain.User) (RoomView, error) {
-	session, err := a.session(ctx, sessionID)
-	if err != nil {
-		return RoomView{}, err
-	}
-	// A closed class can be opened again (the room screen offers exactly
-	// that); refusing here strands the teacher with no way back in.
-	wasClosed := session.Status == domain.StatusClosed
-
-	// An archived course cannot run a class. The design keeps archived courses
-	// visible in admin so they can be restored, but a retired course must not
-	// collect attendance.
-	active, err := a.courses.CourseIsActive(ctx, sessionID)
-	if err != nil {
-		return RoomView{}, errs.Internal(err)
-	}
-	if !active {
-		return RoomView{}, errs.Conflict("That course is archived. Restore it before opening the room.")
-	}
-
-	if session.Status != domain.StatusLive {
-		if err := a.courses.SetSessionStatus(ctx, sessionID, domain.StatusLive, actor.ID); err != nil {
-			return RoomView{}, errs.Internal(err)
+	publishLive := false
+	err := a.db.InTx(ctx, func(q store.Querier) error {
+		locked, err := a.attend.LockSession(ctx, q, sessionID)
+		if err != nil {
+			if store.IsNotFound(err) {
+				return errs.NotFound("class")
+			}
+			return err
 		}
-		session.Status = domain.StatusLive
+		// An archived course cannot run a class. The design keeps archived
+		// courses visible in admin so they can be restored, but a retired
+		// course must not collect attendance.
+		if !locked.CourseIsActive {
+			return errs.Conflict("That course is archived. Restore it before opening the room.")
+		}
+		if locked.Status != domain.StatusLive {
+			if err := a.attend.SetSessionStatusQ(ctx, q, sessionID, domain.StatusLive, actor.ID); err != nil {
+				return err
+			}
+			publishLive = true
+		}
+		if locked.Status == domain.StatusClosed {
+			// A reopened class starts a fresh code cycle: the old rotations
+			// are expired or spent, and opening must not resurrect them.
+			if err := a.attend.DeleteRotationsQ(ctx, q, sessionID); err != nil {
+				return err
+			}
+		}
+		return a.attend.InsertRotationQ(ctx, q, sessionID, 0, a.now().Add(a.qr.TTL()), actor.ID)
+	})
+	if err != nil {
+		return RoomView{}, errs.As(err)
+	}
+	if publishLive {
 		a.hub.Publish(sessionID, "session", map[string]any{"status": "live"})
 	}
-
-	if wasClosed {
-		// A reopened class starts a fresh code cycle: the old rotations
-		// are expired or spent, and opening must not resurrect them.
-		if err := a.attend.DeleteRotations(ctx, sessionID); err != nil {
-			return RoomView{}, errs.Internal(err)
-		}
-	}
-
-	if err := a.issueRotation(ctx, sessionID, 0, actor.ID); err != nil {
-		return RoomView{}, err
-	}
-
 	return a.State(ctx, sessionID)
 }
 
-// Close ends a class and invalidates every outstanding token.
+// Close ends a class and invalidates every outstanding token. The status
+// stamp commits under the session row lock (finding 08) -- the same lock a
+// scan holds -- and the closed event publishes only after commit, so a
+// scan in flight either committed whole before the close or refuses
+// against the closed state it re-reads.
 func (a *Room) Close(ctx context.Context, sessionID int64, actor domain.User) error {
-	if err := a.courses.SetSessionStatus(ctx, sessionID, domain.StatusClosed, actor.ID); err != nil {
-		return errs.Internal(err)
+	err := a.db.InTx(ctx, func(q store.Querier) error {
+		if _, err := a.attend.LockSession(ctx, q, sessionID); err != nil {
+			if store.IsNotFound(err) {
+				return errs.NotFound("class")
+			}
+			return err
+		}
+		return a.attend.SetSessionStatusQ(ctx, q, sessionID, domain.StatusClosed, actor.ID)
+	})
+	if err != nil {
+		return errs.As(err)
 	}
 	a.hub.Publish(sessionID, "session", map[string]any{
 		"status":    "closed",
@@ -93,28 +108,38 @@ func (a *Room) Close(ctx context.Context, sessionID int64, actor domain.User) er
 
 // Rotate issues the next code. A cycle that has run its course refuses rather
 // than rotating forever, which is how a stale session stays open after class.
+// The rotation read, the exhaustion check and the insert run in one
+// transaction under the session row lock (finding 08), so two concurrent
+// rotates cannot both compute the same "next", and a scan in flight is not
+// judged against a rotation that changed under it. The QR event publishes
+// only after commit.
 func (a *Room) Rotate(ctx context.Context, sessionID int64, actor domain.User) (QRPayload, error) {
-	session, err := a.session(ctx, sessionID)
+	var next int16
+	err := a.db.InTx(ctx, func(q store.Querier) error {
+		locked, err := a.attend.LockSession(ctx, q, sessionID)
+		if err != nil {
+			if store.IsNotFound(err) {
+				return errs.NotFound("class")
+			}
+			return err
+		}
+		if locked.Status != domain.StatusLive {
+			return errs.SessionClosed()
+		}
+		current, err := a.attend.CurrentRotationQ(ctx, q, sessionID)
+		if err != nil {
+			return err
+		}
+		candidate := current + 1
+		if int(candidate) >= a.rotations {
+			return errs.QRExhausted()
+		}
+		next = candidate
+		return a.attend.InsertRotationQ(ctx, q, sessionID, next, a.now().Add(a.qr.TTL()), actor.ID)
+	})
 	if err != nil {
-		return QRPayload{}, err
+		return QRPayload{}, errs.As(err)
 	}
-	if !session.IsOpen() {
-		return QRPayload{}, errs.SessionClosed()
-	}
-
-	current, err := a.currentRotation(ctx, sessionID)
-	if err != nil {
-		return QRPayload{}, errs.Internal(err)
-	}
-
-	next := current + 1
-	if int(next) >= a.rotations {
-		return QRPayload{}, errs.QRExhausted()
-	}
-	if err := a.issueRotation(ctx, sessionID, next, actor.ID); err != nil {
-		return QRPayload{}, err
-	}
-
 	payload, err := a.qrPayload(ctx, sessionID, next)
 	if err != nil {
 		return QRPayload{}, err
@@ -125,23 +150,28 @@ func (a *Room) Rotate(ctx context.Context, sessionID int64, actor domain.User) (
 
 // Restart resets the rotation counter after the cycle ran out. The design
 // makes this an explicit act: the panel shows a finished state with one button,
-// never a silent blank code.
+// never a silent blank code. Delete + reissue run in one transaction under
+// the session row lock (finding 08); the QR event publishes after commit.
 func (a *Room) Restart(ctx context.Context, sessionID int64, actor domain.User) (QRPayload, error) {
-	session, err := a.session(ctx, sessionID)
+	err := a.db.InTx(ctx, func(q store.Querier) error {
+		locked, err := a.attend.LockSession(ctx, q, sessionID)
+		if err != nil {
+			if store.IsNotFound(err) {
+				return errs.NotFound("class")
+			}
+			return err
+		}
+		if locked.Status != domain.StatusLive {
+			return errs.SessionClosed()
+		}
+		if err := a.attend.DeleteRotationsQ(ctx, q, sessionID); err != nil {
+			return err
+		}
+		return a.attend.InsertRotationQ(ctx, q, sessionID, 0, a.now().Add(a.qr.TTL()), actor.ID)
+	})
 	if err != nil {
-		return QRPayload{}, err
+		return QRPayload{}, errs.As(err)
 	}
-	if !session.IsOpen() {
-		return QRPayload{}, errs.SessionClosed()
-	}
-
-	if err := a.attend.DeleteRotations(ctx, sessionID); err != nil {
-		return QRPayload{}, errs.Internal(err)
-	}
-	if err := a.issueRotation(ctx, sessionID, 0, actor.ID); err != nil {
-		return QRPayload{}, err
-	}
-
 	payload, err := a.qrPayload(ctx, sessionID, 0)
 	if err != nil {
 		return QRPayload{}, err
@@ -183,16 +213,6 @@ func (a *Room) State(ctx context.Context, sessionID int64) (RoomView, error) {
 	}
 
 	return RoomView{Session: session, QR: payload, Roster: roster}, nil
-}
-
-// issueRotation writes a rotation row and returns nothing, because the token is
-// derived from the secret and the index.
-func (a *Room) issueRotation(ctx context.Context, sessionID int64, rotation int16, actorID uuid.UUID) error {
-	err := a.attend.InsertRotation(ctx, sessionID, rotation, a.now().Add(a.qr.TTL()), actorID)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	return nil
 }
 
 func (a *deps) currentRotation(ctx context.Context, sessionID int64) (int16, error) {

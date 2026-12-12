@@ -22,10 +22,11 @@ type SessionPublisher interface {
 
 // Consumer interfaces for the class modules: exactly the repository
 // methods they call, copied from the store repositories.
+// Session status and course-active reads moved under the room
+// transactions (finding 08): LockedSession carries both, stamped by
+// attendanceRepo's transactional methods.
 type attendanceCourses interface {
 	SessionByID(ctx context.Context, id int64) (domain.Session, error)
-	SetSessionStatus(ctx context.Context, id int64, status domain.SessionStatus, actorID any) error
-	CourseIsActive(ctx context.Context, sessionID int64) (bool, error)
 }
 
 type attendanceStudents interface {
@@ -44,6 +45,13 @@ type attendanceRepo interface {
 	CurrentRotation(ctx context.Context, sessionID int64) (int16, error)
 	DeleteRotations(ctx context.Context, sessionID int64) error
 	InsertRotation(ctx context.Context, sessionID int64, rotation int16, expiresAt time.Time, actorID uuid.UUID) error
+	// Transactional session transitions (finding 08): the room locks the
+	// session row, then stamps status/rotations inside the same tx.
+	LockSession(ctx context.Context, q store.Querier, sessionID int64) (store.SessionLock, error)
+	SetSessionStatusQ(ctx context.Context, q store.Querier, id int64, status domain.SessionStatus, actorID any) error
+	CurrentRotationQ(ctx context.Context, q store.Querier, sessionID int64) (int16, error)
+	DeleteRotationsQ(ctx context.Context, q store.Querier, sessionID int64) error
+	InsertRotationQ(ctx context.Context, q store.Querier, sessionID int64, rotation int16, expiresAt time.Time, actorID uuid.UUID) error
 }
 
 // attendanceAuditer is the class modules' transaction seam: audited
@@ -51,6 +59,7 @@ type attendanceRepo interface {
 type attendanceAuditer interface {
 	store.Querier
 	Audited(ctx context.Context, fn func(q store.Querier) (*store.AuditSpec, error)) error
+	InTx(ctx context.Context, fn func(q store.Querier) error) error
 }
 
 // deps is what the four class modules share: the store, the stream and the

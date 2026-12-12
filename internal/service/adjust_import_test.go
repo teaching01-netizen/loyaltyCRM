@@ -141,6 +141,14 @@ func (f *fakeBulkLedgerDeps) CheckIn(context.Context, store.Querier, int64, uuid
 	return 0, false, nil
 }
 
+func (f *fakeBulkLedgerDeps) LockSession(context.Context, store.Querier, int64) (store.SessionLock, error) {
+	return store.SessionLock{Status: domain.StatusLive}, nil
+}
+
+func (f *fakeBulkLedgerDeps) CurrentRotationQ(context.Context, store.Querier, int64) (int16, error) {
+	return 0, nil
+}
+
 type fakeBulkTx struct{}
 
 func (fakeBulkTx) InTx(_ context.Context, fn func(store.Querier) error) error {

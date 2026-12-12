@@ -121,7 +121,11 @@ func (proveTx) Query(_ context.Context, _ string, _ ...any) (pgx.Rows, error) { 
 
 func (proveTx) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row { return nil }
 
-type proveAttend struct{ already bool }
+type proveAttend struct {
+	already  bool
+	courseID int64
+	current  int16
+}
 
 func (f *proveAttend) CheckIn(_ context.Context, _ store.Querier, _ int64, _ uuid.UUID, _ string, _ *int16, _ *uuid.UUID, _ *string) (int64, bool, error) {
 	return 1, f.already, nil
@@ -148,6 +152,24 @@ func (f *proveAttend) CurrentRotation(_ context.Context, _ int64) (int16, error)
 func (f *proveAttend) DeleteRotations(_ context.Context, _ int64) error { return nil }
 
 func (f *proveAttend) InsertRotation(_ context.Context, _ int64, _ int16, _ time.Time, _ uuid.UUID) error {
+	return nil
+}
+
+func (f *proveAttend) LockSession(_ context.Context, _ store.Querier, _ int64) (store.SessionLock, error) {
+	return store.SessionLock{CourseID: f.courseID, Status: domain.StatusLive, CourseIsActive: true}, nil
+}
+
+func (f *proveAttend) SetSessionStatusQ(_ context.Context, _ store.Querier, _ int64, _ domain.SessionStatus, _ any) error {
+	return nil
+}
+
+func (f *proveAttend) CurrentRotationQ(_ context.Context, _ store.Querier, _ int64) (int16, error) {
+	return f.current, nil
+}
+
+func (f *proveAttend) DeleteRotationsQ(_ context.Context, _ store.Querier, _ int64) error { return nil }
+
+func (f *proveAttend) InsertRotationQ(_ context.Context, _ store.Querier, _ int64, _ int16, _ time.Time, _ uuid.UUID) error {
 	return nil
 }
 
@@ -186,7 +208,7 @@ func newProveFx() *proveFx {
 	ci.capability = svc
 	ci.courses = courses
 	ci.students = students
-	ci.attend = &proveAttend{already: true}
+	ci.attend = &proveAttend{already: true, courseID: session.CourseID}
 	// forScan degrades through Ledger.RecordScan now; over these fakes
 	// the insert always reports already, so the award is never reached.
 	ci.ledger = NewLedger(proveTx{}, nil, nil, nil, nil, nil, students, ci.attend, nil, nil)
@@ -280,6 +302,7 @@ func TestProveScanRotationBothDoors(t *testing.T) {
 	ctx := context.Background()
 	fx := newProveFx()
 	fx.rotations.current = 5
+	fx.checkin.attend.(*proveAttend).current = 5
 	student := domain.Student{ID: uuid.New(), WCode: "W100010", IsActive: true}
 	fx.students.add(student, true)
 

@@ -20,6 +20,7 @@ import (
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
+	"github.com/warwick/checkin/internal/qr"
 	"github.com/warwick/checkin/internal/realtime"
 	"github.com/warwick/checkin/internal/store"
 )
@@ -94,6 +95,8 @@ type ledgerStudents interface {
 // through: exactly the attendance repository method the scan door used.
 type ledgerCheckIns interface {
 	CheckIn(ctx context.Context, q store.Querier, sessionID int64, studentID uuid.UUID, source string, rotation *int16, actorID *uuid.UUID, note *string) (int64, bool, error)
+	LockSession(ctx context.Context, q store.Querier, sessionID int64) (store.SessionLock, error)
+	CurrentRotationQ(ctx context.Context, q store.Querier, sessionID int64) (int16, error)
 }
 
 // ledgerScanRecorder is the Ledger's one narrow consumer interface for
@@ -102,6 +105,8 @@ type ledgerCheckIns interface {
 type ledgerScanRecorder interface {
 	IsEnrolledQ(ctx context.Context, q store.Querier, courseID int64, studentID uuid.UUID) (bool, error)
 	CheckIn(ctx context.Context, q store.Querier, sessionID int64, studentID uuid.UUID, source string, rotation *int16, actorID *uuid.UUID, note *string) (int64, bool, error)
+	LockSession(ctx context.Context, q store.Querier, sessionID int64) (store.SessionLock, error)
+	CurrentRotationQ(ctx context.Context, q store.Querier, sessionID int64) (int16, error)
 }
 
 // scanRecorder adapts the students and attendance repositories to
@@ -117,6 +122,14 @@ func (r scanRecorder) IsEnrolledQ(ctx context.Context, q store.Querier, courseID
 
 func (r scanRecorder) CheckIn(ctx context.Context, q store.Querier, sessionID int64, studentID uuid.UUID, source string, rotation *int16, actorID *uuid.UUID, note *string) (int64, bool, error) {
 	return r.checkins.CheckIn(ctx, q, sessionID, studentID, source, rotation, actorID, note)
+}
+
+func (r scanRecorder) LockSession(ctx context.Context, q store.Querier, sessionID int64) (store.SessionLock, error) {
+	return r.checkins.LockSession(ctx, q, sessionID)
+}
+
+func (r scanRecorder) CurrentRotationQ(ctx context.Context, q store.Querier, sessionID int64) (int16, error) {
+	return r.checkins.CurrentRotationQ(ctx, q, sessionID)
 }
 
 type hubPublisher struct{ hub *realtime.Hub }
@@ -174,16 +187,21 @@ type ScanResult struct {
 // concurrent use: every method runs its own transaction and keeps per-call
 // state inside it.
 type Ledger struct {
-	tx          txRunner
-	points      ledgerPoints
-	attend      ledgerAttendance
-	courses     ledgerCourses
-	rewards     ledgerRewards
-	admin       ledgerAdmin
-	scans       ledgerScanRecorder
-	eligibility *Eligibility
-	pub         EventPublisher
-	now         func() time.Time
+	// afterScanLock is a test barrier: when set, RecordScan invokes it
+	// inside the transaction right after taking the session row lock,
+	// still holding it. Nil in production. It lets a test hold a scan
+	// in flight deterministically while a Close races it.
+	afterScanLock func()
+	tx            txRunner
+	points        ledgerPoints
+	attend        ledgerAttendance
+	courses       ledgerCourses
+	rewards       ledgerRewards
+	admin         ledgerAdmin
+	scans         ledgerScanRecorder
+	eligibility   *Eligibility
+	pub           EventPublisher
+	now           func() time.Time
 }
 
 // NewLedger wires the module over injected repositories and transaction
@@ -404,12 +422,46 @@ type RecordedScan struct {
 func (l *Ledger) RecordScan(ctx context.Context, cmd ScanCommand) (RecordedScan, error) {
 	var recorded RecordedScan
 	err := l.tx.InTx(ctx, func(q store.Querier) error {
-		enrolled, err := l.scans.IsEnrolledQ(ctx, q, cmd.CourseID, cmd.StudentID)
+		// Finding 08: the session row lock serialises this scan against
+		// every room transition (close/reopen/rotate/restart take the
+		// same lock first). Everything below is re-read or rechecked
+		// under the lock -- live status, the session's own course, and
+		// (for a QR scan) the current rotation -- so a close that
+		// committed while the proof was in flight refuses here with no
+		// check-in, no points and (the caller publishes only after this
+		// returns) no event. A scan that locked first commits whole,
+		// and the waiting transition then re-reads after it.
+		locked, err := l.scans.LockSession(ctx, q, cmd.SessionID)
+		if err != nil {
+			if store.IsNotFound(err) {
+				return errs.NotFound("class")
+			}
+			return err
+		}
+		if l.afterScanLock != nil {
+			l.afterScanLock()
+		}
+		if locked.Status != domain.StatusLive {
+			return errs.SessionClosed()
+		}
+		if cmd.CourseID != 0 && cmd.CourseID != locked.CourseID {
+			return errs.NotEnrolled()
+		}
+		enrolled, err := l.scans.IsEnrolledQ(ctx, q, locked.CourseID, cmd.StudentID)
 		if err != nil {
 			return err
 		}
 		if !enrolled {
 			return errs.NotEnrolled()
+		}
+		if cmd.Source != "login" && cmd.Rotation != nil {
+			current, err := l.scans.CurrentRotationQ(ctx, q, cmd.SessionID)
+			if err != nil {
+				return err
+			}
+			if err := qr.CheckRotation(qr.Token{Rotation: int16(*cmd.Rotation)}, current); err != nil {
+				return err
+			}
 		}
 		var rotation *int16
 		if cmd.Rotation != nil {
