@@ -229,7 +229,14 @@ func scanSession(row interface{ Scan(dest ...any) error }) (domain.Session, erro
 // sessions carry their first/last check-in times). coalesce keeps the
 // first open across a close/reopen cycle; ends_at is the latest close.
 func (r *Courses) SetSessionStatus(ctx context.Context, id int64, status domain.SessionStatus, actorID any) error {
-	_, err := r.db.Exec(ctx, `
+	return setSessionStatus(ctx, r.db, id, status, actorID)
+}
+
+// setSessionStatus is SetSessionStatus over a caller-supplied Querier, so a
+// room transition can stamp the status inside the transaction that holds
+// the session row lock (finding 08).
+func setSessionStatus(ctx context.Context, q Querier, id int64, status domain.SessionStatus, actorID any) error {
+	_, err := q.Exec(ctx, `
 		update attendance_sessions
 		set status = $2,
 		    starts_at = case when $2 = 'live' then coalesce(starts_at, now()) else starts_at end,

@@ -85,10 +85,18 @@ func (a *CheckIn) ForStudent(ctx context.Context, token string, student domain.S
 // student simply scans again.
 func (a *CheckIn) forScan(ctx context.Context, tok qr.Token, session domain.Session, student domain.Student, source string) (CheckInOutcome, error) {
 	rotation := int32(tok.Rotation)
-	recorded, err := a.ledger.RecordScan(ctx, ScanCommand{
+	cmd := ScanCommand{
 		SessionID: tok.SessionID, CourseID: session.CourseID, StudentID: student.ID,
 		Source: source, Rotation: &rotation,
-	})
+	}
+	if source != "login" {
+		// Bind the write to the token's cycle generation; RecordScan
+		// revalidates it under the session lock. Tokenless (login)
+		// check-ins carry no generation and are judged separately.
+		generation := tok.Generation
+		cmd.Generation = &generation
+	}
+	recorded, err := a.ledger.RecordScan(ctx, cmd)
 	if err != nil {
 		return CheckInOutcome{}, err
 	}

@@ -1,6 +1,7 @@
 package qr
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -133,5 +134,71 @@ func TestRenderSVGIsDeterministic(t *testing.T) {
 	}
 	if a != b {
 		t.Fatal("the same content must render byte-identically, so it can be cached")
+	}
+}
+
+// Finding 09: tokens carry the cycle generation. Same session, same
+// rotation, same second -- different generation, different token.
+func TestTokenGenerationBindsCycle(t *testing.T) {
+	g := testGen()
+	now := time.Now()
+
+	tokStr := g.IssueWithGeneration(42, 7, 0, now)
+	tok, err := g.Verify(tokStr, now)
+	if err != nil {
+		t.Fatalf("verify generation token: %v", err)
+	}
+	if tok.Generation != 7 || tok.SessionID != 42 || tok.Rotation != 0 {
+		t.Fatalf("decoded token: got %+v, want session 42 generation 7 rotation 0", tok)
+	}
+	if err := CheckGeneration(tok, 7); err != nil {
+		t.Fatalf("current generation refused: %v", err)
+	}
+	if err := CheckGeneration(tok, 8); err == nil {
+		t.Fatal("stale-generation token accepted against the next cycle")
+	} else if !strings.Contains(err.Error(), "QR_EXPIRED") {
+		t.Fatalf("stale generation error: got %v, want QR_EXPIRED", err)
+	}
+
+	nextCycle := g.IssueWithGeneration(42, 8, 0, now)
+	if nextCycle == tokStr {
+		t.Fatal("same-second tokens from different cycles are byte-identical: stale code revives")
+	}
+
+	// The compatibility Issue stamps generation 1, never 0.
+	legacy, err := g.Verify(g.Issue(42, 0, now), now)
+	if err != nil {
+		t.Fatalf("verify Issue token: %v", err)
+	}
+	if legacy.Generation != DefaultGeneration {
+		t.Fatalf("Issue generation: got %d, want %d", legacy.Generation, DefaultGeneration)
+	}
+	gen0 := Token{Generation: 0}
+	if err := CheckGeneration(gen0, DefaultGeneration); err == nil {
+		t.Fatal("generation-0 token accepted against generation 1")
+	}
+}
+
+// A pre-0016 unversioned token (18-byte payload) must be refused by
+// Verify even when its HMAC is valid: post-cutover there is no silent
+// acceptance of the old format.
+func TestUnversionedTokenRejected(t *testing.T) {
+	g := testGen()
+	now := time.Now()
+
+	payload := make([]byte, 18)
+	// session(8)=42, rotation(2)=0, issued(8)=now -- the old layout, signed
+	// with the generator's own mac over those 18 bytes.
+	payload[7] = 42
+	for i := 0; i < 8; i++ {
+		payload[10+i] = byte(uint64(now.Unix()) >> uint(56-8*i))
+	}
+	mac := g.mac(payload)
+	encoded := base64.RawURLEncoding.EncodeToString(append(payload, mac...))
+
+	if _, err := g.Verify(encoded, now); err == nil {
+		t.Fatal("unversioned (pre-0016) token accepted by Verify")
+	} else if !strings.Contains(err.Error(), "INVALID_TOKEN") {
+		t.Fatalf("unversioned token error: got %v, want INVALID_TOKEN", err)
 	}
 }
