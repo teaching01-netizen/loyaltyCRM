@@ -262,7 +262,6 @@ func (s *Server) Router() http.Handler {
 	r.Use(requestID)
 	r.Use(chimw.Recoverer)
 	r.Use(requestLogger(s.Log))
-	r.Use(requestDeadline)
 	r.Use(chimw.Compress(5))
 
 	// Health, unauthenticated and outside the timeout.

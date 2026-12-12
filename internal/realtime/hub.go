@@ -55,7 +55,17 @@ type room struct {
 type Hub struct {
 	mu    sync.RWMutex
 	rooms map[int64]*room
+	// retired remembers the last issued event id of a room evicted for
+	// size (S08): a reconnect presenting an older id must resync, because
+	// its counter restarted and ids alone cannot prove continuity.
+	retired map[int64]int64
 }
+
+// maxHubRooms bounds retained room state (S08). Rooms are retained across
+// unsubscribe (below) so a reconnecting client replays from the ring
+// instead of meeting a restarted counter; beyond this many rooms the
+// idle ones are evicted to tombstones.
+const maxHubRooms = 1024
 
 // NewHub builds an empty hub.
 func NewHub() *Hub { return &Hub{rooms: make(map[int64]*room)} }
@@ -126,7 +136,11 @@ func (h *Hub) Subscribe(sessionID int64, lastID int64) (<-chan Event, func()) {
 	sub := &subscriber{ch: make(chan Event, subscriberBuffer)}
 
 	r.mu.Lock()
-	if lastID > 0 && resyncNeeded(r, lastID) {
+	_, wasRetired := h.retired[sessionID]
+	if wasRetired {
+		delete(h.retired, sessionID)
+	}
+	if lastID > 0 && (wasRetired || resyncNeeded(r, lastID)) {
 		r.nextID = max(r.nextID, lastID) + 1
 		ev := Event{ID: r.nextID, Type: "resync", Data: json.RawMessage(`{"resync":true}`), At: time.Now()}
 		r.ring = append(r.ring, ev)
@@ -151,21 +165,46 @@ func (h *Hub) Subscribe(sessionID int64, lastID int64) (<-chan Event, func()) {
 			delete(r.subs, sub)
 			close(sub.ch)
 		}
-		empty := len(r.subs) == 0
 		r.mu.Unlock()
-		if empty {
-			// Nobody is watching: forget the room so the map cannot grow
-			// with every class ever opened. A later reconnect starts a
-			// fresh counter and, if it presents a stale Last-Event-ID,
-			// lands on the resync path above.
-			h.mu.Lock()
-			if cur, ok := h.rooms[sessionID]; ok && cur == r {
-				delete(h.rooms, sessionID)
-			}
-			h.mu.Unlock()
-		}
+		// S08: the room is RETAINED with its counter and ring. Deleting it
+		// on the last unsubscribe restarted ids at 1 on the next publish,
+		// so a client reconnecting with Last-Event-ID 1 saw neither the
+		// missed event nor a resync and stopped polling — silently
+		// missing check-ins. Retention is bounded by evictIdleRooms:
+		// evicted rooms leave a tombstone that forces a resync.
+		h.evictIdleRooms(sessionID)
 	}
 	return sub.ch, cancel
+}
+
+// evictIdleRooms bounds retained rooms (S08): with no subscribers and
+// the map past maxHubRooms, idle rooms are evicted to tombstones. The
+// room just used is never evicted by its own unsubscribe.
+func (h *Hub) evictIdleRooms(keep int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.rooms) <= maxHubRooms {
+		return
+	}
+	if h.retired == nil {
+		h.retired = map[int64]int64{}
+	}
+	for id, rm := range h.rooms {
+		if len(h.rooms) <= maxHubRooms {
+			break
+		}
+		if id == keep {
+			continue
+		}
+		rm.mu.Lock()
+		idle := len(rm.subs) == 0
+		next := rm.nextID
+		rm.mu.Unlock()
+		if idle {
+			h.retired[id] = next
+			delete(h.rooms, id)
+		}
+	}
 }
 
 // resyncNeeded reports whether lastID cannot be replayed continuously:

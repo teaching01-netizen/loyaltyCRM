@@ -148,7 +148,10 @@ func run() error {
 		Addr:              cfg.Addr,
 		Handler:           srv.Router(),
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
+		// Imports read whole upload bodies under their 120s route
+		// deadline (S07); ordinary handlers stay ctx-bounded at 30s by
+		// their route deadline, so this only bounds slow uploads.
+		ReadTimeout: 120 * time.Second,
 		// A room screen holds an SSE stream open, so the write timeout must not
 		// cut it. Handlers that need one set it themselves.
 		WriteTimeout: 0,

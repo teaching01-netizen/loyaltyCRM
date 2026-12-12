@@ -39,6 +39,9 @@ func mount(r chi.Router, routes []route) {
 		if ro.permission != "" {
 			h = permission(ro.permission)(h)
 		}
+		if d, ok := deadlineForPattern(ro.pattern); ok {
+			h = withDeadline(d)(h)
+		}
 		r.Method(ro.method, ro.pattern, h)
 	}
 }

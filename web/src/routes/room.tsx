@@ -30,8 +30,9 @@ export function RoomRoute() {
     staleTime: 5_000,
     // While the stream is down (connecting, reconnecting or closed) the
     // roster would otherwise freeze, so poll slowly until it reopens.
-    // A healthy stream disables polling outright: no refetch chatter.
-    refetchInterval: streamOpen ? false : 10_000,
+    // A healthy stream patches from events; a slow 30s reconciliation
+    // read still runs so a missed event converges (S08). Down: poll 10s.
+    refetchInterval: streamOpen ? 30_000 : 10_000,
   })
 
   const queryClient = useQueryClient()
@@ -806,7 +807,19 @@ function useRoomStream(sessionId: number, enabled: boolean) {
     // Either way the stream is not open: mark it down so the chip stops
     // claiming "Live" and the room query polls every 10s until onopen
     // marks it live again and polling stops.
-    const markOpen = () => setStreamOpen(true)
+    let lastOpenRefetch = 0
+    const markOpen = () => {
+      setStreamOpen(true)
+      // S08: every (re)open refetches authoritative room state, so an
+      // event missed in the gap (reused id, restart) converges instead of
+      // patching from a stale cache. Throttled so a flapping connection
+      // cannot storm the room endpoint.
+      const now = Date.now()
+      if (now - lastOpenRefetch >= 3000) {
+        lastOpenRefetch = now
+        void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
+      }
+    }
     const markDown = () => setStreamOpen(false)
     source.onopen = markOpen
     source.onerror = () => {
