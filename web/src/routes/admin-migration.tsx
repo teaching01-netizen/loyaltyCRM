@@ -312,6 +312,14 @@ export function AdminMigrationRoute() {
   const [syncApplyResult, setSyncApplyResult] = useState<MigrationApply | null>(null)
   const jobAnchorRef = useRef<HTMLDivElement | null>(null)
   const seenJobRef = useRef<number | null>(null)
+  // Bundle-selection generation: only the latest selection may publish a
+  // report or apply. reviewedUploadRef captures the upload_id shown when
+  // the operator opened confirmation, so Apply can never submit a report
+  // that replaced the reviewed one. applyingRef is set synchronously, so a
+  // duplicate click before the pending rerender cannot submit twice.
+  const uploadGenerationRef = useRef(0)
+  const reviewedUploadRef = useRef<string | null>(null)
+  const applyingRef = useRef(false)
 
   const jobs = useQuery({ queryKey: qk.migrationJobs(), queryFn: () => listMigrationJobs() })
   const syncConfigured = jobs.data?.sync_configured ?? false
@@ -341,25 +349,38 @@ export function AdminMigrationRoute() {
   })
 
   const uploadMut = useMutation({
-    mutationFn: (file: File) => uploadBundle(file),
-    onSuccess: (report) => {
+    mutationFn: (input: { file: File; generation: number }) => uploadBundle(input.file),
+    onSuccess: (report, input) => {
+      if (input.generation !== uploadGenerationRef.current) return
       setNotice(null)
       setUploadReport(report)
       setConfirmUpload(false)
+      reviewedUploadRef.current = null
       setApplyResult(null)
     },
-    onError: (err) => fail(err, 'That bundle could not be read. Nothing was imported.'),
+    onError: (err, input) => {
+      if (input.generation !== uploadGenerationRef.current) return
+      fail(err, 'That bundle could not be read. Nothing was imported.')
+    },
   })
 
   const applyUploadMut = useMutation({
-    mutationFn: () => applyUpload(uploadReport?.upload_id as string),
-    onSuccess: (res) => {
+    mutationFn: (uploadId: string) => applyUpload(uploadId),
+    onSuccess: (res, uploadId) => {
+      if (reviewedUploadRef.current !== uploadId) return
       setApplyResult(res)
       setConfirmUpload(false)
+      reviewedUploadRef.current = null
       snackbar.show('Bundle applied.')
       invalidateJobs()
     },
-    onError: (err) => fail(err, 'The bundle could not be applied.'),
+    onError: (err, uploadId) => {
+      if (reviewedUploadRef.current !== uploadId) return
+      fail(err, 'The bundle could not be applied.')
+    },
+    onSettled: () => {
+      applyingRef.current = false
+    },
   })
 
   const startSyncMut = useMutation({
@@ -507,10 +528,22 @@ export function AdminMigrationRoute() {
             type="file"
             accept=".zip"
             aria-label="Bundle file"
+            disabled={applyUploadMut.isPending}
             onChange={(e) => {
               const file = e.target.files?.[0]
-              if (file) uploadMut.mutate(file)
               e.target.value = ''
+              if (!file || applyingRef.current || applyUploadMut.isPending) return
+              uploadGenerationRef.current += 1
+              const generation = uploadGenerationRef.current
+              // Clear the previous bundle's report, confirmation and result
+              // immediately: until this generation validates, nothing from
+              // the prior bundle is applyable.
+              setNotice(null)
+              setUploadReport(null)
+              setConfirmUpload(false)
+              reviewedUploadRef.current = null
+              setApplyResult(null)
+              uploadMut.mutate({ file, generation })
             }}
             className="text-sub text-body"
           />
@@ -524,16 +557,40 @@ export function AdminMigrationRoute() {
             ) : confirmUpload ? (
               <div className="mt-4 flex flex-wrap items-center gap-2 animate-rise-in">
                 <p className="text-sub text-body">Apply this bundle? Conflicts and quarantined rows are skipped.</p>
-                <Button size="sm" pending={applyUploadMut.isPending} pendingLabel="Applying…" onClick={() => applyUploadMut.mutate()}>
+                <Button
+                  size="sm"
+                  pending={applyUploadMut.isPending}
+                  pendingLabel="Applying…"
+                  onClick={() => {
+                    const uploadId = reviewedUploadRef.current
+                    if (!uploadId || applyingRef.current) return
+                    applyingRef.current = true
+                    applyUploadMut.mutate(uploadId)
+                  }}
+                >
                   Yes, apply
                 </Button>
-                <Button size="sm" variant="secondary" onClick={() => setConfirmUpload(false)}>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setConfirmUpload(false)
+                    reviewedUploadRef.current = null
+                  }}
+                >
                   Cancel
                 </Button>
               </div>
             ) : (
               <div className="mt-4">
-                <Button size="sm" onClick={() => setConfirmUpload(true)}>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    if (!uploadReport) return
+                    reviewedUploadRef.current = uploadReport.upload_id
+                    setConfirmUpload(true)
+                  }}
+                >
                   Apply bundle
                 </Button>
               </div>

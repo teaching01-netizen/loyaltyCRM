@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, expect, it } from 'vitest'
-import { stubFetch, problem } from '../test/fetch-stub'
+import { stubFetch, problem, type StubResponse } from '../test/fetch-stub'
 import { AdminMigrationRoute } from './admin-migration'
 import { SnackbarViewport } from '../shared/snackbar'
 
@@ -159,5 +159,122 @@ describe('Migration & sync page', () => {
     renderPage()
     expect((await screen.findAllByText(/not configured on this server/)).length).toBeGreaterThan(0)
     expect(screen.getByRole('button', { name: /Sync now/ })).toBeDisabled()
+  })
+
+  it('clears the prior report, confirmation and result on a new selection, and a failed validation leaves nothing applyable', async () => {
+    let releaseB: (() => void) | undefined
+    let uploads = 0
+    const { calls } = stubFetch((path, method) => {
+      if (method === 'GET' && path === '/migration/jobs') {
+        return { status: 200, body: { jobs: [], sync_configured: true } }
+      }
+      if (method === 'POST' && path === '/migration/upload') {
+        uploads += 1
+        if (uploads === 1) {
+          return { status: 201, body: { upload_id: 'up-1', entities, quarantine: [{ entity: 'ledger', key: '101', reason: 'A bundle row' }] } }
+        }
+        return new Promise<StubResponse>((resolve) => {
+          releaseB = () => resolve(problem(400, 'bundle B is invalid'))
+        })
+      }
+      if (method === 'POST' && path === '/migration/upload/up-1/apply') {
+        return { status: 200, body: { batch_id: 5, entities: [{ entity: 'students', applied: 2, failed: false }], failures: [] } }
+      }
+      return problem(404, 'not stubbed')
+    })
+    renderPage()
+    const input = screen.getByLabelText('Bundle file')
+    fireEvent.change(input, { target: { files: [new File(['a'], 'a.zip')] } })
+    expect(await screen.findByText(/A bundle row/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Apply bundle/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Yes, apply/ }))
+    expect(await screen.findByText(/Applied 2 rows/)).toBeTruthy()
+    const applyCountBefore = calls.filter((c) => c.method === 'POST' && c.path.endsWith('/apply')).length
+    expect(applyCountBefore).toBe(1)
+    fireEvent.change(input, { target: { files: [new File(['b'], 'b.zip')] } })
+    expect(screen.queryByText(/A bundle row/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Applied 2 rows/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Apply bundle/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Yes, apply/ })).not.toBeInTheDocument()
+    await waitFor(() => expect(releaseB).toBeDefined())
+    releaseB?.()
+    expect(await screen.findByText(/bundle B is invalid/)).toBeTruthy()
+    expect(screen.queryByText(/A bundle row/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Apply bundle/ })).not.toBeInTheDocument()
+    expect(calls.filter((c) => c.method === 'POST' && c.path.endsWith('/apply'))).toHaveLength(applyCountBefore)
+  })
+
+  it('ignores a slow validation that finishes after a newer bundle was selected, and applies only the reviewed upload', async () => {
+    let releaseA: (() => void) | undefined
+    let uploads = 0
+    const { calls } = stubFetch((path, method) => {
+      if (method === 'GET' && path === '/migration/jobs') {
+        return { status: 200, body: { jobs: [], sync_configured: true } }
+      }
+      if (method === 'POST' && path === '/migration/upload') {
+        uploads += 1
+        if (uploads === 1) {
+          return new Promise<StubResponse>((resolve) => {
+            releaseA = () => resolve({ status: 201, body: { upload_id: 'up-1', entities, quarantine: [{ entity: 'ledger', key: '101', reason: 'A late row' }] } })
+          })
+        }
+        return { status: 201, body: { upload_id: 'up-2', entities, quarantine: [{ entity: 'ledger', key: '102', reason: 'B current row' }] } }
+      }
+      if (method === 'POST' && path === '/migration/upload/up-2/apply') {
+        return { status: 200, body: { batch_id: 6, entities: [{ entity: 'students', applied: 2, failed: false }], failures: [] } }
+      }
+      if (method === 'POST' && path === '/migration/upload/up-1/apply') {
+        return { status: 200, body: { batch_id: 7, entities: [{ entity: 'students', applied: 9, failed: false }], failures: [] } }
+      }
+      return problem(404, 'not stubbed')
+    })
+    renderPage()
+    const input = screen.getByLabelText('Bundle file')
+    fireEvent.change(input, { target: { files: [new File(['a'], 'a.zip')] } })
+    fireEvent.change(input, { target: { files: [new File(['b'], 'b.zip')] } })
+    expect(await screen.findByText(/B current row/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Apply bundle/ }))
+    releaseA?.()
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+    expect(screen.queryByText(/A late row/)).not.toBeInTheDocument()
+    expect(screen.getByText(/B current row/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Yes, apply/ }))
+    expect(await screen.findByText(/Applied 2 rows/)).toBeTruthy()
+    expect(calls.filter((c) => c.method === 'POST' && c.path.endsWith('/apply')).map((c) => c.path)).toEqual(['/migration/upload/up-2/apply'])
+  })
+
+  it('submits only one apply for a duplicate confirmation and blocks bundle selection while applying', async () => {
+    let releaseApply: (() => void) | undefined
+    const { calls } = stubFetch((path, method) => {
+      if (method === 'GET' && path === '/migration/jobs') {
+        return { status: 200, body: { jobs: [], sync_configured: true } }
+      }
+      if (method === 'POST' && path === '/migration/upload') {
+        return { status: 201, body: { upload_id: 'up-1', entities, quarantine: [{ entity: 'ledger', key: '101', reason: 'A bundle row' }] } }
+      }
+      if (method === 'POST' && path === '/migration/upload/up-1/apply') {
+        return new Promise<StubResponse>((resolve) => {
+          releaseApply = () => resolve({ status: 200, body: { batch_id: 5, entities: [{ entity: 'students', applied: 2, failed: false }], failures: [] } })
+        })
+      }
+      return problem(404, 'not stubbed')
+    })
+    renderPage()
+    const input = screen.getByLabelText('Bundle file')
+    fireEvent.change(input, { target: { files: [new File(['a'], 'a.zip')] } })
+    expect(await screen.findByText(/A bundle row/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Apply bundle/ }))
+    const yes = await screen.findByRole('button', { name: /Yes, apply/ })
+    fireEvent.click(yes)
+    fireEvent.click(yes)
+    await waitFor(() => expect(screen.getByLabelText('Bundle file')).toBeDisabled())
+    const uploadsBefore = calls.filter((c) => c.method === 'POST' && c.path === '/migration/upload').length
+    fireEvent.change(input, { target: { files: [new File(['c'], 'c.zip')] } })
+    expect(calls.filter((c) => c.method === 'POST' && c.path === '/migration/upload')).toHaveLength(uploadsBefore)
+    expect(screen.getByText(/A bundle row/)).toBeInTheDocument()
+    await waitFor(() => expect(releaseApply).toBeDefined())
+    releaseApply?.()
+    expect(await screen.findByText(/Applied 2 rows/)).toBeTruthy()
+    expect(calls.filter((c) => c.method === 'POST' && c.path.endsWith('/apply')).map((c) => c.path)).toEqual(['/migration/upload/up-1/apply'])
   })
 })
