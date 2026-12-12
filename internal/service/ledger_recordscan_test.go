@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/warwick/checkin/internal/qr"
 	"github.com/warwick/checkin/internal/store"
 	"github.com/warwick/checkin/internal/testdb"
 )
@@ -36,9 +37,10 @@ func recordScanCounts(t *testing.T, pool *pgxpool.Pool, sessionID int64, student
 
 func recordScanCmd(fx raceFixture) ScanCommand {
 	rotation := int32(0)
+	generation := qr.DefaultGeneration // migration 0016 default for a fresh session
 	return ScanCommand{
 		SessionID: fx.sessionID, CourseID: fx.courseID, StudentID: fx.studentID,
-		Source: "qr", Rotation: &rotation,
+		Source: "qr", Rotation: &rotation, Generation: &generation,
 	}
 }
 

@@ -405,6 +405,11 @@ type ScanCommand struct {
 	StudentID uuid.UUID
 	Source    string
 	Rotation  *int32
+	// Generation is the QR cycle generation the token carried (finding
+	// 09). Required for a "qr" scan post-cutover and revalidated under
+	// the session lock; nil for a tokenless "login" check-in, which is
+	// judged on enrolment and live status only.
+	Generation *int64
 }
 
 // RecordedScan is what recording a scan did: whether the check-in row
@@ -454,7 +459,18 @@ func (l *Ledger) RecordScan(ctx context.Context, cmd ScanCommand) (RecordedScan,
 		if !enrolled {
 			return errs.NotEnrolled()
 		}
-		if cmd.Source != "login" && cmd.Rotation != nil {
+		if cmd.Source != "login" {
+			// Write-time QR state (finding 09): the generation must be the
+			// locked session's current cycle and the rotation still
+			// current-or-previous within it. A missing generation on a QR
+			// scan is refused, never silently accepted. Tokenless login
+			// scans skip this block entirely.
+			if cmd.Generation == nil || cmd.Rotation == nil {
+				return errs.QRExpired()
+			}
+			if err := qr.CheckGeneration(qr.Token{Generation: *cmd.Generation}, locked.Generation); err != nil {
+				return err
+			}
 			current, err := l.scans.CurrentRotationQ(ctx, q, cmd.SessionID)
 			if err != nil {
 				return err

@@ -52,6 +52,8 @@ type attendanceRepo interface {
 	CurrentRotationQ(ctx context.Context, q store.Querier, sessionID int64) (int16, error)
 	DeleteRotationsQ(ctx context.Context, q store.Querier, sessionID int64) error
 	InsertRotationQ(ctx context.Context, q store.Querier, sessionID int64, rotation int16, expiresAt time.Time, actorID uuid.UUID) error
+	BumpSessionGenerationQ(ctx context.Context, q store.Querier, sessionID int64) (int64, error)
+	RotationState(ctx context.Context, sessionID int64) (int16, int64, error)
 }
 
 // attendanceAuditer is the class modules' transaction seam: audited

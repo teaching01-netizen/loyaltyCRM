@@ -63,9 +63,14 @@ func (a *Room) Open(ctx context.Context, sessionID int64, actor domain.User) (Ro
 			}
 			publishLive = true
 		}
-		if locked.Status == domain.StatusClosed {
-			// A reopened class starts a fresh code cycle: the old rotations
-			// are expired or spent, and opening must not resurrect them.
+		if locked.Status == domain.StatusClosed || locked.Status == domain.StatusCancelled {
+			// A reopened class starts a fresh code cycle: bump the cycle
+			// generation atomically under the lock (finding 09) so every
+			// token from the old cycle -- same rotation, same second --
+			// is stale forever, then drop the old rotations.
+			if _, err := a.attend.BumpSessionGenerationQ(ctx, q, sessionID); err != nil {
+				return err
+			}
 			if err := a.attend.DeleteRotationsQ(ctx, q, sessionID); err != nil {
 				return err
 			}
@@ -115,6 +120,7 @@ func (a *Room) Close(ctx context.Context, sessionID int64, actor domain.User) er
 // only after commit.
 func (a *Room) Rotate(ctx context.Context, sessionID int64, actor domain.User) (QRPayload, error) {
 	var next int16
+	var generation int64
 	err := a.db.InTx(ctx, func(q store.Querier) error {
 		locked, err := a.attend.LockSession(ctx, q, sessionID)
 		if err != nil {
@@ -135,12 +141,13 @@ func (a *Room) Rotate(ctx context.Context, sessionID int64, actor domain.User) (
 			return errs.QRExhausted()
 		}
 		next = candidate
+		generation = locked.Generation
 		return a.attend.InsertRotationQ(ctx, q, sessionID, next, a.now().Add(a.qr.TTL()), actor.ID)
 	})
 	if err != nil {
 		return QRPayload{}, errs.As(err)
 	}
-	payload, err := a.qrPayload(ctx, sessionID, next)
+	payload, err := a.qrPayload(ctx, sessionID, next, generation)
 	if err != nil {
 		return QRPayload{}, err
 	}
@@ -153,6 +160,7 @@ func (a *Room) Rotate(ctx context.Context, sessionID int64, actor domain.User) (
 // never a silent blank code. Delete + reissue run in one transaction under
 // the session row lock (finding 08); the QR event publishes after commit.
 func (a *Room) Restart(ctx context.Context, sessionID int64, actor domain.User) (QRPayload, error) {
+	var generation int64
 	err := a.db.InTx(ctx, func(q store.Querier) error {
 		locked, err := a.attend.LockSession(ctx, q, sessionID)
 		if err != nil {
@@ -164,6 +172,14 @@ func (a *Room) Restart(ctx context.Context, sessionID int64, actor domain.User) 
 		if locked.Status != domain.StatusLive {
 			return errs.SessionClosed()
 		}
+		// Restart-with-rotation-reset starts a new cycle (finding 09):
+		// bump the generation under the lock so codes from the spent
+		// cycle can never validate against rotation 0 again.
+		bumped, err := a.attend.BumpSessionGenerationQ(ctx, q, sessionID)
+		if err != nil {
+			return err
+		}
+		generation = bumped
 		if err := a.attend.DeleteRotationsQ(ctx, q, sessionID); err != nil {
 			return err
 		}
@@ -172,7 +188,7 @@ func (a *Room) Restart(ctx context.Context, sessionID int64, actor domain.User) 
 	if err != nil {
 		return QRPayload{}, errs.As(err)
 	}
-	payload, err := a.qrPayload(ctx, sessionID, 0)
+	payload, err := a.qrPayload(ctx, sessionID, 0, generation)
 	if err != nil {
 		return QRPayload{}, err
 	}
@@ -202,12 +218,14 @@ func (a *Room) State(ctx context.Context, sessionID int64) (RoomView, error) {
 		return RoomView{Session: session, Roster: roster}, nil
 	}
 
-	rotation, err := a.currentRotation(ctx, sessionID)
+	// One snapshot statement: a restart landing between two reads must
+	// never pair the new generation with the old cycle's rotation.
+	rotation, generation, err := a.attend.RotationState(ctx, sessionID)
 	if err != nil {
 		return RoomView{}, errs.Internal(err)
 	}
 
-	payload, err := a.qrPayload(ctx, sessionID, rotation)
+	payload, err := a.qrPayload(ctx, sessionID, rotation, generation)
 	if err != nil {
 		return RoomView{}, err
 	}
@@ -219,9 +237,9 @@ func (a *deps) currentRotation(ctx context.Context, sessionID int64) (int16, err
 	return a.attend.CurrentRotation(ctx, sessionID)
 }
 
-func (a *Room) qrPayload(ctx context.Context, sessionID int64, rotation int16) (QRPayload, error) {
+func (a *Room) qrPayload(ctx context.Context, sessionID int64, rotation int16, generation int64) (QRPayload, error) {
 	now := a.now()
-	token := a.qr.Issue(sessionID, rotation, now)
+	token := a.qr.IssueWithGeneration(sessionID, generation, rotation, now)
 
 	svg, err := qr.RenderSVG(token, a.qrSize)
 	if err != nil {

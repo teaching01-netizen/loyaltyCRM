@@ -29,6 +29,9 @@ type SessionLock struct {
 	CampaignID     int64
 	Status         domain.SessionStatus
 	CourseIsActive bool
+	// Generation is the session's QR cycle generation (migration 0016) at
+	// lock time. A QR scan presented under the lock must carry exactly it.
+	Generation int64
 }
 
 // LockSession selects the session row FOR UPDATE over q and returns its
@@ -36,12 +39,12 @@ type SessionLock struct {
 func (r *Attendance) LockSession(ctx context.Context, q Querier, sessionID int64) (SessionLock, error) {
 	var locked SessionLock
 	err := q.QueryRow(ctx, `
-		select s.id, s.course_id, s.campaign_id, s.status, c.is_active
+		select s.id, s.course_id, s.campaign_id, s.status, c.is_active, s.qr_cycle_generation
 		from attendance_sessions s
 		join courses c on c.id = s.course_id
 		where s.id = $1
 		for update of s`, sessionID).Scan(
-		&locked.ID, &locked.CourseID, &locked.CampaignID, &locked.Status, &locked.CourseIsActive)
+		&locked.ID, &locked.CourseID, &locked.CampaignID, &locked.Status, &locked.CourseIsActive, &locked.Generation)
 	if err != nil {
 		return SessionLock{}, err
 	}
@@ -53,6 +56,48 @@ func (r *Attendance) LockSession(ctx context.Context, q Querier, sessionID int64
 // session lock, never as a separate autocommit.
 func (r *Attendance) SetSessionStatusQ(ctx context.Context, q Querier, id int64, status domain.SessionStatus, actorID any) error {
 	return setSessionStatus(ctx, q, id, status, actorID)
+}
+
+// BumpSessionGenerationQ increments the session's QR cycle generation
+// inside the caller's transaction (the caller holds the session lock, so
+// the increment is atomic against scans and other transitions) and
+// returns the new generation. Reopen and restart bump; plain rotation
+// within a cycle does not.
+func (r *Attendance) BumpSessionGenerationQ(ctx context.Context, q Querier, sessionID int64) (int64, error) {
+	var generation int64
+	err := q.QueryRow(ctx, `
+		update attendance_sessions
+		set qr_cycle_generation = qr_cycle_generation + 1
+		where id = $1
+		returning qr_cycle_generation`, sessionID).Scan(&generation)
+	return generation, err
+}
+
+// SessionGeneration returns the session's current QR cycle generation.
+func (r *Attendance) SessionGeneration(ctx context.Context, sessionID int64) (int64, error) {
+	return r.SessionGenerationQ(ctx, r.db, sessionID)
+}
+
+// SessionGenerationQ is SessionGeneration over a caller's transaction.
+func (r *Attendance) SessionGenerationQ(ctx context.Context, q Querier, sessionID int64) (int64, error) {
+	var generation int64
+	err := q.QueryRow(ctx, `
+		select qr_cycle_generation from attendance_sessions where id = $1`,
+		sessionID).Scan(&generation)
+	return generation, err
+}
+
+// RotationState returns the current rotation and cycle generation in one
+// snapshot statement, so a room display can never pair a new generation
+// with the previous cycle's rotation (or vice versa) when a restart lands
+// between two reads. ErrNoRows when no such session.
+func (r *Attendance) RotationState(ctx context.Context, sessionID int64) (rotation int16, generation int64, err error) {
+	err = r.db.QueryRow(ctx, `
+		select s.qr_cycle_generation,
+		       coalesce((select max(rotation) from qr_rotations where session_id = s.id), 0)
+		from attendance_sessions s
+		where s.id = $1`, sessionID).Scan(&generation, &rotation)
+	return rotation, generation, err
 }
 
 // CurrentRotation returns the highest QR rotation issued for a session, or

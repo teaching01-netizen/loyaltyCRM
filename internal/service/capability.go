@@ -66,6 +66,9 @@ type Capability struct {
 // owns writing rotations.
 type RotationReader interface {
 	CurrentRotation(ctx context.Context, sessionID int64) (int16, error)
+	// RotationState is one snapshot of (current rotation, cycle
+	// generation) so resolution judges the token against a single cycle.
+	RotationState(ctx context.Context, sessionID int64) (int16, int64, error)
 }
 
 // Resolved is a proven Student behind a cookie credential: who they are,
@@ -232,9 +235,19 @@ func (c *Capability) resolveScan(ctx context.Context, token string) (qr.Token, d
 		return qr.Token{}, domain.Session{}, errs.SessionClosed()
 	}
 
-	current, err := c.rotations.CurrentRotation(ctx, tok.SessionID)
+	current, generation, err := c.rotations.RotationState(ctx, tok.SessionID)
 	if err != nil {
+		if store.IsNotFound(err) {
+			return qr.Token{}, domain.Session{}, errs.InvalidToken()
+		}
 		return qr.Token{}, domain.Session{}, errs.Internal(err)
+	}
+	// Cycle generation first (finding 09): a token from a previous cycle
+	// is expired even when its rotation is current again in the new cycle.
+	// The write path revalidates both under the session lock; this is the
+	// resolution-time judgement every scan door shares.
+	if err := qr.CheckGeneration(tok, generation); err != nil {
+		return qr.Token{}, domain.Session{}, err
 	}
 	if err := qr.CheckRotation(tok, current); err != nil {
 		return qr.Token{}, domain.Session{}, err
@@ -410,7 +423,9 @@ func (c *Capability) ResolveScan(ctx context.Context, token string) (qr.Token, *
 // token signature and loads the Session, and judges neither openness nor
 // rotation. A reload after the class closed still restores the student's
 // arrival state; a token past its TTL leaves nothing rather than something
-// wrong. Nil on any failure.
+// wrong. It does judge cycle generation (finding 09): a token from a
+// previous cycle scopes nothing, so a stale code cannot revive even as a
+// display context. Nil on any failure.
 func (c *Capability) ScanSession(ctx context.Context, token string) *domain.Session {
 	tok, err := c.qr.Verify(token, c.now())
 	if err != nil {
@@ -418,6 +433,10 @@ func (c *Capability) ScanSession(ctx context.Context, token string) *domain.Sess
 	}
 	session, err := c.courses.SessionByID(ctx, tok.SessionID)
 	if err != nil {
+		return nil
+	}
+	_, generation, err := c.rotations.RotationState(ctx, tok.SessionID)
+	if err != nil || qr.CheckGeneration(tok, generation) != nil {
 		return nil
 	}
 	return &session

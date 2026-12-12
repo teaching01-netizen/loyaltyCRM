@@ -98,10 +98,17 @@ func (f *proveCourses) CourseIsActive(_ context.Context, _ int64) (bool, error) 
 	return true, nil
 }
 
-type proveRotations struct{ current int16 }
+type proveRotations struct {
+	current    int16
+	generation int64
+}
 
 func (f *proveRotations) CurrentRotation(_ context.Context, _ int64) (int16, error) {
 	return f.current, nil
+}
+
+func (f *proveRotations) RotationState(_ context.Context, _ int64) (int16, int64, error) {
+	return f.current, f.generation, nil
 }
 
 type proveTx struct{}
@@ -156,7 +163,15 @@ func (f *proveAttend) InsertRotation(_ context.Context, _ int64, _ int16, _ time
 }
 
 func (f *proveAttend) LockSession(_ context.Context, _ store.Querier, _ int64) (store.SessionLock, error) {
-	return store.SessionLock{CourseID: f.courseID, Status: domain.StatusLive, CourseIsActive: true}, nil
+	return store.SessionLock{CourseID: f.courseID, Status: domain.StatusLive, CourseIsActive: true, Generation: qr.DefaultGeneration}, nil
+}
+
+func (f *proveAttend) BumpSessionGenerationQ(_ context.Context, _ store.Querier, _ int64) (int64, error) {
+	return qr.DefaultGeneration + 1, nil
+}
+
+func (f *proveAttend) RotationState(_ context.Context, _ int64) (int16, int64, error) {
+	return f.current, qr.DefaultGeneration, nil
 }
 
 func (f *proveAttend) SetSessionStatusQ(_ context.Context, _ store.Querier, _ int64, _ domain.SessionStatus, _ any) error {
@@ -200,7 +215,7 @@ func newProveFx() *proveFx {
 	}
 	sessions := &proveSessions{}
 	courses := &proveCourses{session: session, found: true}
-	rotations := &proveRotations{current: 0}
+	rotations := &proveRotations{current: 0, generation: qr.DefaultGeneration}
 	svc := NewCapability(students, sessions, courses, gen, rotations,
 		30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, clock.now)
 
