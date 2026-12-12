@@ -1597,6 +1597,19 @@ func (m *Legacy) runSyncJob(jobID int64, owner, lakeDir string, started time.Tim
 		// the job must fail, not complete (a completed row without a
 		// watermark would silently re-delta from a stale point). It is set
 		// before the completed-row write so fail() can still mark the job.
+		// S19 publication fencing: a replaced owner's watermark must never
+		// land. Re-check the lease immediately before recording it.
+		if owner != "" {
+			live, lerr := m.db.SyncJobLeaseLive(ctx, jobID, owner)
+			if lerr != nil {
+				fail("recording watermark", fmt.Errorf("check sync lease: %w", lerr))
+				return
+			}
+			if !live {
+				fail("recording watermark", fmt.Errorf("%w: sync job %d", store.ErrSyncJobFenced, jobID))
+				return
+			}
+		}
 		if err := m.db.SetWatermark(ctx, started, manifestHash); err != nil {
 			fail("recording watermark", fmt.Errorf("set watermark: %w", err))
 			return
@@ -1611,6 +1624,15 @@ func (m *Legacy) runSyncJob(jobID int64, owner, lakeDir string, started time.Tim
 		}
 		if job.ActorID != nil {
 			if err := m.db.InTx(ctx, func(tx store.Querier) error {
+				if owner != "" {
+					live, lerr := m.db.SyncJobLeaseLive(ctx, jobID, owner)
+					if lerr != nil {
+						return fmt.Errorf("check sync lease: %w", lerr)
+					}
+					if !live {
+						return fmt.Errorf("%w: sync job %d", store.ErrSyncJobFenced, jobID)
+					}
+				}
 				return noteAudit(ctx, tx, job.ActorID, service.ActMigrationSync, "migration", fmt.Sprint(jobID), nil,
 					map[string]any{"lake_dir": lakeDir, "manifest_hash": manifestHash})
 			}); err != nil {

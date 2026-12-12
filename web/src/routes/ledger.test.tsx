@@ -179,8 +179,12 @@ it('staff probe back while editing',async()=>{
  fireEvent.change(screen.getByLabelText('Reason'),{target:{value:'Correction for Alpha'}})
  fireEvent.click(screen.getByText('History back'))
  await screen.findByText(/Loading/)
- expect(screen.getByText('Student Alpha')).toBeInTheDocument()
- fireEvent.click(screen.getByText('Save adjustment'))
+ // S01: while B's identity is unresolved the previous student is not
+ // presented as the current identity, and no adjustment form (hence no
+ // Save) is offered for B. The typed Alpha draft is gone with the form.
+ expect(screen.queryByText('Student Alpha')).not.toBeInTheDocument()
+ expect(screen.queryByRole('button',{name:'Save adjustment'})).not.toBeInTheDocument()
+ expect(screen.queryByRole('button',{name:'Adjust'})).not.toBeInTheDocument()
  await act(async()=>{await new Promise(r=>setTimeout(r,25))})
  expect(calls.filter(c=>c.method==='POST')).toEqual([])
 })

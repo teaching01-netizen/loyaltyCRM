@@ -257,6 +257,20 @@ func (m *Legacy) runFullSyncJob(jobID int64, owner, lakeDir string, started time
 			rollback("loading", err)
 			return
 		}
+		// S19 publication fencing: a replaced owner must not commit the
+		// rebuilt target. Re-check the live-DB lease immediately before
+		// the target transaction commits; loss rolls back via rollback.
+		if owner != "" {
+			live, lerr := m.db.SyncJobLeaseLive(ctx, jobID, owner)
+			if lerr != nil {
+				rollback("loading", fmt.Errorf("check sync lease: %w", lerr))
+				return
+			}
+			if !live {
+				rollback("loading", fmt.Errorf("%w: sync job %d", store.ErrSyncJobFenced, jobID))
+				return
+			}
+		}
 		if err := tx.Commit(ctx); err != nil {
 			// INV-R4 cleanup (not committed): a lingering file is logged
 			// loudly; the job fails below regardless.
@@ -288,6 +302,15 @@ func (m *Legacy) runFullSyncJob(jobID int64, owner, lakeDir string, started time
 		}
 		if job.ActorID != nil {
 			if err := m.db.InTx(ctx, func(tx store.Querier) error {
+				if owner != "" {
+					live, lerr := m.db.SyncJobLeaseLive(ctx, jobID, owner)
+					if lerr != nil {
+						return fmt.Errorf("check sync lease: %w", lerr)
+					}
+					if !live {
+						return fmt.Errorf("%w: sync job %d", store.ErrSyncJobFenced, jobID)
+					}
+				}
 				return noteAudit(ctx, tx, job.ActorID, service.ActMigrationFullSync, "migration", fmt.Sprint(jobID), nil,
 					map[string]any{"target_database": targetName, "manifest_hash": manifestHash, "credentials": len(creds)})
 			}); err != nil {

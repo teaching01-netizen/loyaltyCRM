@@ -26,6 +26,8 @@ type adminCoursesRepo interface {
 	Enroll(ctx context.Context, q store.Querier, courseID int64, studentIDs []uuid.UUID, actorID uuid.UUID) ([]uuid.UUID, error)
 	Unenroll(ctx context.Context, q store.Querier, courseID int64, studentID uuid.UUID) (bool, error)
 	EnrollmentEpisode(ctx context.Context, q store.Querier, courseID int64, studentID uuid.UUID) (time.Time, *uuid.UUID, bool, error)
+	EnrollmentEpisodeForUpdate(ctx context.Context, q store.Querier, courseID int64, studentID uuid.UUID) (time.Time, *uuid.UUID, bool, error)
+	LockCourseRow(ctx context.Context, q store.Querier, id int64) error
 	EnrolledStudents(ctx context.Context, courseID int64) ([]domain.Student, error)
 	CourseCampaignLinksFor(ctx context.Context, courseID int64) (store.CourseCampaignLinks, error)
 	CourseCampaignLinksForQ(ctx context.Context, q store.Querier, courseID int64) (store.CourseCampaignLinks, error)
@@ -134,8 +136,17 @@ func (a *AdminCourses) UpdateCourse(ctx context.Context, id int64, d CourseDraft
 	}
 
 	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
-		// S03: a stale form must not silently restore old links over a
-		// newer save. Compare inside the transaction, before any write.
+		// S03: lock the course row first, so the revision compare below
+		// and the link rewrite are one serialized unit against a
+		// concurrent save. A missing course is NotFound before any read.
+		if err := a.repo.LockCourseRow(ctx, tx, id); err != nil {
+			if store.IsNotFound(err) {
+				return nil, errs.NotFound("course")
+			}
+			return nil, err
+		}
+		// A stale form must not silently restore old links over a newer
+		// save. Compare inside the transaction, before any write.
 		if d.ExpectedLinkRevision != "" {
 			current, err := a.repo.CourseCampaignLinksForQ(ctx, tx, id)
 			if err != nil {
@@ -310,7 +321,7 @@ func (a *AdminCourses) Enroll(ctx context.Context, courseID int64, studentIDs []
 func (a *AdminCourses) Unenroll(ctx context.Context, courseID int64, studentID uuid.UUID, actor domain.User) error {
 	removed := false
 	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
-		enrolledAt, enrolledBy, found, err := a.repo.EnrollmentEpisode(ctx, tx, courseID, studentID)
+		enrolledAt, enrolledBy, found, err := a.repo.EnrollmentEpisodeForUpdate(ctx, tx, courseID, studentID)
 		if err != nil {
 			return nil, err
 		}

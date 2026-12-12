@@ -268,14 +268,43 @@ type CourseCampaignLinks struct {
 	OtherIDs     []int64
 }
 
+// LockCourseRow locks one course row inside the caller's transaction
+// (S03): the link-revision compare and the link rewrite that follow are
+// serialized against any concurrent course save. ErrNoRows (via
+// IsNotFound) means no such course.
+func (r *Admin) LockCourseRow(ctx context.Context, q Querier, id int64) error {
+	var lockedID int64
+	err := q.QueryRow(ctx, `select id from courses where id = $1 for update`, id).Scan(&lockedID)
+	if IsNotFound(err) {
+		return ErrNoRows
+	}
+	return err
+}
+
 // EnrollmentEpisode returns when and by whom one enrolment was made, for
 // the removal audit trail (S15). found=false means no such enrolment.
 func (r *Admin) EnrollmentEpisode(ctx context.Context, q Querier, courseID int64, studentID uuid.UUID) (time.Time, *uuid.UUID, bool, error) {
+	return r.enrollmentEpisode(ctx, q, courseID, studentID, false)
+}
+
+// EnrollmentEpisodeForUpdate is EnrollmentEpisode with the enrolment row
+// locked (FOR UPDATE, S15): the unenrol transaction reads the episode and
+// deletes the row under one lock, so a concurrent re-enrol cannot slip a
+// new episode between the read and the delete.
+func (r *Admin) EnrollmentEpisodeForUpdate(ctx context.Context, q Querier, courseID int64, studentID uuid.UUID) (time.Time, *uuid.UUID, bool, error) {
+	return r.enrollmentEpisode(ctx, q, courseID, studentID, true)
+}
+
+func (r *Admin) enrollmentEpisode(ctx context.Context, q Querier, courseID int64, studentID uuid.UUID, forUpdate bool) (time.Time, *uuid.UUID, bool, error) {
 	var at time.Time
 	var by *uuid.UUID
-	err := q.QueryRow(ctx, `
+	sql := `
 		select enrolled_at, enrolled_by from enrollments
-		where course_id = $1 and student_id = $2`, courseID, studentID).Scan(&at, &by)
+		where course_id = $1 and student_id = $2`
+	if forUpdate {
+		sql += " for update"
+	}
+	err := q.QueryRow(ctx, sql, courseID, studentID).Scan(&at, &by)
 	if IsNotFound(err) {
 		return time.Time{}, nil, false, nil
 	}
