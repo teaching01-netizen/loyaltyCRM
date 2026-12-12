@@ -141,6 +141,9 @@ func (r *Rewards) Queue(ctx context.Context, f QueueFilter) ([]QueueRow, error) 
 
 	rows, err := r.rewards.Queue(ctx, filter)
 	if err != nil {
+		if errors.Is(err, store.ErrInvalidCursor) {
+			return nil, errs.FieldValidation("after", "That page cursor is no longer valid. Restart from the first page.")
+		}
 		return nil, errs.Internal(err)
 	}
 

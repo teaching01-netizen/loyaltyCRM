@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/store"
 	"github.com/warwick/checkin/internal/testdb"
 )
@@ -71,5 +73,29 @@ func TestRewardsQueueDateRange(t *testing.T) {
 	}
 	if contains(rows) {
 		t.Fatal("future-range queue included a redemption from today")
+	}
+}
+
+// TestRewardsQueueInvalidCursorIsValidation pins the integration mapping for
+// finding 12: a numeric cursor naming no redemption is a client error
+// (VALIDATION on the "after" field), never an INTERNAL 500. Callers restart
+// from the first page.
+func TestRewardsQueueInvalidCursorIsValidation(t *testing.T) {
+	pool := testdb.Open(t)
+	svc := NewRewards(store.New(pool), store.NewRewards(pool), testLedger(store.New(pool), nil))
+	bogus := int64(-4242424242)
+	_, err := svc.Queue(context.Background(), QueueFilter{AfterID: &bogus, Limit: 50})
+	if err == nil {
+		t.Fatal("invalid cursor: want error, got nil")
+	}
+	var e *errs.Error
+	if !errors.As(err, &e) {
+		t.Fatalf("invalid cursor: want *errs.Error, got %T (%v)", err, err)
+	}
+	if e.Code != errs.CodeValidation {
+		t.Fatalf("invalid cursor: code = %q, want %q (err %v)", e.Code, errs.CodeValidation, err)
+	}
+	if e.Fields["after"] == "" {
+		t.Fatalf("invalid cursor: want an after field message, got %v", e.Fields)
 	}
 }
