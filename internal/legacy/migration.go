@@ -181,13 +181,26 @@ func (m *Legacy) finishApply(ctx context.Context, uploadID uuid.UUID, results []
 	totalRows, succeeded := 0, 0
 	var failures []store.ImportFailure
 	for _, r := range results {
-		failed := r.Err != ""
+		// S11: terminal rows that differ from the staged bundle are
+		// left unchanged but reported as failures (with their keys),
+		// never a silent skip.
+		failed := r.Err != "" || len(r.Conflicts) > 0
 		view.Entities = append(view.Entities, service.ApplyEntityView{Entity: r.Entity, Applied: r.Applied, Failed: failed})
 		totalRows += int(r.Applied)
 		if failed {
-			msg := r.Entity + ": apply failed"
-			view.Failures = append(view.Failures, msg)
-			failures = append(failures, store.ImportFailure{Row: 0, Message: msg})
+			if r.Err != "" {
+				msg := r.Entity + ": apply failed"
+				view.Failures = append(view.Failures, msg)
+				failures = append(failures, store.ImportFailure{Row: 0, Message: msg})
+			}
+			if len(r.Conflicts) > 0 {
+				msg := fmt.Sprintf("%s: %d terminal row(s) differ from the staged bundle and were left unchanged: %s", r.Entity, r.ConflictCount, strings.Join(r.Conflicts, ", "))
+				if r.ConflictCount > int64(len(r.Conflicts)) {
+					msg += ", ..."
+				}
+				view.Failures = append(view.Failures, msg)
+				failures = append(failures, store.ImportFailure{Row: 0, Message: msg})
+			}
 		} else {
 			succeeded += int(r.Applied)
 		}
