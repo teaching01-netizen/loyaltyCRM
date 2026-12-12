@@ -200,6 +200,23 @@ func (r *Rewards) SetRedemptionStatus(ctx context.Context, q Querier, id int64, 
 	return err
 }
 
+// ActiveRedemptionExists reports whether a student already has this reward
+// in an awaiting or delivered redemption — the same status predicate the
+// student catalogue uses to flag a reward as redeemed (RewardsForStudent).
+// The spend path runs it inside its transaction, after the balance lock, so
+// two concurrent spends of the same reward serialise on that lock and the
+// loser sees the winner's row here instead of inserting a duplicate.
+func (r *Rewards) ActiveRedemptionExists(ctx context.Context, q Querier, studentID uuid.UUID, rewardID int64) (bool, error) {
+	var exists bool
+	err := q.QueryRow(ctx, `
+		select exists (
+			select 1 from redemptions
+			where student_id = $1 and reward_id = $2
+			  and status in ('awaiting','delivered')
+		)`, studentID, rewardID).Scan(&exists)
+	return exists, err
+}
+
 // CreateRedemption inserts a redemption and returns its id.
 func (r *Rewards) CreateRedemption(ctx context.Context, q Querier, studentID uuid.UUID, rewardID int64, points int32) (int64, error) {
 	var id int64

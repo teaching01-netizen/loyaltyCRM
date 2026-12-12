@@ -117,6 +117,10 @@ func (f *fakeBulkLedgerDeps) CreateRedemption(context.Context, store.Querier, uu
 	return 0, nil
 }
 
+func (f *fakeBulkLedgerDeps) ActiveRedemptionExists(context.Context, store.Querier, uuid.UUID, int64) (bool, error) {
+	return false, nil
+}
+
 func (f *fakeBulkLedgerDeps) SpendEntryID(context.Context, store.Querier, int64) (int64, error) {
 	return 0, nil
 }
