@@ -1,5 +1,6 @@
 import { api, post } from '../client'
-import { qk } from '../keys'
+import { beginStudentSession, qk, transitionStudentSession } from '../keys'
+import { queryClient } from '../../../app/query-client'
 import type { Me, StudentIdentity } from '../types'
 
 // Session operations: the signed-in user the shell reads for the nav and
@@ -23,10 +24,20 @@ export function signInStaff(email: string, password: string) {
   return post<Me>('/auth/login', { email, password })
 }
 
-export function signInStudent(wcode: string, phone: string) {
-  return post<StudentIdentity>('/student/login', { wcode, phone })
+// A successful student login is a session transition: advance the
+// generation and purge the previous student's queries from the production
+// client before the new pocket mounts, so B never inherits A's cache.
+export async function signInStudent(wcode: string, phone: string) {
+  const identity = await post<StudentIdentity>('/student/login', { wcode, phone })
+  beginStudentSession(queryClient)
+  return identity
 }
 
-export function signOutStudent() {
+// Logout ends the local session first (generation advance + purge of the
+// production client cancels in-flight reads and orphans old mutation
+// callbacks), then tells the server. A failed logout POST still leaves
+// the client signed out locally; callers navigate in finally.
+export async function signOutStudent() {
+  transitionStudentSession(queryClient)
   return post<void>('/student/logout')
 }

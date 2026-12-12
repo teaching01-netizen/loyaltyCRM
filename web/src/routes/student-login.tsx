@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ProblemError } from '../shared/api/client'
 import { signInStudent } from '../shared/api/ops/session'
+import { beginStudentSession } from '../shared/api/keys'
 
 import {
   BackIcon,
@@ -23,6 +24,7 @@ import {
 // student makes in a corridor, and this is the one they make at home.
 export function StudentLoginRoute() {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const [wcode, setWcode] = useState('')
   const [phone, setPhone] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -32,6 +34,9 @@ export function StudentLoginRoute() {
 signInStudent(wcode.trim().toUpperCase(), phone.replace(/[^0-9]/g, '')),
     onSuccess: () => {
       setError(null)
+      // Session transition on this client: purge the previous student's
+      // generation before the pocket mounts under the new one.
+      beginStudentSession(queryClient)
       navigate('/student', { replace: true })
     },
     onError: (err) => {
