@@ -574,4 +574,3 @@ describe('Room stream resync and second window (14)', () => {
     }
   })
 });
-
