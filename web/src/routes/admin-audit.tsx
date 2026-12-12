@@ -21,14 +21,18 @@ export function AdminAuditRoute() {
   const after = cursorStack.length > 0 ? cursorStack[cursorStack.length - 1] : undefined
 
   const debouncedQuery = useDebouncedValue(query)
+  // S18: fetch one past the page (51) so "has older" is exact. A page of
+  // exactly 50 fetched rows is the last page — no empty-page click-through.
+  // The 51st row is a probe only: it is never displayed, and the Older
+  // cursor is the last displayed entry, so the probe row leads the next page.
   const log = useQuery({
     queryKey: qk.audit({ entity, action, entity_id: debouncedQuery, ...(after !== undefined ? { after: String(after) } : {}) }),
-    queryFn: () =>
-listAudit(entity, action, debouncedQuery, after),
+    queryFn: () => listAudit(entity, action, debouncedQuery, after, 51),
     placeholderData: keepPreviousData,
   })
-  const entries = log.data?.entries ?? []
-  const hasOlder = entries.length === 50
+  const fetched = log.data?.entries ?? []
+  const entries = fetched.slice(0, 50)
+  const hasOlder = fetched.length > 50
 
   const actions = useQuery({
     queryKey: qk.auditActions(),
@@ -70,6 +74,7 @@ listAudit(entity, action, debouncedQuery, after),
           <option value="student">Student</option>
           <option value="course">Course</option>
           <option value="campaign">Campaign</option>
+          <option value="enrollment">Enrollment</option>
           <option value="reward">Reward</option>
           <option value="redemption">Redemption</option>
           <option value="user">Staff account</option>
@@ -81,7 +86,7 @@ listAudit(entity, action, debouncedQuery, after),
       <div className="mt-6 border-t border-line">
         {queryGate(log, 'the log')}
 
-        {log.data && log.data.entries.length === 0 ? (
+        {log.data && fetched.length === 0 ? (
           <div className="py-8">
             <p className="text-base text-ink">Nothing recorded yet.</p>
             <p className="mt-1 text-sub text-secondary">
@@ -91,7 +96,7 @@ listAudit(entity, action, debouncedQuery, after),
         ) : null}
 
         <ul>
-          {log.data?.entries.map((entry) => (
+          {entries.map((entry) => (
             <li key={entry.entry_id} className="border-b border-line py-3">
               <div className="flex flex-wrap items-baseline gap-x-2">
                 <p className="text-base font-medium text-ink">{label(entry.action)}</p>
@@ -109,7 +114,13 @@ listAudit(entity, action, debouncedQuery, after),
         {cursorStack.length > 0 || hasOlder ? (
           <div className="flex items-center gap-3 py-4">
             {cursorStack.length > 0 ? (
-              <Button variant="secondary" size="sm" onClick={() => setCursorStack((stack) => stack.slice(0, -1))}>
+              <Button
+                variant="secondary"
+                size="sm"
+                pending={log.isFetching}
+                pendingLabel="Loading"
+                onClick={() => setCursorStack((stack) => stack.slice(0, -1))}
+              >
                 Newer entries
               </Button>
             ) : null}

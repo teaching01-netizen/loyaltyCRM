@@ -52,6 +52,9 @@ const REJECTED = [
   },
 ]
 
+const UNKNOWN_OUTCOME =
+  'Delivery outcome unknown. Reloading the queue — confirm each row before handing over again.'
+
 const REWARDS_LIST = [
   { reward_id: 1, name: 'Coffee' },
   { reward_id: 2, name: 'Book' },
@@ -197,6 +200,95 @@ describe('Redemptions bulk deliver confirmation', () => {
     expect(await screen.findByText(/Cara Chai/)).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByText('Updating…')).not.toBeInTheDocument())
     expect(await screen.findByText(/1 delivered/)).toBeInTheDocument()
+  })
+
+  it('on a whole-request failure says the outcome is unknown, keeps the selection through the refetch, and replays the same operation id on retry', async () => {
+    let attempt = 0
+    const { calls } = stubQueue({
+      deliver: () =>
+        attempt++ === 0
+          ? problem(500, 'The delivery service is unavailable.')
+          : { status: 200, body: { delivered: ['1', '2'], failed: [] } },
+    })
+    renderRedemptions()
+
+    const dialog = await openDeliverConfirm()
+    fireEvent.click(within(dialog).getByText('Deliver').closest('button') as HTMLElement)
+
+    // The truthful notice, in the still-open dialog's alert — never a claim
+    // that nothing changed. (The page status behind the modal is hidden
+    // from the accessibility tree until the dialog closes.)
+    expect(await screen.findByRole('alert')).toHaveTextContent(UNKNOWN_OUTCOME)
+    expect(document.body.textContent).not.toContain('Nothing changed')
+
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(screen.getByRole('status')).toHaveTextContent(UNKNOWN_OUTCOME)
+
+    // The settled refetch (the stub queue again) brings the rows back, and
+    // the selection is exactly where it was: both rows still selected.
+    expect(await screen.findByText(/Ada Srisai/)).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Select Ada Srisai' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Select Ben Boon' })).toBeChecked()
+
+    // Retry the same batch: the operation id is replayed, not regenerated.
+    fireEvent.click(screen.getByText('Deliver').closest('button') as HTMLElement)
+    const retryDialog = await screen.findByRole('dialog')
+    fireEvent.click(within(retryDialog).getByText('Deliver').closest('button') as HTMLElement)
+
+    expect(await screen.findByText(/2 delivered/)).toBeInTheDocument()
+    const posts = deliverCalls(calls)
+    expect(posts).toHaveLength(2)
+    const first = (posts[0]?.body ?? {}) as { operation_id?: string }
+    const second = (posts[1]?.body ?? {}) as { operation_id?: string }
+    expect(first.operation_id).toBeTruthy()
+    expect(second.operation_id).toBe(first.operation_id)
+  })
+
+  it('keeps the operation id while a row is UNRESOLVED, so re-delivering the same batch replays it', async () => {
+    let attempt = 0
+    const { calls } = stubQueue({
+      deliver: () =>
+        attempt++ === 0
+          ? {
+              status: 200,
+              body: {
+                delivered: ['1'],
+                failed: [{ id: '2', code: 'UNRESOLVED', detail: 'This delivery could not be confirmed.' }],
+              },
+            }
+          : { status: 200, body: { delivered: ['1', '2'], failed: [] } },
+    })
+    renderRedemptions()
+
+    const dialog = await openDeliverConfirm()
+    fireEvent.click(within(dialog).getByText('Deliver').closest('button') as HTMLElement)
+
+    expect(await screen.findByText(/1 delivered, 1 failed/)).toBeInTheDocument()
+    expect(screen.getByText('This delivery could not be confirmed.')).toBeInTheDocument()
+    // Only the failed row stays selected, per the partial-result reporting.
+    await waitFor(() => {
+      expect(screen.getByRole('checkbox', { name: 'Select Ben Boon' })).toBeChecked()
+      expect(screen.getByRole('checkbox', { name: 'Select Ada Srisai' })).not.toBeChecked()
+    })
+
+    // The stub queue serves both awaiting rows again after the refetch;
+    // selecting the same original batch and delivering replays the kept
+    // operation id instead of minting a new intentional batch.
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all loaded redemptions' }))
+    expect(screen.getByRole('checkbox', { name: 'Select Ada Srisai' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Select Ben Boon' })).toBeChecked()
+    fireEvent.click(screen.getByText('Deliver').closest('button') as HTMLElement)
+    const retryDialog = await screen.findByRole('dialog')
+    fireEvent.click(within(retryDialog).getByText('Deliver').closest('button') as HTMLElement)
+
+    expect(await screen.findByText(/2 delivered/)).toBeInTheDocument()
+    const posts = deliverCalls(calls)
+    expect(posts).toHaveLength(2)
+    const first = (posts[0]?.body ?? {}) as { operation_id?: string }
+    const second = (posts[1]?.body ?? {}) as { operation_id?: string }
+    expect(first.operation_id).toBeTruthy()
+    expect(second.operation_id).toBe(first.operation_id)
   })
 })
 
