@@ -43,6 +43,11 @@ var BundleSpecs = []BundleSpec{
 	{"redemptions", "redemptions.csv", "stg_redemptions", []string{"id", "student_id", "reward_id", "points", "status", "reason", "created_at", "resolved_at", "resolved_by"}},
 }
 
+// ledgerSourceSpace is the mig_ledger_map.source_space value for ledger
+// rows landed by a bundle apply (0018, S12): their source identity is the
+// bundle row id, which apply preserves as the live ledger id.
+const ledgerSourceSpace = "bundle"
+
 // BundleFileSpec returns the spec for one bundle file name.
 func BundleFileSpec(file string) (BundleSpec, bool) {
 	for _, sp := range BundleSpecs {
