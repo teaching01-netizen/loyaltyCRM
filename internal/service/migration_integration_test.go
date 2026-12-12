@@ -3,6 +3,8 @@ package service_test
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"os"
 	"testing"
 	"time"
 
@@ -68,8 +70,50 @@ func migSeed(t *testing.T, pool *pgxpool.Pool) migFixture {
 	return migFixture{studentID: studentID, campaignID: campID, actorID: actorID}
 }
 
+// openIsolatedMigDB creates a throwaway database on the same server as
+// TEST_DATABASE_URL, migrates it to head, and drops it at cleanup. The
+// bundle roundtrip exports "today's" rows from the whole database, so on
+// the shared test database it races every other package's inserts (and
+// inherits their rows): ledger apply then fails under full-suite load
+// while passing alone. Isolation makes the export window exactly the
+// rows this test seeds.
+func openIsolatedMigDB(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	admin := testdb.Open(t) // skips when TEST_DATABASE_URL is unset
+	ctx := context.Background()
+	raw := os.Getenv("TEST_DATABASE_URL")
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" {
+		t.Skipf("TEST_DATABASE_URL must be a URL for the isolated migration test: %v", err)
+	}
+	name := "migbundle_" + uuid.NewString()[:8]
+	if _, err := admin.Exec(ctx, "create database "+name); err != nil {
+		t.Fatalf("create isolated database: %v", err)
+	}
+	fresh := *u
+	fresh.Path = "/" + name
+	dsn := fresh.String()
+	cleanup := func() {
+		_, _ = admin.Exec(ctx, "drop database if exists "+name+" with (force)")
+	}
+	if err := store.RunMigrationsUp(ctx, dsn); err != nil {
+		cleanup()
+		t.Fatalf("migrate isolated database: %v", err)
+	}
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		cleanup()
+		t.Fatalf("open isolated database: %v", err)
+	}
+	t.Cleanup(func() {
+		pool.Close()
+		cleanup()
+	})
+	return pool
+}
+
 func TestMigrationBundleRoundtripAndConflict(t *testing.T) {
-	pool := testdb.Open(t)
+	pool := openIsolatedMigDB(t)
 	ctx := context.Background()
 	fx := migSeed(t, pool)
 
