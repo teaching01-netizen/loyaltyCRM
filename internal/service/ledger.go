@@ -75,6 +75,7 @@ type ledgerCourses interface {
 
 type ledgerRewards interface {
 	RewardByIDTx(ctx context.Context, q store.Querier, id int64) (store.Reward, error)
+	ActiveRedemptionExists(ctx context.Context, q store.Querier, studentID uuid.UUID, rewardID int64) (bool, error)
 	RedemptionForStudent(ctx context.Context, q store.Querier, id int64, studentID uuid.UUID) (store.RedemptionRow, error)
 	CreateRedemption(ctx context.Context, q store.Querier, studentID uuid.UUID, rewardID int64, points int32) (int64, error)
 	SpendEntryID(ctx context.Context, q store.Querier, redemptionID int64) (int64, error)
@@ -556,6 +557,10 @@ func (l *Ledger) awardCampaign(ctx context.Context, campaignID int64, studentID 
 // Correct reverses a ledger entry by appending its negation. The
 // already-corrected probe runs after the balance lock, so two concurrent
 // correctors serialise on the student's row and only the first reverses.
+// Redemption spends are refused here: crediting one back without moving the
+// redemption would refund a reward still awaiting (or already delivered),
+// and a second refund through the redemption transition would double-pay.
+// Redemption money moves only through Refund's status transition.
 func (l *Ledger) Correct(ctx context.Context, entryID int64, reason string, actor domain.User) (Result, error) {
 	var result Result
 	err := l.tx.InTx(ctx, func(tx store.Querier) error {
@@ -579,6 +584,14 @@ func (l *Ledger) Correct(ctx context.Context, entryID int64, reason string, acto
 		}
 		if already {
 			return errs.Conflict("This award was already corrected.")
+		}
+		// A redemption-origin or redemption-linked entry is a spend (or its
+		// like), never a generic award: refuse it under the balance lock,
+		// whatever the redemption's status, and leave balance, ledger and
+		// redemption untouched. The origin arm also catches spend rows
+		// written before redemption_id existed (migration 0008).
+		if original.Origin == domain.OriginRedemption || original.RedemptionID != nil {
+			return errs.Conflict("A reward redemption cannot be corrected here; it is handled through the redemption itself.")
 		}
 
 		delta := -original.Points
@@ -708,6 +721,18 @@ func (l *Ledger) Spend(ctx context.Context, studentID uuid.UUID, rewardID int64)
 		balance, err := l.lockBalance(ctx, tx, studentID)
 		if err != nil {
 			return err
+		}
+		// One redemption per student and reward while it is awaiting or
+		// delivered — the rule the catalogue already shows. Re-checked here,
+		// under the balance lock and before any insert, so concurrent spends
+		// serialise on the lock and the loser refuses instead of duplicating
+		// the winner's redemption and debit.
+		alreadyRedeemed, err := l.rewards.ActiveRedemptionExists(ctx, tx, studentID, rewardID)
+		if err != nil {
+			return err
+		}
+		if alreadyRedeemed {
+			return errs.Conflict("You already have this reward.")
 		}
 		if balance < reward.Points {
 			return errs.InsufficientPoints()
