@@ -194,15 +194,30 @@ func TestCourseStateAt(t *testing.T) {
 
 func TestRecentMonths(t *testing.T) {
 	loc := timeUTC(t)
-	got := RecentMonths(date(2026, 1, 15, loc), 6)
-	want := []string{"2026-01", "2025-12", "2025-11", "2025-10", "2025-09", "2025-08"}
-	if len(got) != len(want) {
-		t.Fatalf("len = %d", len(got))
+	cases := []struct {
+		now  time.Time
+		want []string
+	}{
+		{date(2026, 1, 15, loc), []string{"2026-01", "2025-12", "2025-11", "2025-10", "2025-09", "2025-08"}},
+		// 31 March: subtracting a month from the 31st must not land back in March.
+		{date(2026, 3, 31, loc), []string{"2026-03", "2026-02", "2026-01", "2025-12", "2025-11", "2025-10"}},
+		// Leap February and month-end in a 30-day month.
+		{date(2024, 2, 29, loc), []string{"2024-02", "2024-01", "2023-12", "2023-11", "2023-10", "2023-09"}},
+		{date(2026, 5, 31, loc), []string{"2026-05", "2026-04", "2026-03", "2026-02", "2026-01", "2025-12"}},
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("index %d = %q, want %q", i, got[i], want[i])
+	for _, c := range cases {
+		got := RecentMonths(c.now, 6)
+		if len(got) != len(c.want) {
+			t.Fatalf("len = %d, want %d (%v)", len(got), len(c.want), got)
 		}
+		for i := range c.want {
+			if got[i] != c.want[i] {
+				t.Fatalf("%v index %d = %q, want %q (got %v)", c.now, i, got[i], c.want[i], got)
+			}
+		}
+	}
+	if got := RecentMonths(date(2026, 3, 31, loc), 0); len(got) != 0 {
+		t.Fatalf("zero count = %v, want empty", got)
 	}
 }
 

@@ -135,9 +135,15 @@ func MonthRange(year int, month time.Month, loc *time.Location) (time.Time, time
 // RecentMonths returns the current month and the five before it, as YYYY-MM
 // strings, which is the segmented control the ledger shows.
 func RecentMonths(now time.Time, count int) []string {
+	if count <= 0 {
+		return []string{}
+	}
+	// Anchor on the first of the current month (in the caller's location)
+	// before subtracting: AddDate from e.g. 31 Mar normalised Feb 31 to 3 Mar.
+	first := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
 	out := make([]string, 0, count)
 	for i := 0; i < count; i++ {
-		out = append(out, now.AddDate(0, -i, 0).Format("2006-01"))
+		out = append(out, first.AddDate(0, -i, 0).Format("2006-01"))
 	}
 	return out
 }
