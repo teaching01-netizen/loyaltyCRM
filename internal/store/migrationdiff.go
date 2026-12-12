@@ -126,8 +126,10 @@ func diffQueriesFor() []diffQueries {
 	}
 }
 
-func ledgerDiff() diffQueries {
-	tuple := `l.student_id = s.student_id::uuid and l.points = s.points::int and l.origin = s.origin
+// ledgerTuple is the business-identity comparison between a staged ledger
+// row (s) and a live row (l): everything but the source id. Shared by diff
+// and apply so preview and commit cannot disagree (S12).
+const ledgerTuple = `l.student_id = s.student_id::uuid and l.points = s.points::int and l.origin = s.origin
 		and l.campaign_id is not distinct from nullif(s.campaign_id,'')::bigint
 		and l.course_id is not distinct from nullif(s.course_id,'')::bigint
 		and l.session_id is not distinct from nullif(s.session_id,'')::bigint
@@ -138,13 +140,18 @@ func ledgerDiff() diffQueries {
 		and l.corrects_entry_id is not distinct from nullif(s.corrects_entry_id,'')::bigint
 		and l.actor_id is not distinct from nullif(s.actor_id,'')::uuid
 		and l.created_at = s.created_at::timestamptz`
+
+func ledgerDiff() diffQueries {
+	tuple := ledgerTuple
 	quar := `(not exists (select 1 from students l where l.id = s.student_id::uuid) and not exists (select 1 from mig2.stg_students st where st.upload_id = $1 and st.id = s.student_id))
 		or (s.campaign_id <> '' and not exists (select 1 from campaigns l where l.id = s.campaign_id::bigint) and not exists (select 1 from mig2.stg_campaigns c where c.upload_id = $1 and c.id = s.campaign_id))
 		or (s.course_id <> '' and not exists (select 1 from courses l where l.id = s.course_id::bigint) and not exists (select 1 from mig2.stg_courses c where c.upload_id = $1 and c.id = s.course_id))
 		or (s.session_id <> '' and not exists (select 1 from attendance_sessions l where l.id = s.session_id::bigint) and not exists (select 1 from mig2.stg_sessions se where se.upload_id = $1 and se.id = s.session_id))
 		or (s.reward_id <> '' and not exists (select 1 from rewards l where l.id = s.reward_id::bigint) and not exists (select 1 from mig2.stg_rewards r where r.upload_id = $1 and r.id = s.reward_id))
 		or (s.campaign_limit = '1' and s.origin = 'campaign' and s.corrects_entry_id = '' and exists (select 1 from points_ledger l where l.origin = 'campaign' and l.campaign_limit = 1 and l.corrects_entry_id is null and l.student_id = s.student_id::uuid and l.campaign_id = nullif(s.campaign_id,'')::bigint and l.id::text <> s.id))
-		or (s.campaign_limit = '1' and s.origin = 'campaign' and s.corrects_entry_id = '' and exists (select 1 from mig2.stg_ledger o where o.upload_id = $1 and o.campaign_limit = '1' and o.origin = 'campaign' and o.corrects_entry_id = '' and o.student_id = s.student_id and o.campaign_id = s.campaign_id and o.id::bigint < s.id::bigint))`
+		or (s.campaign_limit = '1' and s.origin = 'campaign' and s.corrects_entry_id = '' and exists (select 1 from mig2.stg_ledger o where o.upload_id = $1 and o.campaign_limit = '1' and o.origin = 'campaign' and o.corrects_entry_id = '' and o.student_id = s.student_id and o.campaign_id = s.campaign_id and o.id::bigint < s.id::bigint))
+		or exists (select 1 from points_ledger l where ` + ledgerTuple + ` and l.id::text <> s.id)
+		or (s.corrects_entry_id <> '' and not exists (select 1 from points_ledger x where x.id = s.corrects_entry_id::bigint) and not exists (select 1 from mig2.stg_ledger o where o.upload_id = $1 and o.id = s.corrects_entry_id))`
 	return diffQueries{
 		entity: "ledger",
 		quar:   quar,
@@ -294,6 +301,7 @@ type applyStmt struct {
 	extra   []string // same-tx follow-ups (audit cols, corrections, balances)
 	safe    bool     // included in sync-apply (doc 09 phase 6)
 	orEmpty bool     // entity may have zero staged rows; still fine to run
+	group   string   // non-empty: consecutive stmts sharing a group run in ONE transaction (S09 linked ledger+redemptions)
 }
 
 // applyStmts is the upsert program in FK order. $1 = upload_id, $2 = watermark
@@ -442,36 +450,7 @@ func applyStmts() []applyStmt {
 			  and exists (select 1 from students l where l.id = s.student_id::uuid)
 			  and (s.actor_id = '' or exists (select 1 from users l where l.id = s.actor_id::uuid))
 			on conflict (session_id, student_id) do nothing`},
-		{entity: "ledger", safe: false, sql: `
-			insert into points_ledger (id, student_id, points, origin, campaign_id, course_id, session_id,
-			       reward_id, redemption_id, description, campaign_limit, actor_id, created_at)
-			select s.id::bigint, s.student_id::uuid, s.points::int, s.origin,
-			       nullif(s.campaign_id,'')::bigint, nullif(s.course_id,'')::bigint, nullif(s.session_id,'')::bigint,
-			       nullif(s.reward_id,'')::bigint, nullif(s.redemption_id,'')::bigint, s.description,
-			       nullif(s.campaign_limit,'')::int, nullif(s.actor_id,'')::uuid, s.created_at::timestamptz
-			from mig2.stg_ledger s
-			where s.upload_id = $1
-			  and s.points::int <> 0
-			  and exists (select 1 from students l where l.id = s.student_id::uuid)
-			  and (s.campaign_id = '' or exists (select 1 from campaigns l where l.id = s.campaign_id::bigint))
-			  and (s.course_id = '' or exists (select 1 from courses l where l.id = s.course_id::bigint))
-			  and (s.session_id = '' or exists (select 1 from attendance_sessions l where l.id = s.session_id::bigint))
-			  and (s.reward_id = '' or exists (select 1 from rewards l where l.id = s.reward_id::bigint))
-			  and (s.actor_id = '' or exists (select 1 from users l where l.id = s.actor_id::uuid))
-			  and not (s.campaign_limit = '1' and s.origin = 'campaign' and s.corrects_entry_id = ''
-			       and exists (select 1 from points_ledger l where l.origin = 'campaign' and l.campaign_limit = 1
-			           and l.corrects_entry_id is null and l.student_id = s.student_id::uuid
-			           and l.campaign_id = nullif(s.campaign_id,'')::bigint))
-			on conflict (id) do nothing`,
-			extra: []string{`
-			update points_ledger p set corrects_entry_id = nullif(s.corrects_entry_id,'')::bigint
-			from mig2.stg_ledger s
-			where s.upload_id = $1 and p.id = s.id::bigint and s.corrects_entry_id <> ''
-			  and exists (select 1 from points_ledger x where x.id = s.corrects_entry_id::bigint)`, `
-			update point_balances b set balance = coalesce((select sum(points) from points_ledger where student_id = b.student_id), 0),
-			       updated_at = now()
-			where b.student_id in (select distinct student_id::uuid from mig2.stg_ledger where upload_id = $1)`}},
-		{entity: "redemptions", safe: false, sql: `
+		{entity: "redemptions", safe: false, group: "linked", sql: `
 			insert into redemptions (id, student_id, reward_id, points, status, reason, created_at, resolved_at, resolved_by)
 			select s.id::bigint, s.student_id::uuid, s.reward_id::bigint, s.points::int, s.status,
 			       nullif(s.reason,''), s.created_at::timestamptz, nullif(s.resolved_at,'')::timestamptz,
@@ -484,49 +463,169 @@ func applyStmts() []applyStmt {
 			on conflict (id) do update set student_id = excluded.student_id, reward_id = excluded.reward_id,
 			       points = excluded.points, status = excluded.status, reason = excluded.reason,
 			       resolved_at = excluded.resolved_at, resolved_by = excluded.resolved_by
-			where redemptions.status = 'awaiting' or redemptions.status = excluded.status`},
+			where redemptions.status = 'awaiting'`},
+		{entity: "ledger", safe: false, group: "linked", sql: `
+			insert into points_ledger (id, student_id, points, origin, campaign_id, course_id, session_id,
+			       reward_id, redemption_id, description, campaign_limit, corrects_entry_id, actor_id, created_at)
+			select s.id::bigint, s.student_id::uuid, s.points::int, s.origin,
+			       nullif(s.campaign_id,'')::bigint, nullif(s.course_id,'')::bigint, nullif(s.session_id,'')::bigint,
+			       nullif(s.reward_id,'')::bigint, nullif(s.redemption_id,'')::bigint, s.description,
+			       nullif(s.campaign_limit,'')::int, nullif(s.corrects_entry_id,'')::bigint, nullif(s.actor_id,'')::uuid, s.created_at::timestamptz
+			from mig2.stg_ledger s
+			where s.upload_id = $1
+			  and s.points::int <> 0
+			  and exists (select 1 from students l where l.id = s.student_id::uuid)
+			  and (s.campaign_id = '' or exists (select 1 from campaigns l where l.id = s.campaign_id::bigint))
+			  and (s.course_id = '' or exists (select 1 from courses l where l.id = s.course_id::bigint))
+			  and (s.session_id = '' or exists (select 1 from attendance_sessions l where l.id = s.session_id::bigint))
+			  and (s.reward_id = '' or exists (select 1 from rewards l where l.id = s.reward_id::bigint))
+			  and (s.redemption_id = '' or exists (select 1 from redemptions l where l.id = s.redemption_id::bigint))
+			  and (s.actor_id = '' or exists (select 1 from users l where l.id = s.actor_id::uuid))
+			  and (s.corrects_entry_id = '' or exists (select 1 from points_ledger x where x.id = s.corrects_entry_id::bigint))
+			  and not (s.campaign_limit = '1' and s.origin = 'campaign' and s.corrects_entry_id = ''
+			       and exists (select 1 from points_ledger l where l.origin = 'campaign' and l.campaign_limit = 1
+			           and l.corrects_entry_id is null and l.student_id = s.student_id::uuid
+			           and l.campaign_id = nullif(s.campaign_id,'')::bigint))
+			  and not exists (select 1 from points_ledger l where ` + ledgerTuple + ` and l.id::text <> s.id)
+			on conflict (id) do nothing`,
+			extra: []string{`
+				insert into points_ledger (id, student_id, points, origin, campaign_id, course_id, session_id,
+				       reward_id, redemption_id, description, campaign_limit, corrects_entry_id, actor_id, created_at)
+				select s.id::bigint, s.student_id::uuid, s.points::int, s.origin,
+				       nullif(s.campaign_id,'')::bigint, nullif(s.course_id,'')::bigint, nullif(s.session_id,'')::bigint,
+				       nullif(s.reward_id,'')::bigint, nullif(s.redemption_id,'')::bigint, s.description,
+				       nullif(s.campaign_limit,'')::int, nullif(s.corrects_entry_id,'')::bigint, nullif(s.actor_id,'')::uuid, s.created_at::timestamptz
+				from mig2.stg_ledger s
+				where s.upload_id = $1
+				  and s.points::int <> 0
+				  and s.corrects_entry_id <> ''
+				  and exists (select 1 from students l where l.id = s.student_id::uuid)
+				  and (s.campaign_id = '' or exists (select 1 from campaigns l where l.id = s.campaign_id::bigint))
+				  and (s.course_id = '' or exists (select 1 from courses l where l.id = s.course_id::bigint))
+				  and (s.session_id = '' or exists (select 1 from attendance_sessions l where l.id = s.session_id::bigint))
+				  and (s.reward_id = '' or exists (select 1 from rewards l where l.id = s.reward_id::bigint))
+				  and (s.redemption_id = '' or exists (select 1 from redemptions l where l.id = s.redemption_id::bigint))
+				  and (s.actor_id = '' or exists (select 1 from users l where l.id = s.actor_id::uuid))
+				  and exists (select 1 from points_ledger x where x.id = s.corrects_entry_id::bigint)
+				  and not exists (select 1 from points_ledger l where ` + ledgerTuple + ` and l.id::text <> s.id)
+				on conflict (id) do nothing`, `
+				insert into points_ledger (id, student_id, points, origin, campaign_id, course_id, session_id,
+				       reward_id, redemption_id, description, campaign_limit, corrects_entry_id, actor_id, created_at)
+				select s.id::bigint, s.student_id::uuid, s.points::int, s.origin,
+				       nullif(s.campaign_id,'')::bigint, nullif(s.course_id,'')::bigint, nullif(s.session_id,'')::bigint,
+				       nullif(s.reward_id,'')::bigint, nullif(s.redemption_id,'')::bigint, s.description,
+				       nullif(s.campaign_limit,'')::int, nullif(s.corrects_entry_id,'')::bigint, nullif(s.actor_id,'')::uuid, s.created_at::timestamptz
+				from mig2.stg_ledger s
+				where s.upload_id = $1
+				  and s.points::int <> 0
+				  and s.corrects_entry_id <> ''
+				  and exists (select 1 from students l where l.id = s.student_id::uuid)
+				  and (s.campaign_id = '' or exists (select 1 from campaigns l where l.id = s.campaign_id::bigint))
+				  and (s.course_id = '' or exists (select 1 from courses l where l.id = s.course_id::bigint))
+				  and (s.session_id = '' or exists (select 1 from attendance_sessions l where l.id = s.session_id::bigint))
+				  and (s.reward_id = '' or exists (select 1 from rewards l where l.id = s.reward_id::bigint))
+				  and (s.redemption_id = '' or exists (select 1 from redemptions l where l.id = s.redemption_id::bigint))
+				  and (s.actor_id = '' or exists (select 1 from users l where l.id = s.actor_id::uuid))
+				  and exists (select 1 from points_ledger x where x.id = s.corrects_entry_id::bigint)
+				  and not exists (select 1 from points_ledger l where ` + ledgerTuple + ` and l.id::text <> s.id)
+				on conflict (id) do nothing`, `
+				update point_balances b set balance = coalesce((select sum(points) from points_ledger where student_id = b.student_id), 0),
+				       updated_at = now()
+				where b.student_id in (select distinct student_id::uuid from mig2.stg_ledger where upload_id = $1)`, `
+				select set_config('staff.upload_id', $1::text, true)`, `
+				do $guard$ declare up uuid := current_setting('staff.upload_id')::uuid; begin
+				  if exists (
+				    select 1 from mig2.stg_ledger s
+				    where s.upload_id = up and s.origin = 'redemption' and s.redemption_id <> ''
+				    group by s.redemption_id having count(*) <> 1
+				  ) then
+				    raise exception 'linked bundle import rejected: a redemption has more than one staged spend' using errcode = 'check_violation';
+				  end if;
+				  if exists (
+				    select 1 from mig2.stg_ledger s
+				    where s.upload_id = up and s.origin = 'redemption' and s.redemption_id <> ''
+				      and not exists (select 1 from points_ledger l where l.id = s.id::bigint)
+				  ) then
+				    raise exception 'linked bundle import rejected: a staged spend did not land with its redemption; fix the bundle and re-apply' using errcode = 'check_violation';
+				  end if;
+				  if exists (
+				    select 1 from mig2.stg_ledger s
+				    where s.upload_id = up and s.corrects_entry_id <> ''
+				      and not exists (select 1 from points_ledger x where x.id = s.corrects_entry_id::bigint)
+				  ) then
+				    raise exception 'linked bundle import rejected: a correction references a missing original' using errcode = 'check_violation';
+				  end if;
+				end $guard$`}},
 	}
 }
 
 // ApplyBundle runs the apply program for one staged upload, one transaction
-// per entity (a failure in one entity is reported and does not roll back the
-// entities before it — the same partial-success contract as imports).
+// per entity — except a linked group (S09: redemptions + ledger), whose
+// statements share one transaction: a spend whose redemption cannot land
+// (or whose pair fails reconciliation) rolls the whole group back, never
+// leaving a redemption without its debit. A failure in one entity is
+// reported and does not roll back earlier entities — the same
+// partial-success contract as imports, but never inside a linked group.
 // safeOnly restricts to the sync-apply entity set (doc 09 phase 6).
 func (s *Store) ApplyBundle(ctx context.Context, uploadID uuid.UUID, watermark *time.Time, safeOnly bool) ([]ApplyEntityResult, error) {
 	out := []ApplyEntityResult{}
-	for _, st := range applyStmts() {
+	stmts := applyStmts()
+	for i := 0; i < len(stmts); {
+		st := stmts[i]
 		if safeOnly && !st.safe {
+			i++
 			continue
 		}
-		res := ApplyEntityResult{Entity: st.entity}
+		// Collect this transaction's statements: a lone entity, or a
+		// consecutive linked group sharing its group name.
+		j := i + 1
+		if st.group != "" {
+			for j < len(stmts) && stmts[j].group == st.group && (!safeOnly || stmts[j].safe) {
+				j++
+			}
+		}
+		group := stmts[i:j]
+		results := make([]ApplyEntityResult, len(group))
+		for k, gst := range group {
+			results[k] = ApplyEntityResult{Entity: gst.entity}
+		}
 		err := s.InTx(ctx, func(tx Querier) error {
-			exec := func(sql string) (pgconn.CommandTag, error) {
-				args := []any{uploadID}
-				if strings.Contains(sql, "$2") {
-					args = append(args, watermark)
+			exec := func(sql string, args ...any) (pgconn.CommandTag, error) {
+				// Statements without placeholders (the validation DO
+				// block) must receive no arguments at all.
+				if len(args) == 0 {
+					if strings.Contains(sql, "$1") {
+						args = append(args, uploadID)
+					}
+					if strings.Contains(sql, "$2") {
+						args = append(args, watermark)
+					}
 				}
 				return tx.Exec(ctx, sql, args...)
 			}
-			tag, err := exec(st.sql)
-			if err != nil {
-				return err
-			}
-			res.Applied = tag.RowsAffected()
-			for _, ex := range st.extra {
-				if _, err := exec(ex); err != nil {
+			for k, gst := range group {
+				tag, err := exec(gst.sql)
+				if err != nil {
 					return err
 				}
+				results[k].Applied = tag.RowsAffected()
+				for _, ex := range gst.extra {
+					if _, err := exec(ex); err != nil {
+						return err
+					}
+				}
 			}
-			// Sequences past preserved ids touched by this entity.
 			return nil
 		})
 		if err != nil {
-			res.Err = err.Error()
-			res.Applied = 0
+			for k := range results {
+				results[k].Err = err.Error()
+				results[k].Applied = 0
+			}
 		}
-		out = append(out, res)
-	}
-	// Advance serials past any preserved ids the successful entities landed.
+		out = append(out, results...)
+		i = j
+	} // Advance serials past any preserved ids the successful entities landed.
 	// A failure here leaves serials behind preserved ids, so the next plain
 	// insert can collide: fail the apply rather than succeed silently.
 	if err := s.InTx(ctx, func(tx Querier) error {
