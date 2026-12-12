@@ -227,16 +227,42 @@ func (r *Rewards) Deliver(ctx context.Context, ids []int64, actor domain.User) (
 	return out, nil
 }
 
-// Reject refuses a redemption. The reason is required by the data model, and the
-// design makes it a field in a sheet rather than a bare confirm.
+// Reject refuses a redemption and refunds the spend (finding 07, resolved
+// by policy decision): a rejected redemption delivered nothing, so the
+// charge is reversed through the redemption transition itself -- one
+// correction entry linked to the original spend, for the amount stored on
+// the redemption (what the student was charged), in the same transaction as
+// the status flip and its audit row. A redemption with no findable spend
+// fails closed and rolls back rather than rejecting without refunding.
+// The reason is required by the data model, and the design makes it a
+// field in a sheet rather than a bare confirm.
 func (r *Rewards) Reject(ctx context.Context, id int64, reason string, actor domain.User) error {
 	if len(reason) < 3 {
 		return errs.FieldValidation("reason", "Add a reason for rejecting this redemption.")
 	}
+	if r.ledger == nil {
+		return errs.Internal(fmt.Errorf("reject redemption %d: ledger not wired", id))
+	}
 
-	// The status flip and its audit row commit together. Auditing first (the
-	// old pool write) recorded rejections that then failed to land.
+	// Status flip, refund correction and audit row commit together.
+	// Auditing first (the old pool write) recorded rejections that then
+	// failed to land.
 	err := r.db.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
+		first, err := r.rewards.RedemptionByID(ctx, tx, id)
+		if err != nil {
+			if store.IsNotFound(err) {
+				return nil, errs.NotFound("redemption")
+			}
+			return nil, err
+		}
+		// Take the balance lock before re-reading the redemption, the
+		// same order Ledger.Refund uses, so a staff rejection and a
+		// student cancel serialise on the student's balance row and
+		// exactly one of them refunds. (Deliver takes no balance lock;
+		// the guarded status update below arbitrates against it.)
+		if _, err := r.ledger.lockBalance(ctx, tx, first.StudentID); err != nil {
+			return nil, err
+		}
 		row, err := r.rewards.RedemptionByID(ctx, tx, id)
 		if err != nil {
 			if store.IsNotFound(err) {
@@ -246,6 +272,17 @@ func (r *Rewards) Reject(ctx context.Context, id int64, reason string, actor dom
 		}
 		if !row.Status.CanReject() {
 			return nil, errs.Conflict(fmt.Sprintf("That redemption is already %s.", row.Status))
+		}
+		spendID, err := r.ledger.rewards.SpendEntryID(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		already, err := r.ledger.points.ExistsCorrectionForEntry(ctx, tx, spendID)
+		if err != nil {
+			return nil, err
+		}
+		if already {
+			return nil, errs.Conflict("That redemption has already been decided.")
 		}
 		if err := r.rewards.SetRedemptionStatus(ctx, tx, id,
 			domain.RedemptionRejected, reason, &actor.ID); err != nil {
@@ -257,7 +294,21 @@ func (r *Rewards) Reject(ctx context.Context, id int64, reason string, actor dom
 			}
 			return nil, err
 		}
-		return &store.AuditSpec{Actor: &actor.ID, Action: ActReject, Entity: "redemption", EntityID: strconv.FormatInt(id, 10), Before: map[string]any{"status": row.Status}, After: map[string]any{"status": "rejected", "reason": reason}}, nil
+		rewardID := row.RewardID
+		redemptionID := id
+		_, balance, err := r.ledger.appendAndBalance(ctx, tx, domain.LedgerEntry{
+			StudentID:       row.StudentID,
+			Points:          row.Points,
+			Origin:          domain.OriginRedemption,
+			RewardID:        &rewardID,
+			RedemptionID:    &redemptionID,
+			Description:     "Rejected: " + row.RewardName,
+			CorrectsEntryID: &spendID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActReject, Entity: "redemption", EntityID: strconv.FormatInt(id, 10), Before: map[string]any{"status": row.Status}, After: map[string]any{"status": "rejected", "reason": reason, "refunded": row.Points, "balance": balance}}, nil
 	})
 	if err != nil {
 		return errs.As(err)

@@ -18,9 +18,9 @@ func testdbOpenIntegrity(t *testing.T) *pgxpool.Pool {
 	return testdb.OpenWithMaxConns(t, 24)
 }
 
-// Finding 02 (duplicate redemption), finding 04 (generic Correct reversing a
-// spend) and finding 07 (rejection retaining points, POLICY UNRESOLVED — see
-// TestRewardsRejectRetainsPoints07Characterization). These tests run against
+// Finding 02 (duplicate redemption), finding 04 (generic Correct reversing
+// a spend) and finding 07 (rejection refunding points, RESOLVED by policy
+// decision — see TestRewardsRejectRefundsPoints07). These tests run against
 // a real Postgres (TEST_DATABASE_URL); without it testdb skips them.
 
 func integrityReward(t *testing.T, pool *pgxpool.Pool, points int32) int64 {
@@ -414,15 +414,13 @@ func TestLedgerCorrectRedemptionSpendConcurrentDecisions(t *testing.T) {
 	ledgerDrift(t, pool, fx2.studentID)
 }
 
-// Finding 07 — CHARACTERIZATION ONLY, policy UNRESOLVED.
-//
-// Rejecting a redemption currently RETAINS the spent points: the status flips
-// to rejected, no refund/correction entry is written, and the balance stays
-// debited. This test pins that CURRENT behaviour so any future refund-on-reject
-// change is a deliberate, visible decision — it does not approve the policy.
-// Do not "fix" this test by refunding on reject without a policy decision
-// (finding 07 stays open).
-func TestRewardsRejectRetainsPoints07Characterization(t *testing.T) {
+// Finding 07 — RESOLVED by policy decision (12 Dec 2026): staff rejection
+// REFUNDS the spent points. A rejected redemption delivered nothing, so the
+// charge is reversed exactly once through the redemption transition itself:
+// one correction entry linked to the original spend, for the original
+// amount, in the same transaction as the status flip. This replaces the
+// earlier characterization test that pinned points being retained.
+func TestRewardsRejectRefundsPoints07(t *testing.T) {
 	pool := testdbOpenIntegrity(t)
 	fx := newRaceFixture(t, pool, nil)
 	db := store.New(pool)
@@ -448,25 +446,162 @@ func TestRewardsRejectRetainsPoints07Characterization(t *testing.T) {
 	if got := integrityRedemptionStatus(t, pool, *spent.RedemptionID); got != "rejected" {
 		t.Fatalf("status after reject: got %q, want rejected", got)
 	}
-	// 07 characterization: points are RETAINED by the house on rejection today.
-	if got := ledgerBalance(t, pool, fx.studentID); got != 40 {
-		t.Fatalf("balance after reject (07 characterization): got %d, want 40 (points retained, no refund)", got)
+	if got := ledgerBalance(t, pool, fx.studentID); got != 100 {
+		t.Fatalf("balance after reject: got %d, want 100 (full refund)", got)
 	}
 	if got := integrityCount(t, pool,
-		`select count(*) from points_ledger where student_id = $1`, fx.studentID); got != ledgerBefore {
-		t.Fatalf("ledger rows after reject (07 characterization): got %d, want %d (no refund entry)", got, ledgerBefore)
+		`select count(*) from points_ledger where student_id = $1`, fx.studentID); got != ledgerBefore+1 {
+		t.Fatalf("ledger rows after reject: got %d, want %d (exactly one refund entry)", got, ledgerBefore+1)
+	}
+	if got := integrityCount(t, pool,
+		`select count(*) from points_ledger where student_id = $1 and corrects_entry_id = $2 and points = 60`,
+		fx.studentID, spent.EntryID); got != 1 {
+		t.Fatalf("refund corrections of the spend: got %d, want exactly 1 of +60", got)
+	}
+	ledgerDrift(t, pool, fx.studentID)
+
+	wantConflict(t, rewardsSvc.Reject(ctx, *spent.RedemptionID, "reject again", fx.actor), "second Reject")
+	if got := ledgerBalance(t, pool, fx.studentID); got != 100 {
+		t.Fatalf("balance after second reject: got %d, want 100 (no double refund)", got)
 	}
 	if got := integrityCount(t, pool,
 		`select count(*) from points_ledger where student_id = $1 and corrects_entry_id = $2`,
-		fx.studentID, spent.EntryID); got != 0 {
-		t.Fatalf("corrections of the spend after reject: got %d, want 0 (07 characterization)", got)
+		fx.studentID, spent.EntryID); got != 1 {
+		t.Fatalf("corrections after second reject: got %d, want still 1", got)
 	}
-	// Generic Correct must not become the backdoor refund for a rejection
-	// (finding 04): it stays refused and the retained balance is unchanged.
+
 	_, err = ledger.Correct(ctx, spent.EntryID, "refund rejected spend", fx.actor)
 	wantConflict(t, err, "Correct(spend) after reject")
+	if got := ledgerBalance(t, pool, fx.studentID); got != 100 {
+		t.Fatalf("balance after refused Correct post-reject: got %d, want 100", got)
+	}
+
+	again, err := ledger.Spend(ctx, fx.studentID, rewardID)
+	if err != nil {
+		t.Fatalf("re-spend after reject: %v", err)
+	}
+	if again.RedemptionID == nil || *again.RedemptionID == *spent.RedemptionID {
+		t.Fatalf("re-spend: want a fresh redemption, got %v", again.RedemptionID)
+	}
 	if got := ledgerBalance(t, pool, fx.studentID); got != 40 {
-		t.Fatalf("balance after refused Correct post-reject: got %d, want 40 (07 characterization)", got)
+		t.Fatalf("balance after re-spend: got %d, want 40", got)
 	}
 	ledgerDrift(t, pool, fx.studentID)
+}
+
+// Finding 07 (concurrent decisions): exactly one terminal decision wins.
+// Reject racing the student's cancel (Refund) refunds exactly once under
+// either winner's status. Reject racing Deliver lands in exactly one of
+// {rejected+refunded, delivered+debited} — never both, never neither.
+func TestRewardsRejectConcurrentDecisions07(t *testing.T) {
+	pool := testdbOpenIntegrity(t)
+	ctx := context.Background()
+
+	fx := newRaceFixture(t, pool, nil)
+	db := store.New(pool)
+	ledger := testLedger(db, nil)
+	rewardsSvc := NewRewards(db, db.Rewards(), ledger)
+	seedLedgerBalance(t, pool, fx.studentID, 200, fx.actor.ID)
+	rewardID := integrityReward(t, pool, 60)
+	spent, err := ledger.Spend(ctx, fx.studentID, rewardID)
+	if err != nil {
+		t.Fatalf("spend: %v", err)
+	}
+	var wg sync.WaitGroup
+	var rejectErr, refundErr error
+	start := make(chan struct{})
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		rejectErr = rewardsSvc.Reject(ctx, *spent.RedemptionID, "race reject", fx.actor)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		_, refundErr = ledger.Refund(ctx, fx.studentID, *spent.RedemptionID)
+	}()
+	close(start)
+	wg.Wait()
+	wins := 0
+	if rejectErr == nil {
+		wins++
+	}
+	if refundErr == nil {
+		wins++
+	}
+	if wins != 1 {
+		t.Fatalf("Reject-vs-Refund race: %d winners (rejectErr=%v refundErr=%v), want exactly 1", wins, rejectErr, refundErr)
+	}
+	if got := ledgerBalance(t, pool, fx.studentID); got != 200 {
+		t.Fatalf("balance after Reject-vs-Refund race: got %d, want 200 (refunded exactly once)", got)
+	}
+	if got := integrityCount(t, pool,
+		`select count(*) from points_ledger where student_id = $1 and corrects_entry_id = $2`,
+		fx.studentID, spent.EntryID); got != 1 {
+		t.Fatalf("corrections after Reject-vs-Refund race: got %d, want exactly 1", got)
+	}
+	status := integrityRedemptionStatus(t, pool, *spent.RedemptionID)
+	if rejectErr == nil && status != "rejected" {
+		t.Fatalf("Reject won but status = %q, want rejected", status)
+	}
+	if refundErr == nil && status != "cancelled" {
+		t.Fatalf("Refund won but status = %q, want cancelled", status)
+	}
+	ledgerDrift(t, pool, fx.studentID)
+
+	fx2 := newRaceFixture(t, pool, nil)
+	db2 := store.New(pool)
+	ledger2 := testLedger(db2, nil)
+	rewardsSvc2 := NewRewards(db2, db2.Rewards(), ledger2)
+	seedLedgerBalance(t, pool, fx2.studentID, 200, fx2.actor.ID)
+	rewardID2 := integrityReward(t, pool, 60)
+	spent2, err := ledger2.Spend(ctx, fx2.studentID, rewardID2)
+	if err != nil {
+		t.Fatalf("spend2: %v", err)
+	}
+	var rejectErr2, deliverErr error
+	var deliverDone int
+	start2 := make(chan struct{})
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start2
+		rejectErr2 = rewardsSvc2.Reject(ctx, *spent2.RedemptionID, "race reject", fx2.actor)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start2
+		out, err := rewardsSvc2.Deliver(ctx, []int64{*spent2.RedemptionID}, fx2.actor)
+		deliverErr = err
+		deliverDone = len(out.Done)
+	}()
+	close(start2)
+	wg.Wait()
+	if deliverErr != nil {
+		t.Fatalf("concurrent Deliver: %v", deliverErr)
+	}
+	wins = deliverDone
+	if rejectErr2 == nil {
+		wins++
+	}
+	if wins != 1 {
+		t.Fatalf("Reject-vs-Deliver race: %d winners (rejectErr=%v deliverDone=%d), want exactly 1", wins, rejectErr2, deliverDone)
+	}
+	status2 := integrityRedemptionStatus(t, pool, *spent2.RedemptionID)
+	corrections := integrityCount(t, pool,
+		`select count(*) from points_ledger where student_id = $1 and corrects_entry_id = $2`,
+		fx2.studentID, spent2.EntryID)
+	balance2 := ledgerBalance(t, pool, fx2.studentID)
+	switch {
+	case rejectErr2 == nil:
+		if status2 != "rejected" || balance2 != 200 || corrections != 1 {
+			t.Fatalf("Reject won: status=%q balance=%d corrections=%d, want rejected/200/1", status2, balance2, corrections)
+		}
+	default:
+		if status2 != "delivered" || balance2 != 140 || corrections != 0 {
+			t.Fatalf("Deliver won: status=%q balance=%d corrections=%d, want delivered/140/0", status2, balance2, corrections)
+		}
+	}
+	ledgerDrift(t, pool, fx2.studentID)
 }
