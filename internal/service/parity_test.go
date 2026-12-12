@@ -137,7 +137,12 @@ func TestEnrollAwardsEnrollmentCampaignOnce(t *testing.T) {
 	ledgerDrift(t, pool, fx.studentID)
 }
 
-func TestClassAwardCampaignLimitIsPerClass(t *testing.T) {
+// The manual door (AwardClass) is bounded by the per-class participation
+// cap only (e9a339b): the campaign limit bounds the automatic scan award,
+// not a teacher's manual award. So with no class cap set, repeat manual
+// awards in the same class pay; once the class cap is set, the award that
+// would cross it is refused LIMIT_REACHED.
+func TestClassAwardManualDoorBoundedByClassCapOnly(t *testing.T) {
 	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
 	ledger := testLedger(store.New(pool), nil)
@@ -150,20 +155,40 @@ func TestClassAwardCampaignLimitIsPerClass(t *testing.T) {
 	if _, err := ledger.AwardClass(ctx, fx.session1, fx.studentID, 10, fx.actor); err != nil {
 		t.Fatalf("award class 1: %v", err)
 	}
-	// Same shared campaign, limit 1 — but a different class, so it must pay.
+	// Same shared campaign (limit 1) but a different class: pays.
 	if _, err := ledger.AwardClass(ctx, fx.session2, fx.studentID, 10, fx.actor); err != nil {
-		t.Fatalf("award class 2 (per-class limit): %v", err)
+		t.Fatalf("award class 2: %v", err)
 	}
-	// Same class again: the limit is spent there.
+	// Same class again: the manual door ignores the campaign limit, and no
+	// class cap is set on this course, so it pays too.
+	if _, err := ledger.AwardClass(ctx, fx.session1, fx.studentID, 10, fx.actor); err != nil {
+		t.Fatalf("second award in same class (manual door, no cap): %v", err)
+	}
+	if bal := ledgerBalance(t, pool, fx.studentID); bal != 30 {
+		t.Fatalf("balance: got %d, want 30", bal)
+	}
+
+	// The class cap is the manual door's only bound: class 1 has paid 20,
+	// so a cap of 20 refuses the next class-1 award but class 2 (paid 10)
+	// may still reach exactly 20.
+	if _, err := pool.Exec(ctx, `update courses set limit_participation_points = 20 where id = $1`, fx.courseID); err != nil {
+		t.Fatalf("set class cap: %v", err)
+	}
 	_, err := ledger.AwardClass(ctx, fx.session1, fx.studentID, 10, fx.actor)
 	if err == nil {
-		t.Fatal("second award in same class: expected refusal, got success")
+		t.Fatal("award past class cap: expected refusal, got success")
 	}
-	if code := errs.As(err).Code; code != errs.CodeAlreadyAwarded {
-		t.Fatalf("second award in same class: code %q, want %q", code, errs.CodeAlreadyAwarded)
+	if code := errs.As(err).Code; code != errs.CodeLimitReached {
+		t.Fatalf("award past class cap: code %q, want %q", code, errs.CodeLimitReached)
 	}
-	if bal := ledgerBalance(t, pool, fx.studentID); bal != 20 {
-		t.Fatalf("balance: got %d, want 20", bal)
+	if bal := ledgerBalance(t, pool, fx.studentID); bal != 30 {
+		t.Fatalf("balance after refused award: got %d, want 30", bal)
+	}
+	if _, err := ledger.AwardClass(ctx, fx.session2, fx.studentID, 10, fx.actor); err != nil {
+		t.Fatalf("award class 2 up to cap: %v", err)
+	}
+	if bal := ledgerBalance(t, pool, fx.studentID); bal != 40 {
+		t.Fatalf("balance: got %d, want 40", bal)
 	}
 	ledgerDrift(t, pool, fx.studentID)
 }
