@@ -37,6 +37,12 @@ export function LedgerRoute() {
 
   const data = ledger.data
   const monthNames = data.months
+  // S01: placeholder data from another student is never this student's
+  // identity. While the route id and the loaded record disagree (slow or
+  // failed read after navigation), exports and adjustment submits stay
+  // blocked, and the adjustment form remounts keyed by student so a draft
+  // typed for one student can never be submitted to another.
+  const identityResolved = data.student_id === studentId
 
   return (
     <section>
@@ -49,9 +55,11 @@ export function LedgerRoute() {
         <p className="text-sub text-secondary">
           <span className="num text-ink">{data.balance}</span> points
         </p>
-        <ExportLink href={`/api/v1/students/${studentId}/ledger.csv?month=${month}`}>
-          Export CSV
-        </ExportLink>
+        {identityResolved ? (
+          <ExportLink href={`/api/v1/students/${studentId}/ledger.csv?month=${month}`}>
+            Export CSV
+          </ExportLink>
+        ) : null}
       </div>
 
       <div className="mt-6 flex flex-wrap items-center gap-3">
@@ -77,7 +85,9 @@ export function LedgerRoute() {
 
       {adjusting ? (
         <AdjustForm
+          key={studentId}
           studentId={studentId}
+          blocked={!identityResolved}
           onDone={() => {
             setAdjusting(false)
             void queryClient.invalidateQueries({ queryKey: qk.ledgerPrefix(studentId) })
@@ -139,7 +149,12 @@ function LedgerRow({ entry }: { entry: LedgerEntry }) {
   )
 }
 
-function AdjustForm({ studentId, onDone }: { studentId: string; onDone: () => void }) {
+function AdjustForm({ studentId, blocked, onDone }: { studentId: string; blocked: boolean; onDone: () => void }) {
+  // The submit target is bound at mount (the parent keys this form by
+  // student, so a route change discards the draft instead of retargeting
+  // it). blocked additionally refuses every submit while identity is
+  // unresolved, however the form was reached.
+  const targetStudentId = studentId
   const [points, setPoints] = useState('')
   const [reason, setReason] = useState('')
   const [presetID, setPresetID] = useState('')
@@ -155,7 +170,7 @@ function AdjustForm({ studentId, onDone }: { studentId: string; onDone: () => vo
   )
 
   const adjust = useMutation({
-    mutationFn: () => adjustStudent(studentId, usePreset && chosenPreset ? { preset_id: chosenPreset.preset_id } : { points: Number(points), reason }),
+    mutationFn: () => adjustStudent(targetStudentId, usePreset && chosenPreset ? { preset_id: chosenPreset.preset_id } : { points: Number(points), reason }),
     onSuccess: onDone,
     onError: (err) => {
       setError(problemDetail(err, 'The adjustment failed. Try again.'))
@@ -167,6 +182,9 @@ function AdjustForm({ studentId, onDone }: { studentId: string; onDone: () => vo
       className="mt-4 rounded-lg border border-line bg-surface p-5"
       onSubmit={(event) => {
         event.preventDefault()
+        if (blocked) {
+          return
+        }
         setError(null)
         adjust.mutate()
       }}
@@ -231,7 +249,7 @@ function AdjustForm({ studentId, onDone }: { studentId: string; onDone: () => vo
           size="sm"
           pending={adjust.isPending}
           pendingLabel="Saving"
-          disabled={points === '' || reason.trim().length < 3}
+          disabled={blocked || points === '' || reason.trim().length < 3}
         >
           Save adjustment
         </Button>

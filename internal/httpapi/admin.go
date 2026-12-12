@@ -34,7 +34,10 @@ type courseDraftRequest struct {
 	// OtherCampaignIDs nil means leave the Other links alone (update);
 	// a present list, even empty, replaces them.
 	OtherCampaignIDs []int64 `json:"other_campaign_ids"`
-	ClassCount       int     `json:"class_count"`
+	// ExpectedLinkRevision (S03): absent/empty predates the stale-save
+	// check; a present stale value is refused with a conflict.
+	ExpectedLinkRevision string `json:"expected_link_revision"`
+	ClassCount           int    `json:"class_count"`
 }
 
 func (in courseDraftRequest) draft() (service.CourseDraft, error) {
@@ -60,6 +63,7 @@ func (in courseDraftRequest) draft() (service.CourseDraft, error) {
 		ClearEnrollmentCampaign: in.ClearEnrollmentCampaign,
 		ClearAttendanceCampaign: in.ClearAttendanceCampaign,
 		OtherCampaignIDs:        in.OtherCampaignIDs,
+		ExpectedLinkRevision:    in.ExpectedLinkRevision,
 		ClassCount:              in.ClassCount,
 	}
 	if in.TeacherID != nil && *in.TeacherID != "" {

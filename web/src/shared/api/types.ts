@@ -101,6 +101,7 @@ export type CourseCampaignLinks = {
   attendance_campaign_id?: number
   enrollment_campaign_id?: number
   other_campaign_ids: number[]
+  link_revision?: string
 }
 
 export type QR = {

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -23,9 +24,11 @@ type adminCoursesRepo interface {
 	UpdateCourse(ctx context.Context, q store.Querier, id int64, in store.CourseInput) error
 	SetCourseActive(ctx context.Context, q store.Querier, id int64, active bool, actorID uuid.UUID) error
 	Enroll(ctx context.Context, q store.Querier, courseID int64, studentIDs []uuid.UUID, actorID uuid.UUID) ([]uuid.UUID, error)
-	Unenroll(ctx context.Context, courseID int64, studentID uuid.UUID) (bool, error)
+	Unenroll(ctx context.Context, q store.Querier, courseID int64, studentID uuid.UUID) (bool, error)
+	EnrollmentEpisode(ctx context.Context, q store.Querier, courseID int64, studentID uuid.UUID) (time.Time, *uuid.UUID, bool, error)
 	EnrolledStudents(ctx context.Context, courseID int64) ([]domain.Student, error)
 	CourseCampaignLinksFor(ctx context.Context, courseID int64) (store.CourseCampaignLinks, error)
+	CourseCampaignLinksForQ(ctx context.Context, q store.Querier, courseID int64) (store.CourseCampaignLinks, error)
 	CreateCampaign(ctx context.Context, q store.Querier, in store.CampaignInput) (int64, error)
 	UpdateCampaign(ctx context.Context, q store.Querier, id int64, in store.CampaignInput) error
 	Campaigns(ctx context.Context, kind string) ([]domain.Campaign, error)
@@ -60,6 +63,10 @@ type CourseDraft struct {
 	// alone; a non-nil slice, even empty, replaces them.
 	OtherCampaignIDs []int64
 	ClassCount       int
+	// ExpectedLinkRevision (update only, S03): the link revision the form
+	// loaded. When set, the update refuses to overwrite links that changed
+	// underneath it. Empty means the caller predates the check.
+	ExpectedLinkRevision string
 }
 
 // CreateCourse writes the course, its campaign links and its classes.
@@ -127,6 +134,17 @@ func (a *AdminCourses) UpdateCourse(ctx context.Context, id int64, d CourseDraft
 	}
 
 	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
+		// S03: a stale form must not silently restore old links over a
+		// newer save. Compare inside the transaction, before any write.
+		if d.ExpectedLinkRevision != "" {
+			current, err := a.repo.CourseCampaignLinksForQ(ctx, tx, id)
+			if err != nil {
+				return nil, err
+			}
+			if linkRevision(current.AttendanceID, current.EnrollmentID, current.OtherIDs) != d.ExpectedLinkRevision {
+				return nil, errs.Conflict("These campaign links changed since you opened the form. Reload and try again.")
+			}
+		}
 		if err := a.repo.UpdateCourse(ctx, tx, id, in); err != nil {
 			if store.IsNotFound(err) {
 				return nil, errs.NotFound("course")
@@ -221,7 +239,17 @@ func (a *AdminCourses) Enroll(ctx context.Context, courseID int64, studentIDs []
 	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		var err error
 		addedIDs, err = a.repo.Enroll(ctx, tx, courseID, studentIDs, actor.ID)
-		return nil, err
+		if err != nil {
+			return nil, err
+		}
+		// S15: one audit row per student who actually joined, committed
+		// with the enrolment itself. A replay adds nobody and audits nobody.
+		for _, sid := range addedIDs {
+			if err := store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActEnrollAdd, Entity: "enrollment", EntityID: sid.String(), After: map[string]any{"course_id": courseID, "student_id": sid.String(), "change": "added"}}); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
 	})
 	if err != nil {
 		if store.IsForeignKeyViolation(err) {
@@ -268,13 +296,40 @@ func (a *AdminCourses) Enroll(ctx context.Context, courseID int64, studentIDs []
 	return out, nil
 }
 
-// Unenroll removes one student.
+// Unenroll removes one student and audits the removal in the same
+// transaction (S15): the actor, the previous enrolment episode and the
+// change commit together, and a no-op removal writes no history.
 func (a *AdminCourses) Unenroll(ctx context.Context, courseID int64, studentID uuid.UUID, actor domain.User) error {
-	ok, err := a.repo.Unenroll(ctx, courseID, studentID)
+	removed := false
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
+		enrolledAt, enrolledBy, found, err := a.repo.EnrollmentEpisode(ctx, tx, courseID, studentID)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, nil
+		}
+		ok, err := a.repo.Unenroll(ctx, tx, courseID, studentID)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, nil
+		}
+		removed = true
+		after := map[string]any{"course_id": courseID, "student_id": studentID.String(), "change": "removed", "enrolled_at": enrolledAt.Format(time.RFC3339)}
+		if enrolledBy != nil {
+			after["enrolled_by"] = enrolledBy.String()
+		}
+		if err := store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActEnrollRemove, Entity: "enrollment", EntityID: studentID.String(), After: after}); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	})
 	if err != nil {
 		return errs.Internal(err)
 	}
-	if !ok {
+	if !removed {
 		return errs.NotFound("enrolment")
 	}
 	return nil
@@ -382,7 +437,28 @@ func (a *AdminCourses) CourseCampaigns(ctx context.Context, courseID int64) (Cou
 		AttendanceID: out.AttendanceID,
 		EnrollmentID: out.EnrollmentID,
 		OtherIDs:     other,
+		LinkRevision: linkRevision(out.AttendanceID, out.EnrollmentID, other),
 	}, nil
+}
+
+// linkRevision is the stable identity of a course's whole link set (S03):
+// "-" for an absent single link, sorted comma-joined "other" ids. The
+// course form echoes the loaded revision on save and the update refuses a
+// stale one; the form computes the same string for its post-save cache.
+func linkRevision(attendance, enrollment *int64, other []int64) string {
+	id := func(p *int64) string {
+		if p == nil {
+			return "-"
+		}
+		return strconv.FormatInt(*p, 10)
+	}
+	sorted := append([]int64{}, other...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	parts := make([]string, len(sorted))
+	for i, v := range sorted {
+		parts[i] = strconv.FormatInt(v, 10)
+	}
+	return "a:" + id(attendance) + "|e:" + id(enrollment) + "|o:" + strings.Join(parts, ",")
 }
 
 // CampaignDraft is a validated point rule. It is the store's CampaignInput
@@ -411,4 +487,5 @@ type CourseCampaignLinks struct {
 	AttendanceID *int64  `json:"attendance_campaign_id,omitempty"`
 	EnrollmentID *int64  `json:"enrollment_campaign_id,omitempty"`
 	OtherIDs     []int64 `json:"other_campaign_ids"`
+	LinkRevision string  `json:"link_revision"`
 }

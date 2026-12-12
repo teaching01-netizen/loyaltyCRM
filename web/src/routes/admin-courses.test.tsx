@@ -290,3 +290,37 @@ describe('AdminCourses rows', () => {
     expect(within(second).getByRole('button', { name: /Save course/ })).not.toBeDisabled()
   })
 })
+function staffProbe(fail:boolean) {
+ let current=11
+ const {calls}=stubFetch((p,m,b)=>{
+ if(m==='PUT'){current=(b as any).attendance_campaign_id;return {status:200,body:{}}}
+ if(p==='/courses/7/campaigns')return fail?problem(500,'lookup unavailable'):{status:200,body:{attendance_campaign_id:current,enrollment_campaign_id:21,other_campaign_ids:[31]}}
+ if(p.startsWith('/courses'))return {status:200,body:{courses:[{course_id:7,name:'Staff probe',cycle_start:'2026-11-24',cycle_end:'2027-01-05',cycle_state:'in_cycle',enrolled:6,is_active:true}],total:1,truncated:false}}
+ if(p.startsWith('/campaigns'))return {status:200,body:{campaigns:[{campaign_id:11,name:'Alpha',kind:'attendance',points:10},{campaign_id:12,name:'Beta',kind:'attendance',points:20}]}}
+ return {status:200,body:{teachers:[]}}
+ })
+ const client=new QueryClient({defaultOptions:{queries:{retry:false,staleTime:30000}}})
+ render(<QueryClientProvider client={client}><MemoryRouter><AdminCoursesRoute/></MemoryRouter></QueryClientProvider>)
+ return {client,calls}
+}
+it('staff probe failed lookup',async()=>{
+ const {client,calls}=staffProbe(true)
+ fireEvent.click(await screen.findByRole('button',{name:'Edit'}))
+ const save=await screen.findByRole('button',{name:/Save course/})
+ await waitFor(()=>expect(client.getQueryState(['course-campaigns',7])?.status).toBe('error'))
+ fireEvent.click(save)
+ await new Promise(resolve=>setTimeout(resolve,60))
+ expect(calls.filter(c=>c.method==='PUT').map(c=>c.body)).toEqual([])
+})
+it('staff probe immediate reopen',async()=>{
+ const {calls}=staffProbe(false)
+ fireEvent.click(await screen.findByRole('button',{name:'Edit'}))
+ await waitFor(()=>expect(screen.getByLabelText('Attendance campaign')).toHaveValue('11'))
+ fireEvent.change(screen.getByLabelText('Attendance campaign'),{target:{value:'12'}})
+ fireEvent.click(screen.getByRole('button',{name:/Save course/}))
+ await waitFor(()=>expect(calls.find(c=>c.method==='PUT')?.body).toMatchObject({attendance_campaign_id:12}))
+ await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull())
+ fireEvent.click(await screen.findByRole('button',{name:'Edit'}))
+ await screen.findByDisplayValue(/Alpha|Beta/)
+ expect(screen.getByLabelText('Attendance campaign')).toHaveValue('12')
+})
