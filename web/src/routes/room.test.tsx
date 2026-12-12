@@ -573,4 +573,55 @@ describe('Room stream resync and second window (14)', () => {
       expect(within(win.container).getByRole('button', { name: 'Mark Ben Boon present manually' })).toBeInTheDocument()
     }
   })
+
+  // S08: the first open may skip the refetch (the room query just
+  // mounted), but every reconnect -- even one landing inside the old
+  // 3s throttle window -- must always refetch authoritative state, so
+  // a server restart whose fresh ids merely look continuous (published
+  // exactly lastID events) still converges.
+  it('first open skips refetch, but every rapid reconnect always refetches', async () => {
+    let server = makeRoom()
+    const { calls } = stubServerRoom(() => server)
+    const { client } = renderRoom()
+
+    await screen.findByRole('button', { name: 'Award points to Ben Boon' })
+    const source = await streamInstance()
+    const initialGETs = roomGETs(calls)
+
+    act(() => {
+      source.emitOpen()
+    })
+    expect(await screen.findByText('Live')).toBeInTheDocument()
+    // Flush any fetch a first-open refetch would have fired.
+    await act(async () => {})
+    expect(roomGETs(calls)).toBe(initialGETs)
+
+    // The server moves while the stream is down, then the stream
+    // reconnects immediately -- milliseconds later, deep inside where
+    // a 3s throttle would have suppressed the refetch.
+    act(() => {
+      source.emitError()
+    })
+    server = structuredClone(server)
+    server.session.checked_in = 2
+    server.roster[1]!.checked_in = true
+    server.roster[1]!.checkin_source = 'qr'
+
+    act(() => {
+      source.emitOpen()
+    })
+    await waitFor(() => expect(cachedRoom(client)?.session.checked_in).toBe(2))
+    expect(roomGETs(calls)).toBeGreaterThan(initialGETs)
+    expect(cachedRoom(client)?.roster.find((e) => e.student_id === 'stu-2')?.checked_in).toBe(true)
+
+    // A further reconnect right away refetches again: no throttle.
+    const getsAfterReconnect = roomGETs(calls)
+    act(() => {
+      source.emitError()
+    })
+    act(() => {
+      source.emitOpen()
+    })
+    await waitFor(() => expect(roomGETs(calls)).toBeGreaterThan(getsAfterReconnect))
+  })
 });

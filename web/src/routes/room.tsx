@@ -807,17 +807,26 @@ function useRoomStream(sessionId: number, enabled: boolean) {
     // Either way the stream is not open: mark it down so the chip stops
     // claiming "Live" and the room query polls every 10s until onopen
     // marks it live again and polling stops.
-    let lastOpenRefetch = 0
+    // S08 restart continuity: the server cannot prove continuity when a
+    // fresh hub has published exactly the client's lastID events (the
+    // ids look exactly like being caught up), so a reconnect may be
+    // handed a stream that silently skipped the restart gap. The
+    // mitigation lives here: the FIRST open may skip the refetch -- the
+    // room query mounted with this stream and already holds fresh
+    // server state -- but every subsequent open is a reconnect and must
+    // ALWAYS invalidate the room query, with no time throttle. A 3s
+    // suppression window let a fast flap (error, reopen within 3s)
+    // keep patching from a stale cache indefinitely across flaps.
+    // Residual ambiguity remains between the refetch's own start and
+    // the reconnect: events in that sliver rely on the stream's replay
+    // and the 30s reconciliation poll, which is why both exist.
+    let hasOpened = false
     const markOpen = () => {
       setStreamOpen(true)
-      // S08: every (re)open refetches authoritative room state, so an
-      // event missed in the gap (reused id, restart) converges instead of
-      // patching from a stale cache. Throttled so a flapping connection
-      // cannot storm the room endpoint.
-      const now = Date.now()
-      if (now - lastOpenRefetch >= 3000) {
-        lastOpenRefetch = now
+      if (hasOpened) {
         void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
+      } else {
+        hasOpened = true
       }
     }
     const markDown = () => setStreamOpen(false)
