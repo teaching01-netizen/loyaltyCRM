@@ -100,7 +100,7 @@ func TestReproRedemptionDeliverVsRefundRace(t *testing.T) {
 
 	deliverCh := make(chan BulkResult, 1)
 	go func() {
-		res, _ := rewardsSvc.Deliver(ctx, []int64{redemptionID}, fx.actor)
+		res, _ := rewardsSvc.Deliver(ctx, []int64{redemptionID}, fx.actor, uuid.New())
 		deliverCh <- res
 	}()
 	waitBlocked(2)

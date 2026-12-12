@@ -247,8 +247,31 @@ type MovementRow struct {
 // earlier row — the global screen's Yes/No filter, made a column here so the
 // CSV and the screen can never disagree about it.
 func (r *Points) Movement(ctx context.Context, f MovementFilter) ([]MovementRow, error) {
-	if f.Limit <= 0 || f.Limit > 500 {
+	if f.Limit <= 0 {
 		f.Limit = 100
+	}
+	if f.Limit > 10000 {
+		f.Limit = 10000
+	}
+	// S16: AfterID is the public numeric cursor (the last row's id). It is
+	// resolved to that row's immutable (created_at, id) pair, independent
+	// of the mutable filters, and paging compares the whole tuple —
+	// filtering by id alone skips rows whenever id order and timestamp
+	// order disagree (backfilled rows ordered 10, 4, 8 by time).
+	var cursorCreatedAt *time.Time
+	var cursorID *int64
+	if f.AfterID != nil {
+		var createdAt time.Time
+		err := r.db.QueryRow(ctx, `select created_at from points_ledger where id = $1`, *f.AfterID).Scan(&createdAt)
+		if IsNotFound(err) {
+			return nil, ErrInvalidCursor
+		}
+		if err != nil {
+			return nil, err
+		}
+		cursorCreatedAt = &createdAt
+		id := *f.AfterID
+		cursorID = &id
 	}
 	rows, err := r.db.Query(ctx, `
 		select l.id, l.student_id, s.wcode, s.full_name, l.points, l.origin,
@@ -273,10 +296,10 @@ func (r *Points) Movement(ctx context.Context, f MovementFilter) ([]MovementRow,
 		  and ($4::timestamptz is null or l.created_at >= $4)
 		  and ($5::timestamptz is null or l.created_at < $5)
 		  and ($6::boolean is null or ((l.corrects_entry_id is not null or l.origin = 'adjustment') = $6))
-		  and ($7::bigint is null or l.id < $7)
+		  and ($7::timestamptz is null or (l.created_at, l.id) < ($7::timestamptz, $8::bigint))
 		order by l.created_at desc, l.id desc
-		limit $8`,
-		f.StudentQuery, f.CampaignID, f.CourseID, f.From, f.To, f.Adjusted, f.AfterID, f.Limit)
+		limit $9`,
+		f.StudentQuery, f.CampaignID, f.CourseID, f.From, f.To, f.Adjusted, cursorCreatedAt, cursorID, f.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -308,8 +331,11 @@ func (r *Points) Movement(ctx context.Context, f MovementFilter) ([]MovementRow,
 // Balances returns students with their cached balance, for the balances list.
 // The balance is the cache column, which the reconcile command keeps honest.
 func (r *Points) Balances(ctx context.Context, q string, limit int) ([]domain.Student, error) {
-	if limit <= 0 || limit > 500 {
+	if limit <= 0 {
 		limit = 100
+	}
+	if limit > 10000 {
+		limit = 10000
 	}
 	rows, err := r.db.Query(ctx, `
 		select `+studentColumns+`,

@@ -30,8 +30,9 @@ export function RoomRoute() {
     staleTime: 5_000,
     // While the stream is down (connecting, reconnecting or closed) the
     // roster would otherwise freeze, so poll slowly until it reopens.
-    // A healthy stream disables polling outright: no refetch chatter.
-    refetchInterval: streamOpen ? false : 10_000,
+    // A healthy stream patches from events; a slow 30s reconciliation
+    // read still runs so a missed event converges (S08). Down: poll 10s.
+    refetchInterval: streamOpen ? 30_000 : 10_000,
   })
 
   const queryClient = useQueryClient()
@@ -806,7 +807,28 @@ function useRoomStream(sessionId: number, enabled: boolean) {
     // Either way the stream is not open: mark it down so the chip stops
     // claiming "Live" and the room query polls every 10s until onopen
     // marks it live again and polling stops.
-    const markOpen = () => setStreamOpen(true)
+    // S08 restart continuity: the server cannot prove continuity when a
+    // fresh hub has published exactly the client's lastID events (the
+    // ids look exactly like being caught up), so a reconnect may be
+    // handed a stream that silently skipped the restart gap. The
+    // mitigation lives here: the FIRST open may skip the refetch -- the
+    // room query mounted with this stream and already holds fresh
+    // server state -- but every subsequent open is a reconnect and must
+    // ALWAYS invalidate the room query, with no time throttle. A 3s
+    // suppression window let a fast flap (error, reopen within 3s)
+    // keep patching from a stale cache indefinitely across flaps.
+    // Residual ambiguity remains between the refetch's own start and
+    // the reconnect: events in that sliver rely on the stream's replay
+    // and the 30s reconciliation poll, which is why both exist.
+    let hasOpened = false
+    const markOpen = () => {
+      setStreamOpen(true)
+      if (hasOpened) {
+        void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
+      } else {
+        hasOpened = true
+      }
+    }
     const markDown = () => setStreamOpen(false)
     source.onopen = markOpen
     source.onerror = () => {

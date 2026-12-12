@@ -24,6 +24,8 @@ const (
 	ActReject             = "redemption.reject"
 	ActRedeem             = "redemption.redeem"
 	ActCancel             = "redemption.cancel"
+	ActEnrollAdd          = "enrollment.add"
+	ActEnrollRemove       = "enrollment.remove"
 	ActCourseCreate       = "course.create"
 	ActCourseUpdate       = "course.update"
 	ActCourseArchive      = "course.archive"

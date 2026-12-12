@@ -25,11 +25,15 @@ type adminStaffRepo interface {
 	SetStaffActive(ctx context.Context, q store.Querier, id uuid.UUID, active bool) error
 	SetStaffRole(ctx context.Context, q store.Querier, id uuid.UUID, roleID int64) error
 	RoleByID(ctx context.Context, id int64) (domain.Role, error)
+	// Transaction-scoped role reads (S14): before-image, checks and write
+	// share the audited transaction and never a second pool connection.
+	RoleByIDQ(ctx context.Context, q store.Querier, id int64, forUpdate bool) (domain.Role, error)
+	RoleUserCountQ(ctx context.Context, q store.Querier, id int64) (int, error)
+	AdministratorRoleCountQ(ctx context.Context, q store.Querier) (int, error)
+	LockRolesAdmin(ctx context.Context, q store.Querier) error
 	SetRolePermissions(ctx context.Context, q store.Querier, id int64, permissions []string) error
 	CreateRole(ctx context.Context, q store.Querier, name string, permissions []string) (int64, error)
 	DeleteRole(ctx context.Context, q store.Querier, id int64) error
-	RoleUserCount(ctx context.Context, id int64) (int, error)
-	AdministratorRoleCount(ctx context.Context) (int, error)
 	SetStaffPassword(ctx context.Context, q store.Querier, id uuid.UUID, hash string) error
 	StaffSessions(ctx context.Context, userID uuid.UUID) ([]store.Session, error)
 	RevokeSession(ctx context.Context, userID uuid.UUID, sessionID string) (bool, error)
@@ -187,28 +191,21 @@ func (a *AdminStaff) SetRolePermissions(ctx context.Context, id int64, permissio
 		return domain.Role{}, errs.FieldValidation(verr.Field, verr.Message)
 	}
 
-	before, err := a.repo.RoleByID(ctx, id)
-	if err != nil {
-		if store.IsNotFound(err) {
-			return domain.Role{}, errs.NotFound("role")
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
+		// S14: lock, read the before-image, validate and write all inside
+		// this transaction — one pool connection, no stale before-image.
+		if err := a.repo.LockRolesAdmin(ctx, tx); err != nil {
+			return nil, err
 		}
-		return domain.Role{}, errs.Internal(err)
-	}
-
-	// The administrator role keeps its own permission: a role that cannot edit
-	// roles locks everyone out of the screen that grants it.
-	if before.Name == "Administrator" && !seen[domain.PermRolePermission] {
-		return domain.Role{}, errs.FieldValidation("permissions",
-			"An administrator keeps the role permission, or nobody can change roles again.")
-	}
-
-	err = a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
-		// The spec's Before is read inside the closure, just before the
-		// write it describes (RoleByID reads committed state; the write
-		// below is the first change in this transaction).
-		beforeNow, err := a.repo.RoleByID(ctx, id)
+		beforeNow, err := a.repo.RoleByIDQ(ctx, tx, id, true)
 		if err != nil {
 			return nil, err
+		}
+		// The administrator role keeps its own permission: a role that cannot edit
+		// roles locks everyone out of the screen that grants it.
+		if beforeNow.Name == "Administrator" && !seen[domain.PermRolePermission] {
+			return nil, errs.FieldValidation("permissions",
+				"An administrator keeps the role permission, or nobody can change roles again.")
 		}
 		if err := a.repo.SetRolePermissions(ctx, tx, id, flags); err != nil {
 			return nil, err
@@ -219,7 +216,7 @@ func (a *AdminStaff) SetRolePermissions(ctx context.Context, id int64, permissio
 		if store.IsNotFound(err) {
 			return domain.Role{}, errs.NotFound("role")
 		}
-		return domain.Role{}, errs.Internal(err)
+		return domain.Role{}, errs.As(err)
 	}
 
 	return a.repo.RoleByID(ctx, id)
@@ -258,33 +255,31 @@ func (a *AdminStaff) CreateRole(ctx context.Context, name string, permissions []
 // role cannot go: deleting it would strand the system without anyone able
 // to administer it, which is exactly the lockout SetRolePermissions refuses.
 func (a *AdminStaff) DeleteRole(ctx context.Context, id int64, actor domain.User) error {
-	before, err := a.repo.RoleByID(ctx, id)
-	if err != nil {
-		if store.IsNotFound(err) {
-			return errs.NotFound("role")
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
+		// S14: every check reads through this transaction (never the pool),
+		// serialized with other role writes by the advisory lock.
+		if err := a.repo.LockRolesAdmin(ctx, tx); err != nil {
+			return nil, err
 		}
-		return errs.Internal(err)
-	}
-	inUse, err := a.repo.RoleUserCount(ctx, id)
-	if err != nil {
-		return errs.Internal(err)
-	}
-	if inUse > 0 {
-		return errs.Conflict("That role is still assigned to accounts. Reassign them first.")
-	}
-	if before.Has(domain.PermAdministrator) {
-		count, err := a.repo.AdministratorRoleCount(ctx)
-		if err != nil {
-			return errs.Internal(err)
-		}
-		if count <= 1 {
-			return errs.Conflict("That is the last administrator role. Create another administrator role first.")
-		}
-	}
-	err = a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
-		beforeNow, err := a.repo.RoleByID(ctx, id)
+		beforeNow, err := a.repo.RoleByIDQ(ctx, tx, id, true)
 		if err != nil {
 			return nil, err
+		}
+		inUse, err := a.repo.RoleUserCountQ(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		if inUse > 0 {
+			return nil, errs.Conflict("That role is still assigned to accounts. Reassign them first.")
+		}
+		if beforeNow.Has(domain.PermAdministrator) {
+			count, err := a.repo.AdministratorRoleCountQ(ctx, tx)
+			if err != nil {
+				return nil, err
+			}
+			if count <= 1 {
+				return nil, errs.Conflict("That is the last administrator role. Create another administrator role first.")
+			}
 		}
 		if err := a.repo.DeleteRole(ctx, tx, id); err != nil {
 			return nil, err
@@ -295,7 +290,7 @@ func (a *AdminStaff) DeleteRole(ctx context.Context, id int64, actor domain.User
 		if store.IsNotFound(err) {
 			return errs.NotFound("role")
 		}
-		return errs.Internal(err)
+		return errs.As(err)
 	}
 	return nil
 }

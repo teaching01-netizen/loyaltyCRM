@@ -40,7 +40,7 @@ func TestCourseCampaignsOtherIDsNeverNil(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal links: %v", err)
 	}
-	want := `{"attendance_campaign_id":1,"enrollment_campaign_id":2,"other_campaign_ids":[]}`
+	want := `{"attendance_campaign_id":1,"enrollment_campaign_id":2,"other_campaign_ids":[],"link_revision":"a:1|e:2|o:"}`
 	if string(raw) != want {
 		t.Fatalf("links wire:\n got %s\nwant %s", raw, want)
 	}

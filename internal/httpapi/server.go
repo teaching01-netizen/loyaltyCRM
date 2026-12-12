@@ -88,7 +88,7 @@ type absencesSvc interface {
 type pointsSvc interface {
 	Movement(ctx context.Context, f service.MovementFilter) ([]service.MovementView, error)
 	CampaignRecipients(ctx context.Context, campaignID int64, afterID *int64, limit int) ([]service.MovementView, error)
-	BulkAdjustByPreset(ctx context.Context, presetID int64, wcodes []string, actor domain.User) (service.BulkAdjustResult, error)
+	BulkAdjustByPreset(ctx context.Context, presetID int64, wcodes []string, actor domain.User, operationID uuid.UUID) (service.BulkAdjustResult, error)
 	Balances(ctx context.Context, query string, limit int) ([]domain.Student, error)
 	Presets(ctx context.Context) ([]service.PresetView, error)
 	CreatePreset(ctx context.Context, reason string, points int32, actor domain.User) (service.PresetView, error)
@@ -101,7 +101,7 @@ type rewardsSvc interface {
 	List(ctx context.Context, query string, limit int) ([]service.RewardView, error)
 	Queue(ctx context.Context, f service.QueueFilter) ([]service.QueueRow, error)
 	ExportQueue(ctx context.Context, f service.QueueFilter) ([]service.QueueRow, error)
-	Deliver(ctx context.Context, ids []int64, actor domain.User) (service.BulkResult, error)
+	Deliver(ctx context.Context, ids []int64, actor domain.User, operationID uuid.UUID) (service.BulkResult, error)
 	Reject(ctx context.Context, id int64, reason string, actor domain.User) error
 }
 
@@ -262,7 +262,6 @@ func (s *Server) Router() http.Handler {
 	r.Use(requestID)
 	r.Use(chimw.Recoverer)
 	r.Use(requestLogger(s.Log))
-	r.Use(requestDeadline)
 	r.Use(chimw.Compress(5))
 
 	// Health, unauthenticated and outside the timeout.

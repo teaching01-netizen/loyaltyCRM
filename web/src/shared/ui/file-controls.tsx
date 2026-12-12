@@ -76,6 +76,11 @@ export function ImportButton({
             : 'Every row landed.'
         }
       >
+        {result && result.enrolled !== undefined ? (
+          <p className="mt-4 text-sub text-secondary">
+            Enrolled {result.enrolled} · awarded {result.awarded ?? 0} · award refused {result.award_refused ?? 0}
+          </p>
+        ) : null}
         {result && result.failures.length > 0 ? (
           <ul className="mt-4 max-h-64 list-none space-y-2 overflow-y-auto">
             {result.failures.map((f) => (

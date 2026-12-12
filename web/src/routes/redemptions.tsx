@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   type InfiniteData,
   keepPreviousData,
@@ -9,7 +9,7 @@ import {
 } from '@tanstack/react-query'
 import { textLinkClass } from '../shared/ui/link'
 import * as Dialog from '@radix-ui/react-dialog'
-import { problemDetail, ProblemError } from '../shared/api/client'
+import { ProblemError } from '../shared/api/client'
 import { deliverRedemptions, listRedemptions, listRewards, rejectRedemption } from '../shared/api/ops/rewards'
 import { meQuery } from '../shared/api/ops/session'
 import { qk } from '../shared/api/keys'
@@ -33,6 +33,12 @@ const FILTERS: { value: RedemptionStatus; label: string }[] = [
 const MIN_REASON = 4
 
 const PAGE_SIZE = 50
+
+// S13: a whole-request failure leaves the outcome unknown — some rows may
+// already be committed beside the ones that were not. Never claim nothing
+// changed; reload the queue and confirm each row before handing over again.
+const UNKNOWN_OUTCOME =
+  'Delivery outcome unknown. Reloading the queue — confirm each row before handing over again.'
 
 type BulkResult = { done: string[]; failed: BulkFailure[] }
 type BulkJob = {
@@ -82,20 +88,21 @@ export function RedemptionsRoute() {
   })
 
 
-  // Optimistic for the bulk action only, with a revert on a whole-request
-  // failure. Rows that the server refuses come back on the refetch, with the
-  // reason under them and their selection kept.
+  // Optimistic for the bulk action only. The optimistic removal stands
+  // until the settled refetch, even on a whole-request failure: the server
+  // may have committed some rows, so restoring the snapshot would invite a
+  // second handover of rows already delivered. The refetch is the truth —
+  // committed rows vanish, rows that never landed come back selectable
+  // (the selection is left exactly where it was), with their reason under
+  // them when the server reported one per row.
   const bulk = useMutation({
     mutationFn: (job: BulkJob) => job.run(job.ids),
     onMutate: async (job) => {
       await queryClient.cancelQueries({ queryKey: key })
-      const snapshot = queryClient.getQueryData<InfiniteData<RedemptionsPage>>(key)
       queryClient.setQueryData<InfiniteData<RedemptionsPage>>(key, (old) => without(old, job.ids))
-      return { snapshot }
     },
-    onError: (error, _job, context) => {
-      queryClient.setQueryData(key, context?.snapshot)
-      setNotice(problemDetail(error, 'Nothing changed. Try again.'))
+    onError: () => {
+      setNotice(UNKNOWN_OUTCOME)
     },
     onSuccess: (result, job) => {
       setDeliverOpen(false)
@@ -150,6 +157,27 @@ export function RedemptionsRoute() {
     )
   }
 
+  // S13: one operation id per intentional delivery batch. Kept while any
+  // row is UNRESOLVED (or the request fails) so the retry replays receipts
+  // instead of prompting a second handover; cleared once every row is
+  // confirmed, so the next batch is a new action.
+  const operationRef = useRef<{ key: string; id: string } | null>(null)
+  function operationIdFor(list: number[]): string {
+    const key = [...list].sort((a, b) => a - b).join(',')
+    if (!operationRef.current || operationRef.current.key !== key) {
+      const id =
+        typeof crypto !== 'undefined' && 'randomUUID' in crypto
+          ? crypto.randomUUID()
+          : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+              const r = (Math.random() * 16) | 0
+              const v = c === 'x' ? r : (r & 0x3) | 0x8
+              return v.toString(16)
+            })
+      operationRef.current = { key, id }
+    }
+    return operationRef.current.id
+  }
+
   function deliver() {
     setNotice(null)
     setFailures({})
@@ -157,7 +185,10 @@ export function RedemptionsRoute() {
       ids,
       verb: 'delivered',
       run: async (list) => {
-        const outcome = await deliverRedemptions(list)
+        const outcome = await deliverRedemptions(list, operationIdFor(list))
+        if (!outcome.failed.some((f) => f.code === 'UNRESOLVED')) {
+          operationRef.current = null
+        }
         return { done: outcome.delivered, failed: outcome.failed }
       },
     })
@@ -361,7 +392,7 @@ export function RedemptionsRoute() {
         }
         confirmLabel="Deliver"
         busy={bulk.isPending}
-        error={bulk.isError ? problemDetail(bulk.error, 'Nothing changed. Try again.') : null}
+        error={bulk.isError ? UNKNOWN_OUTCOME : null}
         onConfirm={deliver}
         onClose={() => setDeliverOpen(false)}
       />

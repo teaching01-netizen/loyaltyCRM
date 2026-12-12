@@ -354,16 +354,74 @@ function PresetBulkImport({
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<BulkAdjustResult | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // S04: one operation id per intentional import of one file, persisted
+  // in sessionStorage under presetId + file fingerprint
+  // (name:size:lastModified). Refresh recovery: a lost response or a
+  // page refresh mid-import keeps the id, so picking the same file again
+  // resumes the same operation instead of deducting twice. A confirmed
+  // success clears it, so the next intentional import is a new action.
+  // Errors keep it. Storage failures (private mode, quota) fall back to
+  // the in-memory ref, which still covers a same-page retry.
+  const operationRef = useRef<{ key: string; id: string } | null>(null)
+
+  function operationKeyFor(file: File): string {
+    return `points-preset-import:${presetId}:${file.name}:${file.size}:${file.lastModified}`
+  }
+
+  function operationIdFor(file: File): string {
+    const key = operationKeyFor(file)
+    try {
+      const stored = window.sessionStorage.getItem(key)
+      if (stored) {
+        operationRef.current = { key, id: stored }
+        return stored
+      }
+    } catch {
+      // sessionStorage unavailable: fall through to the in-memory ref.
+    }
+    if (!operationRef.current || operationRef.current.key !== key) {
+      const id =
+        typeof crypto !== 'undefined' && 'randomUUID' in crypto
+          ? crypto.randomUUID()
+          : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+              const r = (Math.random() * 16) | 0
+              const v = c === 'x' ? r : (r & 0x3) | 0x8
+              return v.toString(16)
+            })
+      operationRef.current = { key, id }
+      try {
+        window.sessionStorage.setItem(key, id)
+      } catch {
+        // Keep the in-memory copy only.
+      }
+    }
+    return operationRef.current.id
+  }
+
+  function clearOperation(file: File) {
+    const key = operationKeyFor(file)
+    if (operationRef.current?.key === key) operationRef.current = null
+    try {
+      window.sessionStorage.removeItem(key)
+    } catch {
+      // Nothing persisted to clear.
+    }
+  }
 
   async function onFile(file: File | undefined) {
     if (!file) return
     setBusy(true)
     setError(null)
     try {
-      const res = await importStudentsForPreset(presetId, file)
+      const res = await importStudentsForPreset(presetId, file, operationIdFor(file))
+      // Confirmed success: the operation is done, so the next import of
+      // even the same file is a new intentional action with a new id.
+      clearOperation(file)
       setResult(res)
       onDone()
     } catch (err) {
+      // Keep the persisted operation id: the outcome is unknown, and a
+      // retry with the same file must resume rather than deduct twice.
       setResult(null)
       setError(problemDetail(err, 'That import could not be applied.'))
     } finally {

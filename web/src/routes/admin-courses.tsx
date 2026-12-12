@@ -6,7 +6,7 @@ import { createCourse, getCourseCampaigns, enrollStudents, listCourses, listEnro
 import { listCampaigns } from '../shared/api/ops/campaigns'
 import { searchStudents } from '../shared/api/ops/students'
 import { qk } from '../shared/api/keys'
-import type { CourseRow, Student } from '../shared/api/types'
+import type { CourseCampaignLinks, CourseRow, Student } from '../shared/api/types'
 import { formatDate } from '../shared/format'
 import { Checkbox, ConfirmDialog, Field, FormActions, FormError, Select, TextArea, TextInput, useEntityForm } from '../shared/ui/form'
 import { Button, buttonClass } from '../shared/ui/button'
@@ -259,6 +259,14 @@ export function AdminCoursesRoute() {
   )
 }
 
+// computeLinkRevision mirrors the server's link revision format (S03):
+// "a:<id|->|e:<id|->|o:<sorted ids, comma-joined>".
+function computeLinkRevision(attendance: string, enrollment: string, other: number[]): string {
+  const single = (v: string) => (v ? v : '-')
+  const sorted = [...other].sort((x, y) => x - y).join(',')
+  return `a:${single(attendance)}|e:${single(enrollment)}|o:${sorted}`
+}
+
 function cycleLabel(state: CourseRow['cycle_state']): string {
   switch (state) {
     case 'in_cycle':
@@ -318,23 +326,50 @@ function CourseForm({
   const [classCount, setClassCount] = useState(course ? '0' : '10')
   const [active, setActive] = useState(course?.is_active ?? true)
 
-  const preselected = useRef(false)
+  // S02/S03: each link group the coordinator has deliberately changed is
+  // dirty; untouched groups are omitted from the save body entirely, and a
+  // refreshed link set re-preselects only untouched groups (never the
+  // coordinator's own edits).
+  const dirty = useRef({ attendance: false, enrollment: false, other: false })
+  const [loadedRevision, setLoadedRevision] = useState('')
   useEffect(() => {
-    if (!course || !links.data || preselected.current) {
+    if (!course || !links.data) {
       return
     }
-    preselected.current = true
-    setAttendance(links.data.attendance_campaign_id ? String(links.data.attendance_campaign_id) : '')
-    setEnrollment(links.data.enrollment_campaign_id ? String(links.data.enrollment_campaign_id) : '')
-    setOtherIDs(links.data.other_campaign_ids ?? [])
+    // S03: while any group is dirty, a refetch must not advance the
+    // loaded revision the save will send -- that would silently bless
+    // links the coordinator never loaded. Untouched groups below still
+    // take the refreshed values; only the revision stays put until the
+    // form is clean.
+    const anyDirty = dirty.current.attendance || dirty.current.enrollment || dirty.current.other
+    if (!anyDirty) {
+      setLoadedRevision(links.data.link_revision ?? '')
+    }
+    if (!dirty.current.attendance) {
+      setAttendance(links.data.attendance_campaign_id ? String(links.data.attendance_campaign_id) : '')
+    }
+    if (!dirty.current.enrollment) {
+      setEnrollment(links.data.enrollment_campaign_id ? String(links.data.enrollment_campaign_id) : '')
+    }
+    if (!dirty.current.other) {
+      setOtherIDs(links.data.other_campaign_ids ?? [])
+    }
   }, [course, links.data])
+  // A failed (or still loading) link lookup must never become a save:
+  // untouched defaults would otherwise send clear flags for both single
+  // links and an empty other list (S02).
+  const linksBlocked = !!course && (links.isPending || links.isError || !links.data)
 
   const attendanceCampaigns = campaigns.data?.campaigns.filter((c) => c.kind === 'attendance') ?? []
   const enrollmentCampaigns = campaigns.data?.campaigns.filter((c) => c.kind === 'enrollment') ?? []
 
   const { error, fields: fieldErrors, submit, pending } = useEntityForm({
     submit: async () => {
-      const body = {
+      if (course && linksBlocked) {
+        // Keyboard submit reaches here even with the button disabled.
+        throw new Error('links not loaded')
+      }
+      const base = {
         name,
         detail,
         image_url: imageUrl,
@@ -343,22 +378,54 @@ function CourseForm({
         cycle_end: end,
         is_active: active,
         limit_participation_points: limit ? Number(limit) : null,
-        enrollment_campaign_id: enrollment ? Number(enrollment) : null,
-        attendance_campaign_id: attendance ? Number(attendance) : null,
-        // On edit, None in a picker means "remove this link"; on create
-        // there is no link to remove and the flags stay off.
-        clear_enrollment_campaign: !!course && enrollment === '',
-        clear_attendance_campaign: !!course && attendance === '',
-        other_campaign_ids: otherIDs,
         class_count: Number(classCount),
       }
-      return course
-        ? updateCourse(course.course_id, body)
-        : createCourse(body)
+      if (!course) {
+        return createCourse({
+          ...base,
+          enrollment_campaign_id: enrollment ? Number(enrollment) : null,
+          attendance_campaign_id: attendance ? Number(attendance) : null,
+          clear_enrollment_campaign: false,
+          clear_attendance_campaign: false,
+          other_campaign_ids: otherIDs,
+        })
+      }
+      // Edit: send only deliberately changed link groups. On edit, None in
+      // a picker the coordinator touched means "remove this link"; an
+      // untouched group is omitted so the server keeps it (S02).
+      const body: Record<string, unknown> = { ...base }
+      if (dirty.current.enrollment) {
+        body.enrollment_campaign_id = enrollment ? Number(enrollment) : null
+        body.clear_enrollment_campaign = enrollment === ''
+      }
+      if (dirty.current.attendance) {
+        body.attendance_campaign_id = attendance ? Number(attendance) : null
+        body.clear_attendance_campaign = attendance === ''
+      }
+      if (dirty.current.other) {
+        body.other_campaign_ids = otherIDs
+      }
+      if (loadedRevision) {
+        body.expected_link_revision = loadedRevision
+      }
+      return updateCourse(course.course_id, body)
     },
     fallback: 'The course could not be saved. Try again.',
     onSuccess: (result) => {
       void queryClient.invalidateQueries({ queryKey: qk.coursesPrefix() })
+      if (course) {
+        // S03: seed the exact course-campaigns cache with what was just
+        // saved (and refetch it), so an immediate reopen preselects the
+        // saved links instead of a stale cache entry.
+        const seeded: CourseCampaignLinks = {
+          attendance_campaign_id: attendance ? Number(attendance) : undefined,
+          enrollment_campaign_id: enrollment ? Number(enrollment) : undefined,
+          other_campaign_ids: otherIDs,
+          link_revision: computeLinkRevision(attendance, enrollment, otherIDs),
+        }
+        queryClient.setQueryData(qk.courseCampaigns(course.course_id), seeded)
+        void queryClient.invalidateQueries({ queryKey: qk.courseCampaigns(course.course_id) })
+      }
       onDone()
       if (result) {
         navigate(`/admin/courses/${result.course_id}/enrol`)
@@ -438,7 +505,7 @@ function CourseForm({
 
         <Field label="Enrolment campaign" error={fieldErrors.enrollment_campaign_id}>
           {(id, invalid) => (
-            <Select id={id} invalid={invalid} value={enrollment} onChange={(e) => setEnrollment(e.target.value)}>
+            <Select id={id} invalid={invalid} value={enrollment} onChange={(e) => { dirty.current.enrollment = true; setEnrollment(e.target.value) }}>
               <option value="">None</option>
               {enrollmentCampaigns.map((c) => (
                 <option key={c.campaign_id} value={c.campaign_id}>
@@ -455,7 +522,7 @@ function CourseForm({
               id={id}
               invalid={invalid}
               value={attendance}
-              onChange={(e) => setAttendance(e.target.value)}
+              onChange={(e) => { dirty.current.attendance = true; setAttendance(e.target.value) }}
             >
               <option value="">None</option>
               {attendanceCampaigns.map((c) => (
@@ -482,13 +549,14 @@ function CourseForm({
                         <input
                           type="checkbox"
                           checked={otherIDs.includes(c.campaign_id)}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            dirty.current.other = true
                             setOtherIDs((current) =>
                               e.target.checked
                                 ? [...current, c.campaign_id]
                                 : current.filter((id) => id !== c.campaign_id),
                             )
-                          }
+                          }}
                           className="h-4 w-4 rounded-sm border border-line accent-tealdeep"
                         />
                         {c.name} · {c.points} points
@@ -540,11 +608,16 @@ function CourseForm({
       </div>
 
       <div className="mt-6 space-y-4">
+        {course && links.isError ? (
+          <p role="alert" className="text-sub text-red">
+            The current campaign links could not be loaded, so saving is paused. Close and reopen the form to retry; nothing will be changed by saving now.
+          </p>
+        ) : null}
         <FormError message={error} />
         <FormActions
           submitLabel={course ? 'Save course' : 'Create course'}
           busy={pending}
-          disabled={!!course && links.isPending}
+          disabled={linksBlocked}
           onCancel={() => {
             if (!pending) {
               onDone()

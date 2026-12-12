@@ -202,13 +202,27 @@ type Ledger struct {
 	eligibility   *Eligibility
 	pub           EventPublisher
 	now           func() time.Time
+	receipts      adjustmentReceiptStore
+}
+
+// AdjustmentKindPresetAdjust is the operation kind a bulk preset import
+// records its receipts under (S04).
+const AdjustmentKindPresetAdjust = "preset_adjust"
+
+// adjustmentReceiptStore is the receipt seam AdjustIdempotent needs; the
+// production points repository implements it, fakes may too. Nil receipts
+// fall back to the plain Adjust path.
+type adjustmentReceiptStore interface {
+	EnsureAdjustmentOperation(ctx context.Context, q store.Querier, operationID, actorID uuid.UUID, kind, hash string) (string, error)
+	AdjustmentTargetLedgerID(ctx context.Context, q store.Querier, operationID, actorID, studentID uuid.UUID, kind string) (int64, bool, error)
+	InsertAdjustmentTarget(ctx context.Context, q store.Querier, operationID, actorID, studentID uuid.UUID, kind string, ledgerID int64, points int32) error
 }
 
 // NewLedger wires the module over injected repositories and transaction
 // runner. pub may be nil where the caller publishes itself (the scan
 // check-in event belongs to the check-in, not the award).
 func NewLedger(tx txRunner, points ledgerPoints, attend ledgerAttendance, courses ledgerCourses, rewards ledgerRewards, admin ledgerAdmin, students ledgerStudents, checkins ledgerCheckIns, eligibility *Eligibility, pub EventPublisher) *Ledger {
-	return &Ledger{
+	l := &Ledger{
 		tx:          tx,
 		points:      points,
 		attend:      attend,
@@ -220,6 +234,10 @@ func NewLedger(tx txRunner, points ledgerPoints, attend ledgerAttendance, course
 		pub:         pub,
 		now:         time.Now,
 	}
+	if r, ok := points.(adjustmentReceiptStore); ok {
+		l.receipts = r
+	}
+	return l
 }
 
 // decisionErr maps a refused domain decision to the typed wire error. The
@@ -757,6 +775,85 @@ func (l *Ledger) Adjust(ctx context.Context, studentID uuid.UUID, pts int32, rea
 		return Result{}, errs.As(err)
 	}
 	return result, nil
+}
+
+// AdjustIdempotent is Adjust bound to a client operation id (S04): the
+// receipt, the audit row, the ledger entry and the balance move commit in
+// one transaction. Replaying the same operation for a student who already
+// applied returns already=true without a second effect; the same operation
+// id with a different payload hash is a conflict. Without a receipt store
+// (or a nil operation id) it is exactly Adjust.
+func (l *Ledger) AdjustIdempotent(ctx context.Context, studentID uuid.UUID, pts int32, reason string, actor domain.User, operationID uuid.UUID, opHash string) (Result, bool, error) {
+	if l.receipts == nil || operationID == uuid.Nil {
+		res, err := l.Adjust(ctx, studentID, pts, reason, actor)
+		return res, false, err
+	}
+	if pts == 0 {
+		return Result{}, false, errs.FieldValidation("points", "Points cannot be zero.")
+	}
+	if pts > domain.MaxAwardPoints || pts < -domain.MaxAwardPoints {
+		return Result{}, false, errs.FieldValidation("points", "That is more than a single adjustment allows.")
+	}
+	if len(reason) < 3 {
+		return Result{}, false, errs.FieldValidation("reason", "Add a reason. It is part of the audit trail.")
+	}
+
+	var result Result
+	already := false
+	err := l.tx.InTx(ctx, func(tx store.Querier) error {
+		existingHash, err := l.receipts.EnsureAdjustmentOperation(ctx, tx, operationID, actor.ID, AdjustmentKindPresetAdjust, opHash)
+		if err != nil {
+			return err
+		}
+		if existingHash != opHash {
+			return errs.Conflict("That operation was already used for a different request. Start a new import to apply it again.")
+		}
+		// Serialize per student BEFORE the target recheck (S04): two
+		// concurrent submissions of the same operation both pass an
+		// early exists-check, then race to insert the receipt. Taking
+		// the balance lock first makes the loser wait, and its recheck
+		// below then sees the winner's committed target and reports
+		// already-applied instead of surfacing a PK rollback error.
+		current, err := l.lockBalance(ctx, tx, studentID)
+		if err != nil {
+			return err
+		}
+		if _, found, err := l.receipts.AdjustmentTargetLedgerID(ctx, tx, operationID, actor.ID, studentID, AdjustmentKindPresetAdjust); err != nil {
+			return err
+		} else if found {
+			already = true
+			return nil
+		}
+		if current+pts < 0 {
+			return errs.FieldValidation("points",
+				fmt.Sprintf("That would take the balance below zero. The student has %d.", current))
+		}
+		entryID, balance, err := l.appendAndBalance(ctx, tx, domain.LedgerEntry{
+			StudentID:   studentID,
+			Points:      pts,
+			Origin:      domain.OriginAdjustment,
+			Description: reason,
+			ActorID:     &actor.ID,
+		})
+		if err != nil {
+			return err
+		}
+		if err := store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActAdjust, Entity: "student", EntityID: studentID.String(), Before: nil, After: map[string]any{"points": pts, "balance": balance, "operation_id": operationID.String()}}); err != nil {
+			return err
+		}
+		if err := l.receipts.InsertAdjustmentTarget(ctx, tx, operationID, actor.ID, studentID, AdjustmentKindPresetAdjust, entryID, pts); err != nil {
+			return err
+		}
+		result = Result{
+			EntryID: entryID, StudentID: studentID, Points: pts, Balance: balance,
+			Origin: domain.OriginAdjustment,
+		}
+		return nil
+	})
+	if err != nil {
+		return Result{}, false, errs.As(err)
+	}
+	return result, already, nil
 }
 
 // Redeem spends a student's points on a reward and returns the outcome

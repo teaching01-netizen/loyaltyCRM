@@ -239,26 +239,36 @@ func clientIP(r *http.Request, trustProxy bool) string {
 // disconnect), imports get longer (5,000 synchronous row transactions;
 // their batch records now survive interruption regardless), and health
 // keeps its own tighter DB ping inside the store.
+//
+// Deadlines are attached per route at registration (mount, routes.go):
+// a global middleware runs before routing, when the route pattern the
+// old policy switched on is still empty, so every handler silently
+// inherited the ordinary 30s — streams died at 30s and imports timed
+// out mid-batch (S07).
 const (
 	requestTimeout = 30 * time.Second
 	importTimeout  = 2 * time.Minute
 )
 
-func requestDeadline(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		timeout := requestTimeout
-		if rc := chi.RouteContext(r.Context()); rc != nil {
-			pattern := rc.RoutePattern()
-			switch {
-			case strings.HasSuffix(pattern, "/stream"):
-				next.ServeHTTP(w, r)
-				return
-			case strings.Contains(pattern, "/imports/"):
-				timeout = importTimeout
-			}
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), timeout)
-		defer cancel()
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
+// deadlineForPattern is the timeout policy for one registered route
+// pattern. ok=false means no request deadline (health, room streams).
+func deadlineForPattern(pattern string) (time.Duration, bool) {
+	switch {
+	case pattern == "/healthz" || pattern == "/readyz" || strings.HasSuffix(pattern, "/stream"):
+		return 0, false
+	case strings.Contains(pattern, "/imports/") || strings.HasSuffix(pattern, "/adjustments/import"):
+		return importTimeout, true
+	default:
+		return requestTimeout, true
+	}
+}
+
+func withDeadline(d time.Duration) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx, cancel := context.WithTimeout(r.Context(), d)
+			defer cancel()
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
 }

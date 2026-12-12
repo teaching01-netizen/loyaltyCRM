@@ -27,6 +27,25 @@ type ImportResult struct {
 	Total     int                 `json:"total"`
 	Succeeded int                 `json:"succeeded"`
 	Failures  []ImportFailureView `json:"failures"`
+	// Enrolment imports only (S05): enrollment success is reported apart
+	// from its award outcome, so an enrolled-but-unpaid row is never
+	// silently counted as fully done.
+	//
+	// Enrolled is the number of DISTINCT students enrolled in the course
+	// after this call: students newly added by this import plus distinct
+	// queued students who were already enrolled before it (duplicate
+	// rows for one student count once, first row wins). The award
+	// partition of those distinct students is: Awarded (paid by this
+	// call) + AlreadyPaid (paid exactly-once earlier) + AwardRefused
+	// (a campaign exists but refused them) + NoCampaign (the course has
+	// no enrolment campaign). AlreadyEnrolled is the already-enrolled
+	// part of Enrolled.
+	Enrolled        int `json:"enrolled,omitempty"`
+	Awarded         int `json:"awarded,omitempty"`
+	AwardRefused    int `json:"award_refused,omitempty"`
+	AlreadyPaid     int `json:"already_paid,omitempty"`
+	AlreadyEnrolled int `json:"already_enrolled,omitempty"`
+	NoCampaign      int `json:"no_campaign,omitempty"`
 }
 
 // Importer runs spreadsheet imports through the same service writes the
@@ -192,10 +211,30 @@ func (imp *Importer) startBatch(ctx context.Context, kind, filename string, tota
 	return id, nil
 }
 
+// importBreakdown is an enrolment import's truthful award partition
+// (S05), persisted in the batch audit row so the counts survive the
+// response even if the staff member navigates away.
+type importBreakdown struct {
+	Enrolled        int
+	Awarded         int
+	AwardRefused    int
+	AlreadyPaid     int
+	AlreadyEnrolled int
+	NoCampaign      int
+}
+
 // finishBatch closes the batch and writes its audit row together, on a
 // detached context for the reason above. interrupted marks an import the
 // request context cut short: counts then describe the partial landing.
 func (imp *Importer) finishBatch(ctx context.Context, batchID int64, kind string, total, succeeded int, failures []store.ImportFailure, interrupted bool, actor domain.User) (ImportResult, error) {
+	return imp.finishBatchBreakdown(ctx, batchID, kind, total, succeeded, failures, interrupted, actor, nil)
+}
+
+// finishBatchBreakdown is finishBatch with the enrolment breakdown (S05)
+// recorded in the audit After map and returned on the result. The counts
+// are computed by the caller BEFORE finishing, because the batch row and
+// its audit commit here, once, at the end.
+func (imp *Importer) finishBatchBreakdown(ctx context.Context, batchID int64, kind string, total, succeeded int, failures []store.ImportFailure, interrupted bool, actor domain.User, breakdown *importBreakdown) (ImportResult, error) {
 	status := "completed"
 	if interrupted {
 		status = "failed"
@@ -206,7 +245,16 @@ func (imp *Importer) finishBatch(ctx context.Context, batchID int64, kind string
 		if err := imp.imports.Finish(dctx, tx, batchID, total, succeeded, failures, status); err != nil {
 			return nil, err
 		}
-		return &store.AuditSpec{Actor: &actor.ID, Action: ActImport, Entity: "import", EntityID: strconv.FormatInt(batchID, 10), Before: nil, After: map[string]any{"kind": kind, "succeeded": succeeded, "failed": len(failures), "status": status}}, nil
+		after := map[string]any{"kind": kind, "succeeded": succeeded, "failed": len(failures), "status": status}
+		if breakdown != nil {
+			after["enrolled"] = breakdown.Enrolled
+			after["awarded"] = breakdown.Awarded
+			after["award_refused"] = breakdown.AwardRefused
+			after["already_paid"] = breakdown.AlreadyPaid
+			after["already_enrolled"] = breakdown.AlreadyEnrolled
+			after["no_campaign"] = breakdown.NoCampaign
+		}
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActImport, Entity: "import", EntityID: strconv.FormatInt(batchID, 10), Before: nil, After: after}, nil
 	})
 	if err != nil {
 		return ImportResult{}, errs.Internal(err)
@@ -215,7 +263,16 @@ func (imp *Importer) finishBatch(ctx context.Context, batchID int64, kind string
 	for _, f := range failures {
 		views = append(views, ImportFailureView{Row: f.Row, Message: f.Message})
 	}
-	return ImportResult{BatchID: batchID, Kind: kind, Total: total, Succeeded: succeeded, Failures: views}, nil
+	result := ImportResult{BatchID: batchID, Kind: kind, Total: total, Succeeded: succeeded, Failures: views}
+	if breakdown != nil {
+		result.Enrolled = breakdown.Enrolled
+		result.Awarded = breakdown.Awarded
+		result.AwardRefused = breakdown.AwardRefused
+		result.AlreadyPaid = breakdown.AlreadyPaid
+		result.AlreadyEnrolled = breakdown.AlreadyEnrolled
+		result.NoCampaign = breakdown.NoCampaign
+	}
+	return result, nil
 }
 
 // interruptedAt reports whether the request context has ended the import,
@@ -288,28 +345,35 @@ func (imp *Importer) ImportCampaigns(ctx context.Context, data []byte, filename 
 		if failures, interrupted = interruptedAt(ctx, failures, i+2); interrupted {
 			break
 		}
-		points, err := strconv.Atoi(sh.cell(row, "points"))
+		// S06: parse in signed 32-bit bounds BEFORE any narrowing, so a
+		// value like 4294967306 is refused instead of wrapping to 10.
+		points64, err := strconv.ParseInt(sh.cell(row, "points"), 10, 32)
 		if err != nil {
-			failures = fail(failures, i+2, errs.FieldValidation("points", "Points must be a whole number."))
+			failures = fail(failures, i+2, errs.FieldValidation("points", "Points must be a whole number in range."))
 			continue
 		}
 		var limit *int32
 		if raw := sh.cell(row, "limit_per_student"); raw != "" {
-			n, err := strconv.Atoi(raw)
+			n, err := strconv.ParseInt(raw, 10, 32)
 			if err != nil || n <= 0 {
-				failures = fail(failures, i+2, errs.FieldValidation("limit_per_student", "Limit must be a positive whole number, or blank."))
+				failures = fail(failures, i+2, errs.FieldValidation("limit_per_student", "Limit must be a positive whole number in range, or blank."))
 				continue
 			}
 			v := int32(n)
 			limit = &v
 		}
+		isActive, err := parseBoolStrict(sh.cell(row, "is_active"), true)
+		if err != nil {
+			failures = fail(failures, i+2, errs.FieldValidation("is_active", "Active must be true or false, or blank."))
+			continue
+		}
 		_, err = imp.admin.CreateCampaign(ctx, CampaignDraft{
 			Code:            sh.cell(row, "code"),
 			Name:            sh.cell(row, "name"),
 			Kind:            domain.CampaignKind(strings.ToLower(sh.cell(row, "kind"))),
-			Points:          int32(points),
+			Points:          int32(points64),
 			LimitPerStudent: limit,
-			IsActive:        parseBool(sh.cell(row, "is_active"), true),
+			IsActive:        isActive,
 		}, actor)
 		if err != nil {
 			failures = fail(failures, i+2, err)
@@ -365,14 +429,24 @@ func (imp *Importer) ImportCourses(ctx context.Context, data []byte, filename st
 			failures = fail(failures, rowNo, errs.FieldValidation("starts_on", "Dates must look like 2026-10-01."))
 			continue
 		}
+		isActive, berr := parseBoolStrict(sh.cell(row, "is_active"), true)
+		if berr != nil {
+			failures = fail(failures, rowNo, errs.FieldValidation("is_active", "Active must be true or false, or blank."))
+			continue
+		}
+		classCount, cerr := parseClassCount(sh.cell(row, "class_count"))
+		if cerr != nil {
+			failures = fail(failures, rowNo, errs.FieldValidation("class_count", "Classes must be a whole number in range, or blank."))
+			continue
+		}
 		draft := CourseDraft{
 			Name:       sh.cell(row, "name"),
 			Detail:     sh.cell(row, "detail"),
 			ImageURL:   sh.cell(row, "image_url"),
 			StartsOn:   starts,
 			EndsOn:     ends,
-			IsActive:   parseBool(sh.cell(row, "is_active"), true),
-			ClassCount: parseNonNegativeInt(sh.cell(row, "class_count")),
+			IsActive:   isActive,
+			ClassCount: classCount,
 		}
 		if email := sh.cell(row, "teacher_email"); email != "" {
 			id, found := teacherByEmail[strings.ToLower(email)]
@@ -383,9 +457,9 @@ func (imp *Importer) ImportCourses(ctx context.Context, data []byte, filename st
 			draft.TeacherID = &id
 		}
 		if raw := sh.cell(row, "limit_participation_points"); raw != "" {
-			n, err := strconv.Atoi(raw)
+			n, err := strconv.ParseInt(raw, 10, 32)
 			if err != nil || n <= 0 {
-				failures = fail(failures, rowNo, errs.FieldValidation("limit_participation_points", "Limit must be a positive whole number, or blank."))
+				failures = fail(failures, rowNo, errs.FieldValidation("limit_participation_points", "Limit must be a positive whole number in range, or blank."))
 				continue
 			}
 			v := int32(n)
@@ -437,6 +511,10 @@ func (imp *Importer) ImportEnrollments(ctx context.Context, courseID int64, data
 	var queue []pending
 	var failures []store.ImportFailure
 	interrupted := false
+	// S05: dedupe by student, first row wins. A duplicated W-code used
+	// to be enrolled (and counted) twice; it now lands once, under its
+	// first row number, and later duplicates change nothing.
+	seenStudents := make(map[uuid.UUID]bool)
 	for i, row := range sh.rows {
 		if failures, interrupted = interruptedAt(ctx, failures, i+2); interrupted {
 			break
@@ -450,9 +528,15 @@ func (imp *Importer) ImportEnrollments(ctx context.Context, courseID int64, data
 			}
 			continue
 		}
+		if seenStudents[student.ID] {
+			continue
+		}
+		seenStudents[student.ID] = true
 		queue = append(queue, pending{rowNo: i + 2, id: student.ID})
 	}
 	succeeded := 0
+	enrolledTotal, awardedTotal, awardRefusedTotal := 0, 0, 0
+	alreadyPaidTotal, alreadyEnrolledTotal, noCampaignTotal := 0, 0, 0
 	for start := 0; !interrupted && start < len(queue); start += 500 {
 		if failures, interrupted = interruptedAt(ctx, failures, queue[start].rowNo); interrupted {
 			break
@@ -466,15 +550,58 @@ func (imp *Importer) ImportEnrollments(ctx context.Context, courseID int64, data
 		for i, p := range chunk {
 			ids[i] = p.id
 		}
-		if _, err := imp.admin.Enroll(ctx, courseID, ids, actor); err != nil {
+		res, err := imp.admin.Enroll(ctx, courseID, ids, actor)
+		if err != nil {
 			for _, p := range chunk {
 				failures = fail(failures, p.rowNo, err)
 			}
 			continue
 		}
+		// S05: the enrolment committed for the whole chunk; a refused
+		// award never un-enrols. Report enrollment success apart from
+		// award refusals, per original row, instead of counting the
+		// chunk as one blanket success.
 		succeeded += len(chunk)
+		// S05: Enrolled counts DISTINCT students enrolled after this
+		// call (the queue is deduped, so len(chunk) is distinct): the
+		// newly added (res.Added) plus those already enrolled before
+		// the call (the rest of the chunk). The award partition below
+		// is over that same distinct set.
+		alreadyEnrolledChunk := len(chunk) - res.Added
+		if alreadyEnrolledChunk < 0 {
+			alreadyEnrolledChunk = 0
+		}
+		enrolledTotal += res.Added + alreadyEnrolledChunk
+		alreadyEnrolledTotal += alreadyEnrolledChunk
+		awardedTotal += res.Awarded
+		alreadyPaidTotal += res.AlreadyPaid
+		if res.NoCampaign {
+			noCampaignTotal += len(chunk)
+		}
+		if len(res.AwardFailures) > 0 {
+			refused := make(map[string]string, len(res.AwardFailures))
+			for _, f := range res.AwardFailures {
+				refused[f.ID] = f.Detail
+			}
+			for _, p := range chunk {
+				if detail, bad := refused[p.id.String()]; bad {
+					failures = append(failures, store.ImportFailure{Row: p.rowNo, Message: "Enrolled, but the enrolment award was refused: " + detail})
+					awardRefusedTotal++
+				}
+			}
+		}
 	}
-	return imp.finishBatch(ctx, batchID, "enrollments", len(sh.rows), succeeded, failures, interrupted, actor)
+	// S05: the breakdown is computed before finishing so finishBatch
+	// persists it in the audit row and returns it on the result.
+	breakdown := &importBreakdown{
+		Enrolled:        enrolledTotal,
+		Awarded:         awardedTotal,
+		AwardRefused:    awardRefusedTotal,
+		AlreadyPaid:     alreadyPaidTotal,
+		AlreadyEnrolled: alreadyEnrolledTotal,
+		NoCampaign:      noCampaignTotal,
+	}
+	return imp.finishBatchBreakdown(ctx, batchID, "enrollments", len(sh.rows), succeeded, failures, interrupted, actor, breakdown)
 }
 
 // ImportCampaignAwards gives one campaign's points to the W-codes in the
@@ -513,21 +640,32 @@ func (imp *Importer) ImportCampaignAwards(ctx context.Context, campaignID int64,
 	return imp.finishBatch(ctx, batchID, "campaign_awards", len(sh.rows), succeeded, failures, interrupted, actor)
 }
 
-func parseBool(raw string, fallback bool) bool {
+// parseBoolStrict rejects a nonblank value that is not a recognised
+// boolean instead of silently disabling the rule (S06). Blank keeps the
+// documented fallback.
+func parseBoolStrict(raw string, fallback bool) (bool, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "":
-		return fallback
+		return fallback, nil
 	case "true", "1", "yes", "y":
-		return true
+		return true, nil
+	case "false", "0", "no", "n":
+		return false, nil
 	default:
-		return false
+		return false, errs.Validation("not a boolean")
 	}
 }
 
-func parseNonNegativeInt(raw string) int {
-	n, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil || n < 0 {
-		return 0
+// parseClassCount parses a bounded non-negative class count (S06). Blank
+// keeps the documented 0.
+func parseClassCount(raw string) (int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
 	}
-	return n
+	n, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil || n < 0 {
+		return 0, errs.Validation("not a non-negative whole number in range")
+	}
+	return int(n), nil
 }

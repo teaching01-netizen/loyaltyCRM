@@ -101,6 +101,7 @@ export type CourseCampaignLinks = {
   attendance_campaign_id?: number
   enrollment_campaign_id?: number
   other_campaign_ids: number[]
+  link_revision?: string
 }
 
 export type QR = {
@@ -513,6 +514,12 @@ export type ImportResult = {
   total: number
   succeeded: number
   failures: ImportFailure[]
+  enrolled?: number
+  awarded?: number
+  award_refused?: number
+  already_paid?: number
+  already_enrolled?: number
+  no_campaign?: number
 }
 
 export type MediaUpload = { id: string; url: string; content_type: string; byte_size: number }

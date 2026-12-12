@@ -129,8 +129,12 @@ func (r *Rewards) Queue(ctx context.Context, f RedemptionFilter) ([]RedemptionRo
 	if f.Limit <= 0 {
 		f.Limit = 50
 	}
-	if f.Limit > 10000 {
-		f.Limit = 10000
+	// 10001, not 10000: the CSV export probe asks for one row past its
+	// 10000 ceiling in a single query (S17). The screen path clamps its
+	// own limit to 10000 in the service layer, so this wider store cap
+	// is reachable only by that probe.
+	if f.Limit > 10001 {
+		f.Limit = 10001
 	}
 	var cursorCreatedAt *time.Time
 	var cursorID *int64

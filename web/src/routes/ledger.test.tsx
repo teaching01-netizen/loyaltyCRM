@@ -163,3 +163,28 @@ describe('LedgerRoute month switching', () => {
     expect(screen.getByPlaceholderText('Bad behavior')).toHaveValue('Bad behavior')
   })
 })
+import {useNavigate} from 'react-router-dom'
+it('staff probe back while editing',async()=>{
+ const {calls}=stubFetch((p)=>{
+  if(p==='/students/b/ledger')return new Promise<StubResponse>(()=>{})
+  if(p==='/students/a/ledger')return {status:200,body:{student_id:'a',full_name:'Student Alpha',wcode:'A',months:['2026-12'],month:'2026-12',balance:100,entries:[],total:0}}
+  return {status:200,body:{presets:[]}}
+ })
+ function HistoryBack(){const nav=useNavigate();return <button onClick={()=>nav(-1)}>History back</button>}
+ const c=new QueryClient({defaultOptions:{queries:{retry:false}}})
+ render(<QueryClientProvider client={c}><MemoryRouter initialEntries={['/students/b','/students/a']}><HistoryBack/><Routes><Route path="/students/:studentId" element={<LedgerRoute/>}/></Routes></MemoryRouter></QueryClientProvider>)
+ await screen.findByText('Student Alpha')
+ fireEvent.click(screen.getByText('Adjust'))
+ fireEvent.change(screen.getByLabelText('Points'),{target:{value:'-25'}})
+ fireEvent.change(screen.getByLabelText('Reason'),{target:{value:'Correction for Alpha'}})
+ fireEvent.click(screen.getByText('History back'))
+ await screen.findByText(/Loading/)
+ // S01: while B's identity is unresolved the previous student is not
+ // presented as the current identity, and no adjustment form (hence no
+ // Save) is offered for B. The typed Alpha draft is gone with the form.
+ expect(screen.queryByText('Student Alpha')).not.toBeInTheDocument()
+ expect(screen.queryByRole('button',{name:'Save adjustment'})).not.toBeInTheDocument()
+ expect(screen.queryByRole('button',{name:'Adjust'})).not.toBeInTheDocument()
+ await act(async()=>{await new Promise(r=>setTimeout(r,25))})
+ expect(calls.filter(c=>c.method==='POST')).toEqual([])
+})

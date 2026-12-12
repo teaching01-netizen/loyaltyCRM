@@ -79,7 +79,7 @@ func (m *Legacy) StartFullSync(ctx context.Context, actorID uuid.UUID) (int64, e
 		return 0, errs.ServiceUnavailable("The full-sync target database must be a different database from the live one.")
 	}
 	lakeDir := m.syncLakeDir(uuid.NewString())
-	jobID, err := m.db.CreateSyncJob(ctx, "fullsync", &actorID, lakeDir)
+	jobID, owner, err := m.db.CreateSyncJobOwned(ctx, "fullsync", &actorID, lakeDir)
 	if err != nil {
 		if err == storeErrSyncRunning {
 			return 0, errs.Conflict("A sync is already running.")
@@ -87,14 +87,14 @@ func (m *Legacy) StartFullSync(ctx context.Context, actorID uuid.UUID) (int64, e
 		return 0, errs.Internal(err)
 	}
 	started := m.now().UTC()
-	go m.runFullSyncJob(jobID, lakeDir, started)
+	go m.runFullSyncJob(jobID, owner, lakeDir, started)
 	return jobID, nil
 }
 
-func (m *Legacy) runFullSyncJob(jobID int64, lakeDir string, started time.Time) {
+func (m *Legacy) runFullSyncJob(jobID int64, owner, lakeDir string, started time.Time) {
 	credsPath := gopath.Join(lakeDir, "derived", "staff-temp-passwords.txt")
 	committed := false
-	r := &jobRunner{m: m, kind: "fullsync", jobID: jobID, timeout: 60 * time.Minute, panicPrefix: "full sync panicked", onFail: func() {
+	r := &jobRunner{m: m, kind: "fullsync", jobID: jobID, owner: owner, timeout: 60 * time.Minute, panicPrefix: "full sync panicked", onFail: func() {
 		if !committed {
 			// INV-R4: file exists iff committed. A failed removal leaves
 			// temp credentials on disk, so log loudly (the job is failing).
@@ -257,6 +257,20 @@ func (m *Legacy) runFullSyncJob(jobID int64, lakeDir string, started time.Time) 
 			rollback("loading", err)
 			return
 		}
+		// S19 publication fencing: a replaced owner must not commit the
+		// rebuilt target. Re-check the live-DB lease immediately before
+		// the target transaction commits; loss rolls back via rollback.
+		if owner != "" {
+			live, lerr := m.db.SyncJobLeaseLive(ctx, jobID, owner)
+			if lerr != nil {
+				rollback("loading", fmt.Errorf("check sync lease: %w", lerr))
+				return
+			}
+			if !live {
+				rollback("loading", fmt.Errorf("%w: sync job %d", store.ErrSyncJobFenced, jobID))
+				return
+			}
+		}
 		if err := tx.Commit(ctx); err != nil {
 			// INV-R4 cleanup (not committed): a lingering file is logged
 			// loudly; the job fails below regardless.
@@ -288,6 +302,15 @@ func (m *Legacy) runFullSyncJob(jobID int64, lakeDir string, started time.Time) 
 		}
 		if job.ActorID != nil {
 			if err := m.db.InTx(ctx, func(tx store.Querier) error {
+				if owner != "" {
+					live, lerr := m.db.SyncJobLeaseLive(ctx, jobID, owner)
+					if lerr != nil {
+						return fmt.Errorf("check sync lease: %w", lerr)
+					}
+					if !live {
+						return fmt.Errorf("%w: sync job %d", store.ErrSyncJobFenced, jobID)
+					}
+				}
 				return noteAudit(ctx, tx, job.ActorID, service.ActMigrationFullSync, "migration", fmt.Sprint(jobID), nil,
 					map[string]any{"target_database": targetName, "manifest_hash": manifestHash, "credentials": len(creds)})
 			}); err != nil {
@@ -295,7 +318,7 @@ func (m *Legacy) runFullSyncJob(jobID int64, lakeDir string, started time.Time) 
 				return
 			}
 		}
-		if err := m.db.UpdateSyncJob(ctx, jobID, "completed", "completed", report, "", true); err != nil {
+		if err := m.db.UpdateSyncJobOwned(ctx, jobID, owner, "completed", "completed", report, "", true); err != nil {
 			fail("reporting", err)
 			return
 		}

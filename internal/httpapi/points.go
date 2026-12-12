@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/xlsx"
@@ -81,10 +83,17 @@ func (s *Server) handleMovementCSV(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, err)
 		return
 	}
-	f.Limit = 500
+	// S17: fetch one past the 500-row export ceiling BEFORE writing any
+	// CSV, so an oversized export fails whole with guidance instead of
+	// silently shipping a truncated file that looks complete.
+	f.Limit = 501
 	rows, err := s.Points.Movement(r.Context(), f)
 	if err != nil {
 		writeProblem(w, r, err)
+		return
+	}
+	if len(rows) > 500 {
+		writeProblem(w, r, errs.FieldValidation("export", "Too many rows to export at once (over 500). Narrow the filters or the date range and export again."))
 		return
 	}
 	out := make([][]string, 0, len(rows))
@@ -126,13 +135,18 @@ func (s *Server) handleBalances(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBalancesCSV(w http.ResponseWriter, r *http.Request) {
-	// The store caps Balances at 500 rows (a limit over 500 resets to 100),
-	// so 500 is the largest effective export and the same ceiling
-	// handleMovementCSV imposes. The search rides the same q param as the
-	// on-screen balances list, so the file always matches what is shown.
-	rows, err := s.Points.Balances(r.Context(), r.URL.Query().Get("q"), 500)
+	// 500 rows is the export ceiling (the same as movement). Fetch one
+	// past it BEFORE writing CSV so overflow fails whole with guidance
+	// instead of silently truncating (S17). The search rides the same q
+	// param as the on-screen balances list, so the file always matches
+	// what is shown.
+	rows, err := s.Points.Balances(r.Context(), r.URL.Query().Get("q"), 501)
 	if err != nil {
 		writeProblem(w, r, err)
+		return
+	}
+	if len(rows) > 500 {
+		writeProblem(w, r, errs.FieldValidation("export", "Too many rows to export at once (over 500). Narrow the search and export again."))
 		return
 	}
 	out := make([][]string, 0, len(rows))
@@ -244,8 +258,16 @@ func (s *Server) handleBulkAdjustImport(w http.ResponseWriter, r *http.Request) 
 			"No student codes were found in that file. Put one W-code per row in column A."))
 		return
 	}
+	// S04: a bulk preset import is one deliberate action with a durable
+	// operation id. A retry after a lost response reuses it and resumes;
+	// a missing/invalid id is refused, never treated as retry-safe.
+	operationID, oerr := uuid.Parse(r.URL.Query().Get("operation_id"))
+	if oerr != nil || operationID == uuid.Nil {
+		writeProblem(w, r, errs.FieldValidation("operation_id", "This import needs an operation id so a retry cannot deduct twice. Refresh the page and try again."))
+		return
+	}
 	user, _ := UserFrom(r.Context())
-	result, err := s.Points.BulkAdjustByPreset(r.Context(), presetID, wcodes, user)
+	result, err := s.Points.BulkAdjustByPreset(r.Context(), presetID, wcodes, user, operationID)
 	if err != nil {
 		writeProblem(w, r, err)
 		return

@@ -2,9 +2,13 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,20 +36,38 @@ type rewardsAuditer interface {
 }
 
 type Rewards struct {
-	rewards rewardsRepo
-	db      rewardsAuditer
-	ledger  *Ledger
-	now     func() time.Time
+	rewards  rewardsRepo
+	db       rewardsAuditer
+	ledger   *Ledger
+	now      func() time.Time
+	receipts deliveryReceiptStore
+}
+
+// DeliveryKindBulkDeliver is the operation kind a bulk delivery records
+// its receipts under (S13).
+const DeliveryKindBulkDeliver = "bulk_deliver"
+
+// deliveryReceiptStore is the seam Deliver's receipts need; the production
+// rewards repository implements it. Nil receipts still preserve per-row
+// outcomes within one call, just without cross-retry memory.
+type deliveryReceiptStore interface {
+	EnsureDeliveryOperation(ctx context.Context, q store.Querier, operationID, actorID uuid.UUID, kind, hash string) (string, error)
+	DeliveryTargetOutcome(ctx context.Context, q store.Querier, operationID, actorID uuid.UUID, redemptionID int64, kind string) (string, bool, error)
+	InsertDeliveryTarget(ctx context.Context, q store.Querier, operationID, actorID uuid.UUID, redemptionID int64, kind, outcome string) error
 }
 
 // NewRewards wires the rewards service over an injected repository.
 func NewRewards(tx rewardsAuditer, rewards rewardsRepo, ledger *Ledger) *Rewards {
-	return &Rewards{
+	r := &Rewards{
 		rewards: rewards,
 		db:      tx,
 		ledger:  ledger,
 		now:     time.Now,
 	}
+	if rec, ok := rewards.(deliveryReceiptStore); ok {
+		r.receipts = rec
+	}
+	return r
 }
 
 // RewardView adds the state the client would otherwise compute against its own
@@ -115,8 +137,18 @@ type QueueRow struct {
 	AgeHours   float64
 }
 
-// Queue returns the fulfilment queue.
+// Queue returns the fulfilment queue. The screen ceiling is its own:
+// a caller asking for more than the export ceiling gets the ceiling,
+// never the export probe row (S17). ExportQueue uses queue() directly
+// with its 10001 probe limit, bypassing this clamp.
 func (r *Rewards) Queue(ctx context.Context, f QueueFilter) ([]QueueRow, error) {
+	if f.Limit > exportQueueCeiling {
+		f.Limit = exportQueueCeiling
+	}
+	return r.queue(ctx, f)
+}
+
+func (r *Rewards) queue(ctx context.Context, f QueueFilter) ([]QueueRow, error) {
 	if f.From != nil && f.To != nil && !f.To.After(*f.From) {
 		return nil, errs.FieldValidation("to", "The end of the range is before its start.")
 	}
@@ -161,18 +193,43 @@ func (r *Rewards) Queue(ctx context.Context, f QueueFilter) ([]QueueRow, error) 
 	return out, nil
 }
 
+// exportQueueCeiling is the redemption CSV export ceiling (S17). An
+// export matching more rows fails whole instead of truncating silently.
+const exportQueueCeiling = 10000
+
 // ExportQueue returns the filtered queue for CSV export, capped at the
 // store's export ceiling. It shares Queue's validation so the screen and
-// its export can never disagree about what the filters mean.
+// its export can never disagree about what the filters mean. The probe
+// is a SINGLE query for ceiling+1 rows (S17): the store clamp admits
+// 10001, and receiving that extra row proves more match than the
+// ceiling holds — refuse with guidance rather than shipping a partial
+// file. (The previous two-query tuple-cursor probe also worked; it cost
+// a second round trip on exactly the largest exports.)
 func (r *Rewards) ExportQueue(ctx context.Context, f QueueFilter) ([]QueueRow, error) {
-	f.Limit = 10000
-	return r.Queue(ctx, f)
+	f.Limit = exportQueueCeiling + 1
+	rows, err := r.queue(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) > exportQueueCeiling {
+		return nil, errs.FieldValidation("export", "Too many rows to export at once (over 10000). Narrow the filters or the date range and export again.")
+	}
+	return rows, nil
 }
 
-// Deliver marks redemptions delivered. It is idempotent and reports per row:
-// a row that was already delivered is a failure the queue shows, not an error
-// that throws away the rows beside it.
-func (r *Rewards) Deliver(ctx context.Context, ids []int64, actor domain.User) (BulkResult, error) {
+// Deliver marks redemptions delivered as one deliberate, retry-safe batch
+// (S13). It reports per row: a row that was already delivered by anyone is
+// a failure the queue shows, and a row whose outcome could not be
+// confirmed comes back UNRESOLVED — never as a whole-call error that
+// throws away the rows already committed beside it. Each row's flip, audit
+// and receipt commit together; retrying with the same operation id reports
+// the committed rows as delivered without touching them again, while a new
+// id is a new intentional batch. The same id with a different payload is a
+// whole-call conflict.
+func (r *Rewards) Deliver(ctx context.Context, ids []int64, actor domain.User, operationID uuid.UUID) (BulkResult, error) {
+	if operationID == uuid.Nil {
+		return BulkResult{}, errs.FieldValidation("operation_id", "This delivery needs an operation id so a retry cannot hand over twice. Refresh the page and try again.")
+	}
 	if len(ids) == 0 {
 		return BulkResult{}, errs.Validation("Select at least one redemption.")
 	}
@@ -180,51 +237,153 @@ func (r *Rewards) Deliver(ctx context.Context, ids []int64, actor domain.User) (
 		return BulkResult{}, errs.Validation("Deliver at most 200 at a time.")
 	}
 
+	opHash := deliveryHash(ids, actor.ID)
 	out := NewBulkResult(len(ids))
-
 	for _, id := range ids {
 		key := strconv.FormatInt(id, 10)
-		row, err := r.rewards.RedemptionByID(ctx, r.db, id)
+		kind, status, err := r.deliverOne(ctx, id, actor, operationID, opHash)
 		if err != nil {
-			if store.IsNotFound(err) {
-				out.AddFailure(key, "NOT_FOUND", "That redemption no longer exists.")
-				continue
+			if errs.As(err).Code == errs.CodeConflict {
+				return BulkResult{}, errs.As(err)
 			}
-			return BulkResult{}, errs.Internal(err)
-		}
-
-		if !row.Status.CanDeliver() {
-			out.AddFailure(key, "NOT_AWAITING",
-				fmt.Sprintf("That redemption is already %s.", row.Status))
+			out.AddFailure(key, "UNRESOLVED", "This delivery could not be confirmed. Reload the queue before retrying, so a delivered row is not handed over twice.")
 			continue
 		}
+		switch kind {
+		case "delivered":
+			out.Add(key, nil)
+		case "notfound":
+			out.AddFailure(key, "NOT_FOUND", "That redemption no longer exists.")
+		default: // refused
+			if status != "" {
+				out.AddFailure(key, "NOT_AWAITING", fmt.Sprintf("That redemption is already %s.", status))
+			} else {
+				out.AddFailure(key, "NOT_AWAITING", "That redemption has already been decided.")
+			}
+		}
+	}
+	return out, nil
+}
 
-		// Status flip and audit row commit together per row: a failed audit
-		// rolls this row's flip back instead of delivering it unaudited.
-		// Other rows already delivered stand; a retry reports them as
-		// NOT_AWAITING failures rather than double-delivering.
-		err = r.db.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
-			if err := r.rewards.SetRedemptionStatus(ctx, tx, id,
-				domain.RedemptionDelivered, "", &actor.ID); err != nil {
+// deliverOne delivers (or refuses, or finds already-delivered) one row in
+// its own audited transaction together with its receipt. Unexpected errors
+// roll the row back untouched and are reported by the caller as
+// UNRESOLVED; the error is returned only for the whole-call conflict
+// (operation-id reuse with a different payload).
+func (r *Rewards) deliverOne(ctx context.Context, id int64, actor domain.User, operationID uuid.UUID, opHash string) (kind, status string, err error) {
+	key := strconv.FormatInt(id, 10)
+	prevOutcome := ""
+	err = r.db.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
+		if r.receipts != nil {
+			existingHash, err := r.receipts.EnsureDeliveryOperation(ctx, tx, operationID, actor.ID, DeliveryKindBulkDeliver, opHash)
+			if err != nil {
 				return nil, err
 			}
-			return &store.AuditSpec{Actor: &actor.ID, Action: ActDeliver, Entity: "redemption", EntityID: key, Before: map[string]any{"status": "awaiting"}, After: map[string]any{"status": "delivered"}}, nil
-		})
-		if err != nil {
-			// ErrNotAwaiting: a concurrent decision (student cancel, another
-			// staff member) won after our pre-check read. The guarded update
-			// is the authority; the pre-check only fast-paths the message.
-			if errors.Is(err, store.ErrNotAwaiting) || store.IsCheckViolation(err) {
-				out.AddFailure(key, "NOT_AWAITING",
-					"That redemption has already been decided.")
-				continue
+			if existingHash != opHash {
+				return nil, errs.Conflict("That operation was already used for a different request. Start a new delivery to hand over again.")
 			}
-			return BulkResult{}, errs.Internal(err)
+			if prev, found, err := r.receipts.DeliveryTargetOutcome(ctx, tx, operationID, actor.ID, id, DeliveryKindBulkDeliver); err != nil {
+				return nil, err
+			} else if found {
+				prevOutcome = prev
+			}
+			if prevOutcome == "delivered" {
+				kind = "delivered"
+				return nil, nil
+			} else if prevOutcome == "refused" {
+				kind = "refused"
+				return nil, nil
+			}
+			// prev == "unresolved": fall through and re-judge the row
+			// against its live status below (S13).
 		}
-		out.Add(key, nil)
+		row, err := r.rewards.RedemptionByID(ctx, tx, id)
+		if err != nil {
+			if store.IsNotFound(err) {
+				kind = "notfound"
+				return nil, nil
+			}
+			return nil, err
+		}
+		insertOutcome := func(outcome string) error {
+			if r.receipts == nil {
+				return nil
+			}
+			return r.receipts.InsertDeliveryTarget(ctx, tx, operationID, actor.ID, id, DeliveryKindBulkDeliver, outcome)
+		}
+		if !row.Status.CanDeliver() {
+			status = string(row.Status)
+			// S13: prevOutcome=="unresolved" + live status delivered
+			// is a REFUSAL, not a confirmation. Our own flip, receipt
+			// and audit commit atomically, so had THIS operation
+			// delivered the row its receipt would say "delivered"
+			// (handled above) — an unresolved receipt plus a
+			// delivered row means another actor delivered it after
+			// our attempt failed unconfirmed. The caller reports
+			// NOT_AWAITING with this status, and the receipt moves
+			// unresolved -> refused (see InsertDeliveryTarget).
+			if err := insertOutcome("refused"); err != nil {
+				return nil, err
+			}
+			kind = "refused"
+			return nil, nil
+		}
+		// Status flip, receipt and audit row commit together per row: a
+		// failed audit rolls this row's flip back instead of delivering
+		// it unaudited. Other rows already delivered stand.
+		if err := r.rewards.SetRedemptionStatus(ctx, tx, id,
+			domain.RedemptionDelivered, "", &actor.ID); err != nil {
+			// ErrNotAwaiting: a concurrent decision won. The guarded
+			// update is the authority.
+			if errors.Is(err, store.ErrNotAwaiting) || store.IsCheckViolation(err) {
+				if ierr := insertOutcome("refused"); ierr != nil {
+					return nil, ierr
+				}
+				kind = "refused"
+				return nil, nil
+			}
+			return nil, err
+		}
+		if err := insertOutcome("delivered"); err != nil {
+			return nil, err
+		}
+		kind = "delivered"
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActDeliver, Entity: "redemption", EntityID: key, Before: map[string]any{"status": "awaiting"}, After: map[string]any{"status": "delivered"}}, nil
+	})
+	if err != nil {
+		if errs.As(err).Code != errs.CodeConflict && r.receipts != nil {
+			// Best effort: remember the uncertainty so a retry with this
+			// operation id knows this row was never confirmed. Ensure
+			// the operation row FIRST (S13): the failed transaction
+			// rolled its own Ensure back, so the target insert alone
+			// would violate the FK and the unresolved marker would be
+			// lost exactly when it is needed.
+			_ = r.db.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
+				_, _ = r.receipts.EnsureDeliveryOperation(ctx, tx, operationID, actor.ID, DeliveryKindBulkDeliver, opHash)
+				_ = r.receipts.InsertDeliveryTarget(ctx, tx, operationID, actor.ID, id, DeliveryKindBulkDeliver, "unresolved")
+				return nil, nil
+			})
+		}
+		return kind, status, err
 	}
+	return kind, status, nil
+}
 
-	return out, nil
+// deliveryHash binds an operation id to its exact payload: the sorted
+// redemption ids and the acting staff member.
+func deliveryHash(ids []int64, actorID uuid.UUID) string {
+	sorted := append([]int64{}, ids...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	parts := make([]string, len(sorted))
+	for i, id := range sorted {
+		parts[i] = strconv.FormatInt(id, 10)
+	}
+	h := sha256.New()
+	h.Write([]byte("bulk_deliver|"))
+	h.Write([]byte(strings.Join(parts, ",")))
+	h.Write([]byte("|"))
+	h.Write([]byte(actorID.String()))
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // Reject refuses a redemption and refunds the spend (finding 07, resolved

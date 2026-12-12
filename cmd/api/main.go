@@ -80,8 +80,8 @@ func run() error {
 
 	db := store.New(pool)
 
-	// Sync jobs a dead process left running become failed at boot (doc 09,
-	// the mig 0013 pattern): history must never show a stuck 'running'.
+	// Sync jobs whose lease expired become failed at boot (S19): a live
+	// owner's running job is never stolen, a dead owner's never sticks.
 	if n, err := db.FailStaleRunningSyncJobs(ctx); err != nil {
 		log.Warn("reconcile sync jobs", "err", err)
 	} else if n > 0 {
@@ -148,7 +148,17 @@ func run() error {
 		Addr:              cfg.Addr,
 		Handler:           srv.Router(),
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
+		// Imports read whole upload bodies under their 120s route
+		// deadline (S07). That 120s starts when the handler starts,
+		// but the server's read clock starts earlier -- when the
+		// request begins arriving, headers and body included -- so a
+		// 120s ReadTimeout could kill an import whose route deadline
+		// still had time left. 150s leaves the route deadline (120s
+		// from handler start) as the binding bound, with headroom for
+		// the upload that preceded it. Ordinary handlers stay
+		// ctx-bounded at 30s by their route deadline, so this only
+		// bounds slow uploads.
+		ReadTimeout: 150 * time.Second,
 		// A room screen holds an SSE stream open, so the write timeout must not
 		// cut it. Handlers that need one set it themselves.
 		WriteTimeout: 0,

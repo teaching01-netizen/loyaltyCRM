@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/service"
 )
@@ -92,6 +94,8 @@ func (s *Server) handleRedemptions(w http.ResponseWriter, r *http.Request) {
 
 type deliverRequest struct {
 	RedemptionIDs []int64 `json:"redemption_ids"`
+	// OperationID is required (S13): one deliberate batch, retry-safe.
+	OperationID string `json:"operation_id"`
 }
 
 func (s *Server) handleDeliver(w http.ResponseWriter, r *http.Request) {
@@ -101,8 +105,13 @@ func (s *Server) handleDeliver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	operationID, oerr := uuid.Parse(in.OperationID)
+	if oerr != nil || operationID == uuid.Nil {
+		writeProblem(w, r, errs.FieldValidation("operation_id", "This delivery needs an operation id so a retry cannot hand over twice. Refresh the page and try again."))
+		return
+	}
 	user, _ := UserFrom(r.Context())
-	outcome, err := s.Rewards.Deliver(r.Context(), in.RedemptionIDs, user)
+	outcome, err := s.Rewards.Deliver(r.Context(), in.RedemptionIDs, user, operationID)
 	if err != nil {
 		writeProblem(w, r, err)
 		return

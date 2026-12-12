@@ -153,9 +153,10 @@ func (r *Admin) Enroll(ctx context.Context, q Querier, courseID int64, studentID
 	return added, nil
 }
 
-// Unenroll removes one student from a course.
-func (r *Admin) Unenroll(ctx context.Context, courseID int64, studentID uuid.UUID) (bool, error) {
-	tag, err := r.db.Exec(ctx, `
+// Unenroll removes one student from a course inside the caller's
+// transaction (S15), so the removal and its audit row commit together.
+func (r *Admin) Unenroll(ctx context.Context, q Querier, courseID int64, studentID uuid.UUID) (bool, error) {
+	tag, err := q.Exec(ctx, `
 		delete from enrollments where course_id = $1 and student_id = $2`,
 		courseID, studentID)
 	if err != nil {
@@ -267,9 +268,61 @@ type CourseCampaignLinks struct {
 	OtherIDs     []int64
 }
 
+// LockCourseRow locks one course row inside the caller's transaction
+// (S03): the link-revision compare and the link rewrite that follow are
+// serialized against any concurrent course save. ErrNoRows (via
+// IsNotFound) means no such course.
+func (r *Admin) LockCourseRow(ctx context.Context, q Querier, id int64) error {
+	var lockedID int64
+	err := q.QueryRow(ctx, `select id from courses where id = $1 for update`, id).Scan(&lockedID)
+	if IsNotFound(err) {
+		return ErrNoRows
+	}
+	return err
+}
+
+// EnrollmentEpisode returns when and by whom one enrolment was made, for
+// the removal audit trail (S15). found=false means no such enrolment.
+func (r *Admin) EnrollmentEpisode(ctx context.Context, q Querier, courseID int64, studentID uuid.UUID) (time.Time, *uuid.UUID, bool, error) {
+	return r.enrollmentEpisode(ctx, q, courseID, studentID, false)
+}
+
+// EnrollmentEpisodeForUpdate is EnrollmentEpisode with the enrolment row
+// locked (FOR UPDATE, S15): the unenrol transaction reads the episode and
+// deletes the row under one lock, so a concurrent re-enrol cannot slip a
+// new episode between the read and the delete.
+func (r *Admin) EnrollmentEpisodeForUpdate(ctx context.Context, q Querier, courseID int64, studentID uuid.UUID) (time.Time, *uuid.UUID, bool, error) {
+	return r.enrollmentEpisode(ctx, q, courseID, studentID, true)
+}
+
+func (r *Admin) enrollmentEpisode(ctx context.Context, q Querier, courseID int64, studentID uuid.UUID, forUpdate bool) (time.Time, *uuid.UUID, bool, error) {
+	var at time.Time
+	var by *uuid.UUID
+	sql := `
+		select enrolled_at, enrolled_by from enrollments
+		where course_id = $1 and student_id = $2`
+	if forUpdate {
+		sql += " for update"
+	}
+	err := q.QueryRow(ctx, sql, courseID, studentID).Scan(&at, &by)
+	if IsNotFound(err) {
+		return time.Time{}, nil, false, nil
+	}
+	if err != nil {
+		return time.Time{}, nil, false, err
+	}
+	return at, by, true, nil
+}
+
 // CourseCampaignLinksFor returns the links of one course.
 func (r *Admin) CourseCampaignLinksFor(ctx context.Context, courseID int64) (CourseCampaignLinks, error) {
-	rows, err := r.db.Query(ctx, `
+	return r.CourseCampaignLinksForQ(ctx, r.db, courseID)
+}
+
+// CourseCampaignLinksForQ is CourseCampaignLinksFor through a caller-owned
+// transaction (S03 stale-save check inside the update transaction).
+func (r *Admin) CourseCampaignLinksForQ(ctx context.Context, q Querier, courseID int64) (CourseCampaignLinks, error) {
+	rows, err := q.Query(ctx, `
 		select campaign_id, purpose from course_campaigns where course_id = $1
 		order by campaign_id`, courseID)
 	if err != nil {
