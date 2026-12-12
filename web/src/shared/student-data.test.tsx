@@ -58,9 +58,15 @@ const okReads =
 
 describe('useStudentPocket redeem', () => {
   it('serializes a double-tap into one spend', async () => {
+    // Server-consistent stub: once the spend commits, reads return the
+    // committed balance (the drain reconcile refetches them).
+    let balanceNow = 240
     const { calls, view } = setup((path, method, body) => {
-      if (method === 'POST' && path === '/student/redeem') return { status: 200, body: { balance: 90 } }
-      return okReads(240, [])(path, method, body)
+      if (method === 'POST' && path === '/student/redeem') {
+        balanceNow = 90
+        return { status: 200, body: { balance: 90 } }
+      }
+      return okReads(balanceNow, [])(path, method, body)
     })
     await act(async () => {
       await view.result.current.catalogue.refetch()
@@ -96,13 +102,15 @@ describe('useStudentPocket redeem', () => {
 describe('useStudentPocket cancel', () => {
   it('removes optimistically and refunds the balance', async () => {
     let balanceNow = 240
+    let remaining = [bagRow]
     const { view } = setup((path, method, body) => {
       if (method === 'DELETE') {
         balanceNow = 390
+        remaining = []
         return { status: 200, body: { balance: 390 } }
       }
       if (method === 'POST' && path === '/student/redeem') return { status: 200, body: { balance: 240 } }
-      return okReads(balanceNow, [bagRow])(path, method, body)
+      return okReads(balanceNow, remaining)(path, method, body)
     })
     await act(async () => {
       await view.result.current.bag.refetch()

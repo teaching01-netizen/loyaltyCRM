@@ -16,21 +16,20 @@ import { RichTextView } from './richtext/RichTextView'
 // mounted with differs.
 
 export function RewardsPanel() {
-  const { catalogue, balance, nearestReward, redeem, redeemReward } = useStudentPocket()
+  const { catalogue, balance, nearestReward, redeem, redeemReward, pendingRedeemIds, lastRedeemedRewardId } = useStudentPocket()
 
-  const pendingFor = (rewardId: number) => redeem.isPending && redeem.variables === rewardId
+  const pendingFor = (rewardId: number) => pendingRedeemIds.includes(rewardId)
 
   const rewards = catalogue.data?.rewards ?? []
-  const pendingId = redeem.isPending ? redeem.variables : undefined
   const affordable = rewards.filter(
-    (rw) => !rw.redeemed && (rw.points <= balance || rw.reward_id === pendingId),
+    (rw) => !rw.redeemed && (rw.points <= balance || pendingFor(rw.reward_id)),
   )
   const near = nearestReward
   const rest = rewards.filter((rw) => rw !== near && !affordable.includes(rw))
 
   const reservedName =
-    redeem.isSuccess && redeem.variables !== undefined
-      ? rewards.find((rw) => rw.reward_id === redeem.variables)?.name
+    lastRedeemedRewardId !== undefined
+      ? rewards.find((rw) => rw.reward_id === lastRedeemedRewardId)?.name
       : undefined
 
   const redeemError = redeem.error ? studentProblemCopy(redeem.error, 'Could not continue. Try again') : null
@@ -259,7 +258,7 @@ function RewardDetail({
 }
 
 export function BagPanel() {
-  const { bag, cancel } = useStudentPocket()
+  const { bag, cancel, cancelRedemption, pendingCancelIds } = useStudentPocket()
 
   const rows = bag.data?.bag ?? []
   const awaiting = rows.filter((row) => row.status === 'awaiting')
@@ -300,8 +299,8 @@ export function BagPanel() {
                       </div>
                     </div>
                     <div className="mt-3 border-t border-line pt-2">
-                      <button type="button" onClick={() => cancel.mutate(row)} disabled={cancel.isPending && cancel.variables?.redemption_id === row.redemption_id} className="flex min-h-touch items-center rounded-md px-1 text-base font-medium text-red disabled:opacity-40">
-                        {cancel.isPending && cancel.variables?.redemption_id === row.redemption_id ? <span>Cancelling…</span> : <span>Cancel</span>}
+                      <button type="button" onClick={() => cancelRedemption(row)} disabled={pendingCancelIds.includes(row.redemption_id)} className="flex min-h-touch items-center rounded-md px-1 text-base font-medium text-red disabled:opacity-40">
+                        {pendingCancelIds.includes(row.redemption_id) ? <span>Cancelling…</span> : <span>Cancel</span>}
                       </button>
                     </div>
                   </div>
@@ -376,14 +375,15 @@ export function PocketGate({
 }) {
   const pocket = useStudentPocket()
   const queries = needs.map((need) => pocket[need])
-  const homeError = pocket.home.error
-  const homeRedirecting =
-    needs.includes('home') &&
-    pocket.home.isError &&
-    homeError instanceof ProblemError &&
-    homeError.problem.status === 401
-  const pending = queries.some((q) => q.isPending) || homeRedirecting
-  const errored = !homeRedirecting && queries.some((q) => q.isError)
+  // Any needed signed-in snapshot answering 401 is the provider's expiry
+  // path redirecting to student login (Home/Bag/Rewards alike): read as
+  // pending until the redirect lands, never as a retryable error. Scan-kind
+  // 401s are not expiry and keep their inline/error state below.
+  const expiring =
+    pocket.signedIn &&
+    queries.some((q) => q.isError && q.error instanceof ProblemError && q.error.problem.status === 401)
+  const pending = queries.some((q) => q.isPending) || expiring
+  const errored = !expiring && queries.some((q) => q.isError)
 
   if (pending) {
     return (
