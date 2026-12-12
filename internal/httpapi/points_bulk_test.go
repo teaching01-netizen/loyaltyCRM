@@ -25,8 +25,9 @@ func TestHandleBalancesCSV(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body %s", rec.Code, rec.Body.String())
 	}
-	if fake.balancesQuery != "iat" || fake.balancesLimit != 500 {
-		t.Fatalf("Balances args = q %q limit %d, want iat/500", fake.balancesQuery, fake.balancesLimit)
+	// 501 = ceiling+1 overflow probe (S17); one row returns complete.
+	if fake.balancesQuery != "iat" || fake.balancesLimit != 501 {
+		t.Fatalf("Balances args = q %q limit %d, want iat/501", fake.balancesQuery, fake.balancesLimit)
 	}
 	body := rec.Body.String()
 	for _, want := range []string{"W-code", "Full Name", "Nickname", "Current Points", "W000001", "Stu Dent", "SD", "42"} {
