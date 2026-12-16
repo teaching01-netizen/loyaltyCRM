@@ -32,6 +32,6 @@ export function applySync(jobId: number) {
   return post<MigrationApply>(`/migration/sync/${jobId}/apply`)
 }
 
-export function listMigrationJobs() {
-  return api<MigrationJobs>('/migration/jobs')
+export function listMigrationJobs(q: string, page: number, limit: number) {
+  return api<MigrationJobs>(`/migration/jobs?${new URLSearchParams({q, page: String(page), limit: String(limit)})}`)
 }

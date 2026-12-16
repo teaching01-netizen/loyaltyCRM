@@ -185,11 +185,14 @@ describe('AdminStudents rows', () => {
   })
 })
 
-it('explains capped results and keeps a new student draft on cancelled dismissal',async()=>{
+it('pages through all students and keeps a new student draft on cancelled dismissal',async()=>{
   const students=Array.from({length:21},(_,i)=>({student_id:String(i),full_name:'Student '+i,wcode:'W1000'+i,is_active:true}))
-  stubFetch(()=>({status:200,body:{students,permissions:['student']}}))
+  stubFetch(path => {
+    const offset = (Number(new URLSearchParams(path.split('?')[1]).get('page')) - 1) * 10
+    return {status:200,body:{students: students.slice(offset,offset+10),total:21,permissions:['student']}}
+  })
   renderStudents()
-  const expand = await screen.findByText('Show up to 50 matches')
+  const expand = await screen.findByRole('button',{name:'Page 3'})
   expect(screen.queryByText('Student 20')).toBeNull()
   fireEvent.click(expand)
   expect(await screen.findByText('Student 20')).toBeVisible()

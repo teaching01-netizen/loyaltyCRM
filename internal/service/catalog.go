@@ -19,7 +19,7 @@ type catalogCourses interface {
 }
 
 type catalogStudents interface {
-	Search(ctx context.Context, q string, limit int) ([]domain.Student, error)
+	Search(ctx context.Context, q string, limit int, page *domain.Page) ([]domain.Student, error)
 }
 
 type Catalog struct {
@@ -57,6 +57,8 @@ type CourseList struct {
 // Status nil means any status (IncludeArchived decides); From/To bound the
 // cycle start date, inclusive.
 type CourseFilter struct {
+	Page            *domain.Page
+	Live            bool
 	Query           string
 	Limit           int
 	IncludeArchived bool
@@ -78,6 +80,8 @@ func (c *Catalog) Courses(ctx context.Context, query string, limit int, includeA
 // CoursesFiltered lists courses matching a filtered search.
 func (c *Catalog) CoursesFiltered(ctx context.Context, f CourseFilter) (CourseList, error) {
 	storeFilter := store.CourseListFilter{
+		Page:            f.Page,
+		Live:            f.Live,
 		Query:           f.Query,
 		Limit:           f.Limit,
 		IncludeArchived: f.IncludeArchived,
@@ -133,8 +137,8 @@ func (c *Catalog) CourseByID(ctx context.Context, id int64) (Course, error) {
 
 // Students searches by W-code, name or nickname. The result always carries the
 // W-code, because a mistyped name must not select the wrong student.
-func (c *Catalog) Students(ctx context.Context, query string, limit int) ([]domain.Student, error) {
-	rows, err := c.students.Search(ctx, query, limit)
+func (c *Catalog) Students(ctx context.Context, query string, limit int, page *domain.Page) ([]domain.Student, error) {
+	rows, err := c.students.Search(ctx, query, limit, page)
 	if err != nil {
 		return nil, errs.Internal(err)
 	}

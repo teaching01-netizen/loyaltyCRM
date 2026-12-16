@@ -1,3 +1,4 @@
+import { LocalList } from '../shared/ui/pagination'
 import { snackbar } from '../shared/snackbar'
 import { meQuery } from '../shared/api/ops/session'
 import { useListContext } from '../shared/use-filter'
@@ -59,33 +60,36 @@ export function AbsencesRoute() {
         <ExportLink href={`/api/v1/sessions/${sessionId}/absences.csv`}>Export CSV</ExportLink>
       </div>
 
-      <ul className="mt-6 border-t border-line">
-        {data.absent.map((student) => (
-          <li key={student.student_id} className="flex items-start gap-3 border-b border-line py-3">
-            <div className="min-w-0 flex-1">
-              <p className="text-base text-ink">{student.full_name}</p>
-              <p className="mt-0.5 text-sub text-secondary">
-                <span className="num">{student.wcode}</span>
-                {student.school ? ` · ${student.school}` : ''}
-              </p>
-              {student.note ? (
-                <p className="mt-1 text-sub text-body">
-                  {student.note}
-                  {student.note_by ? <span className="text-secondary"> · {student.note_by}</span> : null}
+      <LocalList rows={data.absent} label="Search absences" placeholder="Name, W-code or school"
+        text={row => `${row.full_name} ${row.wcode} ${row.school ?? ''}`}>{visible => (
+        <ul className="mt-6 border-t border-line">
+          {visible.map((student) => (
+            <li key={student.student_id} className="flex items-start gap-3 border-b border-line py-3">
+              <div className="min-w-0 flex-1">
+                <p className="text-base text-ink">{student.full_name}</p>
+                <p className="mt-0.5 text-sub text-secondary">
+                  <span className="num">{student.wcode}</span>
+                  {student.school ? ` · ${student.school}` : ''}
                 </p>
-              ) : null}
-            </div>
+                {student.note ? (
+                  <p className="mt-1 text-sub text-body">
+                    {student.note}
+                    {student.note_by ? <span className="text-secondary"> · {student.note_by}</span> : null}
+                  </p>
+                ) : null}
+              </div>
 
-            <Button variant="secondary" size="xs" className="shrink-0" onClick={() => setNoting(student)}>
-              {student.note ? 'Edit note' : 'Add note'}
-            </Button>
+              <Button variant="secondary" size="xs" className="shrink-0" onClick={() => setNoting(student)}>
+                {student.note ? 'Edit note' : 'Add note'}
+              </Button>
 
-            {canViewLedger && <TextLink state={linkState} to={`/students/${student.student_id}`} className="shrink-0">
-              Ledger
-            </TextLink>}
-          </li>
-        ))}
-      </ul>
+              {canViewLedger && <TextLink state={linkState} to={`/students/${student.student_id}`} className="shrink-0">
+                Ledger
+              </TextLink>}
+            </li>
+          ))}
+        </ul>
+      )}</LocalList>
 
       {data.absent.length === 0 ? (
         <p className="mt-8 text-base text-ink">Everyone is in. Nothing to follow up.</p>

@@ -340,6 +340,11 @@ func (s *Server) handleUpdateCampaign(w http.ResponseWriter, r *http.Request) {
 // the ledger rows carrying this campaign_id are the history, however they
 // were earned.
 func (s *Server) handleCampaignRecipients(w http.ResponseWriter, r *http.Request) {
+	page, ok := requestedPage(w, r)
+	if !ok {
+		return
+	}
+
 	campaignID, err := pathInt(r, "campaignID")
 	if err != nil {
 		writeProblem(w, r, err)
@@ -384,12 +389,14 @@ func (s *Server) handleCampaignRecipients(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	rows, err := s.Points.CampaignRecipients(r.Context(), campaignID, afterID, limit)
+	rows, err := s.Points.CampaignRecipients(r.Context(), campaignID, afterID, limit, r.URL.Query().Get("q"), page)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toCampaignRecipients(rows))
+	response := toCampaignRecipients(rows)
+	response.Total = pageTotal(page)
+	writeJSON(w, http.StatusOK, response)
 }
 
 type studentDraftRequest struct {

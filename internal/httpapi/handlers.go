@@ -126,6 +126,11 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (s *Server) handleCourses(w http.ResponseWriter, r *http.Request) {
+	page, ok := requestedPage(w, r)
+	if !ok {
+		return
+	}
+
 	limit := 0
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
@@ -173,6 +178,8 @@ func (s *Server) handleCourses(w http.ResponseWriter, r *http.Request) {
 	}
 
 	filter := service.CourseFilter{
+		Page:            page,
+		Live:            queryBool(r, "live"),
 		Query:           r.URL.Query().Get("q"),
 		Limit:           limit,
 		IncludeArchived: queryBool(r, "include_archived"),
@@ -214,6 +221,11 @@ func (s *Server) handleCourse(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStudents(w http.ResponseWriter, r *http.Request) {
+	page, ok := requestedPage(w, r)
+	if !ok {
+		return
+	}
+
 	limit := 20
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
@@ -235,7 +247,7 @@ func (s *Server) handleStudents(w http.ResponseWriter, r *http.Request) {
 	}
 	includePhones := user.Can(domain.PermStudent)
 
-	students, err := s.Catalog.Students(r.Context(), r.URL.Query().Get("q"), limit)
+	students, err := s.Catalog.Students(r.Context(), r.URL.Query().Get("q"), limit, page)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -249,5 +261,5 @@ func (s *Server) handleStudents(w http.ResponseWriter, r *http.Request) {
 			out = append(out, toStudentRedacted(st))
 		}
 	}
-	writeJSON(w, http.StatusOK, studentListResponse{Students: out})
+	writeJSON(w, http.StatusOK, studentListResponse{Students: out, Total: pageTotal(page)})
 }

@@ -18,6 +18,7 @@ export function useFilter<T extends string = string>(name: string, fallback: T =
   const value = raw !== null && valid(name, raw) && (!choices || choices.includes(raw)) ? raw : fallback
   function update(next: T, clear: string[] = []) {
     const params = new URLSearchParams(location.search)
+    if (['query', 'search', 'live', 'status', 'kind', 'from', 'to', 'rewardId', 'missing'].includes(name)) params.delete('page')
     for (const key of clear) params.delete(key)
     if (next === fallback) params.delete(name)
     else params.set(name, next)
@@ -33,15 +34,4 @@ export function useListContext() {
   const source = typeof previous === 'string' && /^\/(points|admin\/students|admin\/courses(?:\/\d+\/enrol)?|courses|rooms\/\d+(?:\/absences)?)(?:[?#]|$)/.test(previous)
     ? previous : undefined
   return { source, linkState: {staffList: pathname + search + hash} }
-}
-
-export function useCursorPages(name: string) {
-  const [history, update] = useFilter(name)
-  const pages = history.split(',').map(Number)
-  const cursors = pages.every(n => Number.isSafeInteger(n) && n > 0) ? pages : []
-  return {
-    after: cursors.at(-1),
-    newer: () => update(cursors.slice(0, -1).join(',')),
-    older: (id: number) => update([...cursors, id].join(',')),
-  }
 }

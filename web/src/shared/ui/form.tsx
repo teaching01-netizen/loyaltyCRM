@@ -65,7 +65,7 @@ export function TextInput({
   leading,
   trailing,
   ...rest
-}: React.InputHTMLAttributes<HTMLInputElement> & {
+}: React.ComponentPropsWithRef<'input'> & {
   invalid?: boolean
   leading?: ReactNode
   trailing?: ReactNode
@@ -105,7 +105,7 @@ export function TextInput({
 // rest (bg-subtle, borderless) that turns surface + tealdeep ring on
 // focus, a leading search glyph and a trailing clear affordance. The
 // text state is local, so typing re-renders this field only; the page
-// hears about the query through onQueryChange once the shared 200ms
+// hears about the query through onQueryChange once the shared 300ms
 // debounce settles -- the keystroke-stops-at-the-field rule. Label is
 // screen-reader-only by default (toolbar rows); visibleLabel renders
 // the Field label treatment for form-grid searches (points). External
@@ -114,6 +114,7 @@ export function TextInput({
 // round-tripping back through the value prop is recognised via the
 // emitted ref and ignored.
 export function SearchField({
+  inputRef,
   label,
   visibleLabel = false,
   value,
@@ -122,6 +123,7 @@ export function SearchField({
   className = '',
 }: {
   label: string
+  inputRef?: React.Ref<HTMLInputElement>
   visibleLabel?: boolean
   value: string
   onQueryChange: (value: string) => void
@@ -130,7 +132,7 @@ export function SearchField({
 }) {
   const id = useId()
   const [text, setText] = useState(value)
-  const debounced = useDebouncedValue(text, 200)
+  const debounced = useDebouncedValue(text, 300)
   const emitted = useRef(value)
 
   useEffect(() => {
@@ -150,6 +152,7 @@ export function SearchField({
   const field = (
     <TextInput
       id={id}
+      ref={inputRef}
       type="search"
       value={text}
       placeholder={placeholder}

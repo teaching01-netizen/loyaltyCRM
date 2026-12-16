@@ -16,6 +16,11 @@ import (
 // ---------------------------------------------------------------------------
 
 func (s *Server) handleRewards(w http.ResponseWriter, r *http.Request) {
+	page, ok := requestedPage(w, r)
+	if !ok {
+		return
+	}
+
 	limit := 0
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
@@ -26,16 +31,23 @@ func (s *Server) handleRewards(w http.ResponseWriter, r *http.Request) {
 		limit = parsed
 	}
 
-	rewards, err := s.Rewards.List(r.Context(), r.URL.Query().Get("q"), limit)
+	rewards, err := s.Rewards.List(r.Context(), r.URL.Query().Get("q"), limit, page)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toRewards(rewards))
+	response := toRewards(rewards)
+	response.Total = pageTotal(page)
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleRedemptions(w http.ResponseWriter, r *http.Request) {
+	page, ok := requestedPage(w, r)
+	if !ok {
+		return
+	}
+
 	rewardID, err := queryInt(r, "reward_id")
 	if err != nil {
 		writeProblem(w, r, err)
@@ -76,6 +88,7 @@ func (s *Server) handleRedemptions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := s.Rewards.Queue(r.Context(), service.QueueFilter{
+		Page:     page,
 		Status:   r.URL.Query().Get("status"),
 		RewardID: rewardID,
 		Query:    r.URL.Query().Get("q"),
@@ -89,7 +102,9 @@ func (s *Server) handleRedemptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toRedemptions(rows))
+	response := toRedemptions(rows)
+	response.Total = pageTotal(page)
+	writeJSON(w, http.StatusOK, response)
 }
 
 type deliverRequest struct {

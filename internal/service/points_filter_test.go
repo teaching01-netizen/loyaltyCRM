@@ -25,7 +25,7 @@ func (f *fakeFilterRepo) Movement(_ context.Context, flt store.MovementFilter) (
 	return []store.MovementRow{{WCode: "W240001", FullName: "Payton Rodboon"}}, nil
 }
 
-func (f *fakeFilterRepo) Balances(context.Context, string, int) ([]domain.Student, error) {
+func (f *fakeFilterRepo) Balances(context.Context, string, int, *domain.Page) ([]domain.Student, error) {
 	return nil, nil
 }
 

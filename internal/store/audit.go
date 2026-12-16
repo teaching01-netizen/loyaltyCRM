@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/warwick/checkin/internal/domain"
 )
 
 // Audit reads and writes the intent log. It is not CDC: a row says a person did
@@ -98,6 +100,7 @@ func (s *Store) Audited(ctx context.Context, fn func(q Querier) (*AuditSpec, err
 // ListFilter narrows the log. Every field is optional, so one screen can answer
 // "what happened to this student" and "what did this person do".
 type ListFilter struct {
+	Page     *domain.Page
 	Entity   string
 	EntityID string
 	ActorID  *uuid.UUID
@@ -106,26 +109,24 @@ type ListFilter struct {
 	Limit    int
 }
 
-// List returns the log newest first, cursor paginated.
+// List returns the log newest first.
 func (r *Audit) List(ctx context.Context, f ListFilter) ([]Entry, error) {
 	if f.Limit <= 0 || f.Limit > 200 {
 		f.Limit = 50
 	}
 
-	rows, err := r.db.Query(ctx, `
+	rows, err := queryPage(ctx, r.db, f.Page, f.Limit, `
 		select a.id, a.actor_id, coalesce(u.full_name, ''), a.action,
 		       a.entity, a.entity_id, coalesce(st.wcode,''), a.before, a.after, a.at
-		from audit_log a
+		`, `from audit_log a
 		left join users u on u.id = a.actor_id
   left join students st on st.id = case when a.entity_id ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' then a.entity_id::uuid end
 		where ($1 = '' or a.entity = $1)
-		  and ($2 = '' or a.entity_id = $2 or st.wcode = upper($2))
+		  and ($2 = '' or a.id::text = $2 or a.entity_id ilike '%' || $2 || '%' or st.wcode ilike '%' || $2 || '%' or u.full_name ilike '%' || $2 || '%')
 		  and ($3::uuid is null or a.actor_id = $3)
 		  and ($4 = '' or a.action = $4)
-		  and ($5::bigint is null or a.id < $5)
-		order by a.id desc
-		limit $6`,
-		f.Entity, f.EntityID, f.ActorID, f.Action, f.AfterID, f.Limit)
+		  and ($5::bigint is null or a.id < $5)`, `order by a.id desc`,
+		f.Entity, f.EntityID, f.ActorID, f.Action, f.AfterID)
 	if err != nil {
 		return nil, err
 	}

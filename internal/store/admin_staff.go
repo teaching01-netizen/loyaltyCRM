@@ -126,7 +126,7 @@ func (r *Admin) Staff(ctx context.Context) ([]StaffRow, error) {
 	rows, err := r.db.Query(ctx, `
 		select u.id, u.email, u.full_name, r.id, r.name, r.permissions, u.is_active, u.created_at
 		from users u join roles r on r.id = u.role_id
-		order by u.is_active desc, u.full_name`)
+		order by u.is_active desc, u.full_name, u.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -288,7 +288,7 @@ func (r *Admin) StaffSessions(ctx context.Context, userID uuid.UUID) ([]Session,
 		select id, user_id, ip::text, coalesce(user_agent, ''), created_at, last_seen_at, expires_at
 		from auth_sessions
 		where user_id = $1 and expires_at > now()
-		order by last_seen_at desc`, userID)
+		order by last_seen_at desc, id`, userID)
 	if err != nil {
 		return nil, err
 	}

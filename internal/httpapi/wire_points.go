@@ -119,6 +119,7 @@ type movementRow struct {
 }
 
 type movementListResponse struct {
+	Total      *int          `json:"total,omitempty"`
 	Entries    []movementRow `json:"entries"`
 	NextCursor *int64        `json:"next_cursor"`
 }

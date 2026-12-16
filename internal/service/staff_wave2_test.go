@@ -22,8 +22,8 @@ type failDeliverRepo struct {
 	failErr error
 }
 
-func (f *failDeliverRepo) List(ctx context.Context, q string, limit int) ([]store.Reward, error) {
-	return f.real.List(ctx, q, limit)
+func (f *failDeliverRepo) List(ctx context.Context, q string, limit int, page *domain.Page) ([]store.Reward, error) {
+	return f.real.List(ctx, q, limit, page)
 }
 func (f *failDeliverRepo) Queue(ctx context.Context, flt store.RedemptionFilter) ([]store.RedemptionRow, error) {
 	return f.real.Queue(ctx, flt)
@@ -241,7 +241,7 @@ func TestStaffProbeMovementTupleCursor(t *testing.T) {
 	r2 := recipient("2026-12-01T10:00:00Z")
 	r3 := recipient("2026-12-01T09:00:00Z")
 	svcPts := NewPoints(db, db.Points(), db.Presets(), db.Students(), timeBangkok(t), nil)
-	page1R, err := svcPts.CampaignRecipients(ctx, campaignID, nil, 2)
+	page1R, err := svcPts.CampaignRecipients(ctx, campaignID, nil, 2, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestStaffProbeMovementTupleCursor(t *testing.T) {
 		t.Fatalf("recipients page1 = [%d %d], want [%d %d]", movementViewID(page1R, 0), movementViewID(page1R, 1), r2, r3)
 	}
 	afterR := page1R[1].ID
-	page2R, err := svcPts.CampaignRecipients(ctx, campaignID, &afterR, 2)
+	page2R, err := svcPts.CampaignRecipients(ctx, campaignID, &afterR, 2, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

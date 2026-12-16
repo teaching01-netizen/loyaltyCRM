@@ -74,7 +74,7 @@ func authzStudents() []domain.Student {
 
 type authzCatalog struct{ catalogSvc }
 
-func (authzCatalog) Students(context.Context, string, int) ([]domain.Student, error) {
+func (authzCatalog) Students(context.Context, string, int, *domain.Page) ([]domain.Student, error) {
 	return authzStudents(), nil
 }
 
@@ -88,7 +88,7 @@ type authzPoints struct{ pointsSvc }
 
 type authzAdminStaff struct{ adminStaffSvc }
 
-func (authzPoints) Balances(context.Context, string, int) ([]domain.Student, error) {
+func (authzPoints) Balances(context.Context, string, int, *domain.Page) ([]domain.Student, error) {
 	return authzStudents(), nil
 }
 func (authzPoints) BulkAdjustByPreset(context.Context, int64, []string, domain.User, uuid.UUID) (service.BulkAdjustResult, error) {

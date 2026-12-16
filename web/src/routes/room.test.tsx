@@ -138,7 +138,7 @@ it('combines missing attendance with W-code search and resets the roster', async
   expect(screen.queryByText('Ada Srisai')).toBeNull()
   expect(screen.getByText('Ben Boon')).toBeInTheDocument()
   fireEvent.change(search, { target: { value: 'w000001' } })
-  expect(screen.getByText('No matching students')).toBeInTheDocument()
+  expect(await screen.findByText('No matching students')).toBeInTheDocument()
   fireEvent.click(screen.getByText('Reset roster'))
   expect(screen.getByText('Ada Srisai')).toBeInTheDocument()
 })

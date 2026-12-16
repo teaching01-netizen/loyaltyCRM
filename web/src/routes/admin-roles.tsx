@@ -1,3 +1,4 @@
+import { LocalList } from '../shared/ui/pagination'
 import { snackbar } from '../shared/snackbar'
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -49,26 +50,29 @@ export function AdminRolesRoute() {
       {queryGate(roles, 'roles')}
 
       {roles.data ? (
-        <ul className="mt-6 border-t border-line">
-          {roles.data.roles.map((role) => (
-            <li key={role.role_id} className="border-b border-line py-3">
-              <div className="flex items-center gap-3">
-                <div className="min-w-0 flex-1">
-                  <p className="text-base font-medium text-ink">{role.name}</p>
-                  <p className="num mt-0.5 text-sub text-secondary">
-                    {role.permissions.length} of {roles.data.all_permissions.length} permissions
-                  </p>
+        <LocalList rows={roles.data.roles} label="Search roles" placeholder="Role or permission"
+          text={row => `${row.name} ${row.permissions.map(permissionLabel).join(' ')}`}>{visible => (
+          <ul className="mt-6 border-t border-line">
+            {visible.map((role) => (
+              <li key={role.role_id} className="border-b border-line py-3">
+                <div className="flex items-center gap-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-base font-medium text-ink">{role.name}</p>
+                    <p className="num mt-0.5 text-sub text-secondary">
+                      {role.permissions.length} of {roles.data!.all_permissions.length} permissions
+                    </p>
+                  </div>
+                  <Button variant="secondary" size="xs" onClick={() => setSelected(role)}>
+                    Edit
+                  </Button>
+                  <Button variant="dangerQuiet" size="xs" onClick={() => setDeleting(role)}>
+                    Delete
+                  </Button>
                 </div>
-                <Button variant="secondary" size="xs" onClick={() => setSelected(role)}>
-                  Edit
-                </Button>
-                <Button variant="dangerQuiet" size="xs" onClick={() => setDeleting(role)}>
-                  Delete
-                </Button>
-              </div>
-            </li>
-          ))}
-        </ul>
+              </li>
+            ))}
+          </ul>
+        )}</LocalList>
       ) : null}
 
       {creating && roles.data ? (

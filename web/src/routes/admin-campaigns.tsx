@@ -1,15 +1,16 @@
+import { Pagination, pageRows, usePage, pageSize } from '../shared/ui/pagination'
 import { snackbar } from '../shared/snackbar'
 import { useFilter } from '../shared/use-filter'
 import { queryGate } from '../shared/ui/async'
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { problemDetail } from '../shared/api/client'
 import { awardCampaignPoints, createCampaign, listCampaignRecipients, listCampaigns, updateCampaign } from '../shared/api/ops/campaigns'
 import { searchStudents } from '../shared/api/ops/students'
 import { qk } from '../shared/api/keys'
 import { formatDateTime } from '../shared/format'
 import type { BulkFailure, Campaign, CampaignDraft, CampaignKind, Student } from '../shared/api/types'
-import { ConfirmDialog, Checkbox, Field, FormActions, FormError, Select, TextInput, useEntityForm } from '../shared/ui/form'
+import { SearchField, ConfirmDialog, Checkbox, Field, FormActions, FormError, Select, TextInput, useEntityForm } from '../shared/ui/form'
 import { Button } from '../shared/ui/button'
 import { Segmented } from '../shared/ui/segmented'
 import { BottomDialog } from '../shared/ui/dialog'
@@ -22,8 +23,6 @@ const KINDS: { value: CampaignKind; label: string; hint: string }[] = [
   { value: 'normal', label: 'Normal', hint: 'Awarded by hand' },
   { value: 'specify_course', label: 'Specific course', hint: 'Awarded inside one course' },
 ]
-
-const RECIPIENTS_PAGE_SIZE = 20
 
 // Campaigns is the admin table. A campaign is a rule, not a screen, so this is
 // the only page that shows one on its own.
@@ -42,6 +41,7 @@ export function AdminCampaignsRoute() {
     placeholderData: keepPreviousData,
   })
 
+  const paging = usePage()
   const [search, setSearch] = useFilter('search')
   const matches = campaigns.data?.campaigns.filter(campaign =>
     `${campaign.code ?? ''} ${campaign.name}`.toLowerCase().includes(search.trim().toLowerCase()))
@@ -89,8 +89,7 @@ export function AdminCampaignsRoute() {
       </div>
 
       <div className="mt-6 flex flex-wrap items-center gap-3">
-        <input type="search" className="staff-search" placeholder="Campaign name or code"
-          aria-label="Search campaigns" value={search} onChange={event => setSearch(event.target.value)} />
+        <SearchField label="Search campaigns" placeholder="Campaign name or code" value={search} onQueryChange={setSearch} />
         <Segmented
           label="Filter by kind"
           value={kind}
@@ -115,7 +114,7 @@ export function AdminCampaignsRoute() {
         {matches?.length === 0 && !!campaigns.data?.campaigns.length && (
           <p className="py-6" role="status">No matching campaigns. <button className="underline" onClick={() => setSearch('')}>Clear search</button></p>
         )}
-        {matches?.map((campaign) => (
+        {matches && pageRows(matches, paging.page).map((campaign) => (
           <div key={campaign.campaign_id} className="flex items-center gap-4 border-b border-line py-3">
             <p className="num w-16 shrink-0 text-sub font-medium text-ink">{campaign.code || '—'}</p>
 
@@ -163,6 +162,7 @@ export function AdminCampaignsRoute() {
           </div>
         ))}
 
+        <Pagination {...paging} total={matches?.length} disabled={campaigns.isPlaceholderData} />
         {campaigns.data && !campaigns.isPlaceholderData && campaigns.data.campaigns.length === 0 ? (
           <p className="py-10 text-base text-ink">No campaigns of that kind yet.</p>
         ) : null}
@@ -333,7 +333,6 @@ function kindLabel(kind: CampaignKind): string {
   return KINDS.find((k) => k.value === kind)?.label ?? kind
 }
 
-
 // AwardCampaignDialog gives one campaign's points to named students. The amount
 // is the campaign's: the dialog shows it and never asks for it, so a coordinator
 // cannot award 5000 against a 10 point rule.
@@ -348,27 +347,21 @@ function AwardCampaignDialog({ campaign, onClose }: { campaign: Campaign; onClos
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<{ awarded: string[]; failed: BulkFailure[] } | null>(null)
 
+  const [studentPage, setStudentPage] = useState(1)
   const search = useQuery({
-    queryKey: qk.students(query),
-    queryFn: () => searchStudents(query),
+    queryKey: [...qk.students(query), studentPage],
+    queryFn: () => searchStudents(query, pageSize, studentPage),
     enabled: query.trim().length >= 2,
     staleTime: 30_000,
   })
 
-  // The recipients history loads with the sheet: the dialog mounts only
-  // while awarding, so this query is the sheet-open fetch. Its key is local
-  // (keys.ts is frozen this wave), mirroring the redemptions local key.
-  const recipients = useInfiniteQuery({
-    queryKey: ['campaign-recipients', campaign.campaign_id] as const,
-    queryFn: ({ pageParam }) =>
-      listCampaignRecipients(campaign.campaign_id, pageParam, RECIPIENTS_PAGE_SIZE),
-    initialPageParam: undefined as number | undefined,
-    // The server returns a cursor for any non-empty page, so a short page
-    // is the last one (same reasoning as the redemptions queue).
-    getNextPageParam: (last) =>
-      last.recipients.length < RECIPIENTS_PAGE_SIZE ? undefined : (last.next_cursor ?? undefined),
+  const [recipientQuery, setRecipientQuery] = useState('')
+  const [page, setPage] = useState(1)
+  const recipients = useQuery({
+    queryKey: ['campaign-recipients', campaign.campaign_id, recipientQuery, page],
+    queryFn: () => listCampaignRecipients(campaign.campaign_id, page, pageSize, recipientQuery),
   })
-  const recipientRows = recipients.data?.pages.flatMap((page) => page.recipients) ?? []
+  const recipientRows = recipients.data?.recipients ?? []
 
   function refreshAwards() {
     for (const queryKey of [['campaign-recipients', campaign.campaign_id], qk.campaignsPrefix(), ['balances'], ['movement'], ['ledger']]) {
@@ -414,23 +407,15 @@ function AwardCampaignDialog({ campaign, onClose }: { campaign: Campaign; onClos
         <TemplateLink kind="campaign-awards" />
         <ImportButton path={awardImportPath} label="Import W-codes" onDone={refreshAwards} />
       </div>
-      <label className="mt-4 block">
-        <span className="mb-2 block text-sub font-medium text-ink">Find a student</span>
-        <input
-          ref={searchRef}
-          type="search"
-          placeholder="W-code, name or nickname"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          className="h-11 md:h-10 w-full rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
-        />
-      </label>
+      <div className="mt-4">
+        <SearchField inputRef={searchRef} label="Find a student" visibleLabel placeholder="W-code, name or nickname"
+          value={query} onQueryChange={value => { setQuery(value); setStudentPage(1) }} />
+      </div>
 
       {query.trim().length >= 2 && queryGate(search, 'students')}
-      {query.trim().length >= 2 && search.data && search.data.students.length >= 20 &&
-        <p role="status">Showing the first 20 matches. Narrow your search to find another student.</p>}
       {search.data && query.trim().length >= 2 ? (
         <ul className="mt-2 max-h-56 overflow-y-auto">
+          {search.data.students.length === 0 && <li role="status">No matching students.</li>}
           {search.data.students.map((student) => {
             const already = chosen.some((row) => row.student_id === student.student_id)
             return (
@@ -450,6 +435,8 @@ function AwardCampaignDialog({ campaign, onClose }: { campaign: Campaign; onClos
           })}
         </ul>
       ) : null}
+
+      {query.trim().length >= 2 && <Pagination page={studentPage} onPage={setStudentPage} total={search.data?.total} />}
 
       {chosen.length > 0 ? (
         <ul className="mt-4 flex flex-wrap gap-2">
@@ -509,6 +496,8 @@ function AwardCampaignDialog({ campaign, onClose }: { campaign: Campaign; onClos
 
       <div className="mt-8">
         <h3 className="text-base font-medium text-ink">Recipients</h3>
+        <SearchField label="Search recipients" placeholder="Name or W-code" value={recipientQuery}
+          onQueryChange={value => { setRecipientQuery(value); setPage(1) }} />
         {recipients.isPending ? (
           <p className="mt-3 text-sub text-secondary">Loading recipients…</p>
         ) : recipients.isError ? (
@@ -517,7 +506,7 @@ function AwardCampaignDialog({ campaign, onClose }: { campaign: Campaign; onClos
             <Button variant="quiet" onClick={() => void recipients.refetch()}>Try again</Button>
           </p>
         ) : recipientRows.length === 0 ? (
-          <p className="mt-3 text-sub text-secondary">No recipients yet.</p>
+          <p className="mt-3 text-sub text-secondary">{recipientQuery ? 'No matching recipients.' : 'No recipients yet.'}</p>
         ) : (
           <>
             <ul className="mt-3 border-t border-line">
@@ -535,21 +524,9 @@ function AwardCampaignDialog({ campaign, onClose }: { campaign: Campaign; onClos
                 </li>
               ))}
             </ul>
-            {recipients.hasNextPage ? (
-              <div className="mt-4">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  pending={recipients.isFetchingNextPage}
-                  pendingLabel="Loading more"
-                  onClick={() => void recipients.fetchNextPage()}
-                >
-                  Load more
-                </Button>
-              </div>
-            ) : null}
           </>
         )}
+        <Pagination page={page} onPage={setPage} total={recipients.data?.total} />
       </div>
     </BottomDialog>
   )

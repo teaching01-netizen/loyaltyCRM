@@ -175,12 +175,18 @@ func (s *Server) handleMigrationJobs(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	rows, configured, err := s.Migration.Jobs(r.Context(), limit)
+	page, ok := requestedPage(w, r)
+	if !ok {
+		return
+	}
+	rows, configured, err := s.Migration.Jobs(r.Context(), limit, r.URL.Query().Get("q"), page)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toMigrationJobs(rows, configured, s.Migration.FullSyncConfigured()))
+	response := toMigrationJobs(rows, configured, s.Migration.FullSyncConfigured())
+	response.Total = pageTotal(page)
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleMigrationSchedule(w http.ResponseWriter, r *http.Request) {

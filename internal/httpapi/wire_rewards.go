@@ -29,6 +29,7 @@ type rewardRow struct {
 }
 
 type rewardListResponse struct {
+	Total   *int        `json:"total,omitempty"`
 	Rewards []rewardRow `json:"rewards"`
 }
 
@@ -76,6 +77,7 @@ type redemptionRow struct {
 }
 
 type redemptionListResponse struct {
+	Total       *int            `json:"total,omitempty"`
 	Redemptions []redemptionRow `json:"redemptions"`
 	NextCursor  *int64          `json:"next_cursor"`
 }

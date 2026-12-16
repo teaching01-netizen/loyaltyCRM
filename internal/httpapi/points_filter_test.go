@@ -35,7 +35,7 @@ type filterPointsSvc struct {
 	bulkResult   service.BulkAdjustResult
 }
 
-func (f *filterPointsSvc) CampaignRecipients(_ context.Context, campaignID int64, afterID *int64, limit int) ([]service.MovementView, error) {
+func (f *filterPointsSvc) CampaignRecipients(_ context.Context, campaignID int64, afterID *int64, limit int, query string, page *domain.Page) ([]service.MovementView, error) {
 	f.recipCampaignID = campaignID
 	f.recipAfter = afterID
 	f.recipLimit = limit
@@ -47,7 +47,7 @@ func (f *filterPointsSvc) Movement(_ context.Context, flt service.MovementFilter
 	return f.movementRows, nil
 }
 
-func (f *filterPointsSvc) Balances(_ context.Context, q string, limit int) ([]domain.Student, error) {
+func (f *filterPointsSvc) Balances(_ context.Context, q string, limit int, page *domain.Page) ([]domain.Student, error) {
 	f.balancesQuery = q
 	f.balancesLimit = limit
 	return f.balancesRows, nil
@@ -143,5 +143,22 @@ func TestMovementCSVSharesDateRangeFilter(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "Date,Student ID,Fullname") {
 		t.Fatalf("CSV body: got %q, want the movement header row", rec.Body.String())
+	}
+}
+
+func TestMovementNumberedPage(t *testing.T) {
+	points := &filterPointsSvc{}
+	s := &Server{Points: points, Config: &config.Config{BangkokLocation: time.UTC}}
+	for _, query := range []string{"page=0", "page=-1", "page=1.5", "page=999999999999999999999", "page=1&after=9"} {
+		rec := httptest.NewRecorder()
+		s.handleMovement(rec, httptest.NewRequest("GET", "/points/movement?"+query, nil))
+		if rec.Code < 400 || rec.Code >= 500 || points.got.Page != nil {
+			t.Fatalf("invalid %q: %d %s", query, rec.Code, rec.Body.String())
+		}
+	}
+	rec := httptest.NewRecorder()
+	s.handleMovement(rec, httptest.NewRequest("GET", "/points/movement?page=3&limit=10&q=Ada", nil))
+	if rec.Code != 200 || points.got.Page.Offset(points.got.Limit) != 20 || points.got.StudentQuery != "Ada" || !strings.Contains(rec.Body.String(), `"total":0`) {
+		t.Fatalf("filter=%+v status=%d response=%s", points.got, rec.Code, rec.Body.String())
 	}
 }

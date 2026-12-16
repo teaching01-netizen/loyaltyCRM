@@ -305,6 +305,7 @@ type Drift struct {
 // MovementFilter is the global ledger screen's filter. Every field is
 // optional; the zero value is the most recent movement overall.
 type MovementFilter struct {
+	Page         *domain.Page
 	StudentQuery string
 	CampaignID   *int64
 	CourseID     *int64
@@ -355,7 +356,7 @@ func (r *Points) Movement(ctx context.Context, f MovementFilter) ([]MovementRow,
 		id := *f.AfterID
 		cursorID = &id
 	}
-	rows, err := r.db.Query(ctx, `
+	rows, err := queryPage(ctx, r.db, f.Page, f.Limit, `
 		select l.id, l.student_id, s.wcode, s.full_name, l.points, l.origin,
 		       l.campaign_id, coalesce(cam.name, ''),
 		       l.course_id, coalesce(co.name, ''),
@@ -366,24 +367,22 @@ func (r *Points) Movement(ctx context.Context, f MovementFilter) ([]MovementRow,
 		       l.actor_id, coalesce(u.full_name, ''),
 		       l.created_at,
 		       (l.corrects_entry_id is not null or l.origin = 'adjustment') as adjusted
-		from points_ledger l
+		`, `from points_ledger l
 		join students s on s.id = l.student_id
 		left join campaigns cam on cam.id = l.campaign_id
 		left join courses co on co.id = l.course_id
 		left join rewards rw on rw.id = l.reward_id
 		left join users u on u.id = l.actor_id
-		where ($1 = '' or s.wcode = upper($1) or s.full_name ilike '%' || $1 || '%')
+		where ($1 = '' or s.wcode ilike '%' || $1 || '%' or s.full_name ilike '%' || $1 || '%')
 		  and ($2::bigint is null or l.campaign_id = $2)
 		  and ($3::bigint is null or l.course_id = $3)
 		  and ($4::timestamptz is null or l.created_at >= $4)
 		  and ($5::timestamptz is null or l.created_at < $5)
 		  and ($6::boolean is null or ((l.corrects_entry_id is not null or l.origin = 'adjustment') = $6))
-		  and ($7::timestamptz is null or (l.created_at, l.id) < ($7::timestamptz, $8::bigint))
-		order by l.created_at desc, l.id desc
-		limit $9`,
+		  and ($7::timestamptz is null or (l.created_at, l.id) < ($7::timestamptz, $8::bigint))`, `order by l.created_at desc, l.id desc`,
 		// Plan against the actual filters. A generic plan can scan every
 		// student's history even for the unfiltered first 100 movements.
-		pgx.QueryExecModeExec, f.StudentQuery, f.CampaignID, f.CourseID, f.From, f.To, f.Adjusted, cursorCreatedAt, cursorID, f.Limit)
+		f.StudentQuery, f.CampaignID, f.CourseID, f.From, f.To, f.Adjusted, cursorCreatedAt, cursorID)
 	if err != nil {
 		return nil, err
 	}
@@ -414,24 +413,22 @@ func (r *Points) Movement(ctx context.Context, f MovementFilter) ([]MovementRow,
 
 // Balances returns students with their cached balance, for the balances list.
 // The balance is the cache column, which the reconcile command keeps honest.
-func (r *Points) Balances(ctx context.Context, q string, limit int) ([]domain.Student, error) {
+func (r *Points) Balances(ctx context.Context, q string, limit int, page *domain.Page) ([]domain.Student, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	if limit > 10000 {
 		limit = 10000
 	}
-	rows, err := r.db.Query(ctx, `
+	rows, err := queryPage(ctx, r.db, page, limit, `
 		select `+studentColumns+`,
 		       coalesce(b.balance, 0)
-		from students s
+		`, `from students s
 		left join point_balances b on b.student_id = s.id
 		where $1 = ''
-		   or s.wcode = upper($1)
+		   or s.wcode ilike '%' || $1 || '%'
 		   or s.full_name ilike '%' || $1 || '%'
-		   or coalesce(s.nickname, '') ilike '%' || $1 || '%'
-		order by coalesce(b.balance, 0) desc, s.full_name
-		limit $2`, q, limit)
+		   or coalesce(s.nickname, '') ilike '%' || $1 || '%'`, `order by coalesce(b.balance, 0) desc, s.full_name, s.id`, q)
 	if err != nil {
 		return nil, err
 	}

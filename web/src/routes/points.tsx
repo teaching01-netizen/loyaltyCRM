@@ -1,6 +1,7 @@
+import { LocalList, Pagination, usePage, pageSize } from '../shared/ui/pagination'
 import { snackbar } from '../shared/snackbar'
 import { meQuery } from '../shared/api/ops/session'
-import { useCursorPages, useFilter, useListContext } from '../shared/use-filter'
+import { useFilter, useListContext } from '../shared/use-filter'
 import { useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -42,12 +43,10 @@ export function PointsRoute() {
 function Balances() {
   const { linkState } = useListContext()
   const [q, setQ] = useFilter('balanceQuery')
-  const [size, setSize] = useFilter<string>('balanceLimit', '100')
-  // offcut: the API returns a prefix, capped at 10,000. Use a cursor if larger cohorts need browsing.
-  const limit = /^[1-9]\d{0,2}00$/.test(size) ? Math.min(Number(size), 10000) : 100
+  const paging = usePage('balancePage')
   const balances = useQuery({
-    queryKey: [...qk.balances(q), limit],
-    queryFn: () => listBalances(q, Math.min(limit + 1, 10000)),
+    queryKey: [...qk.balances(q), paging.page],
+    queryFn: () => listBalances(q, pageSize, paging.page),
     placeholderData: keepPreviousData,
   })
 
@@ -61,12 +60,12 @@ function Balances() {
         <ExportLink href={balancesExportHref}>Export CSV</ExportLink>
       </div>
       <div className="mt-4 max-w-sm">
-        <SearchField label="Search students" visibleLabel value={q} onQueryChange={value => setQ(value, ['balanceLimit'])} placeholder="W-code, name or nickname" />
+        <SearchField label="Search students" visibleLabel value={q} onQueryChange={value => setQ(value, ['balancePage'])} placeholder="W-code, name or nickname" />
       </div>
       {balances.isPlaceholderData && <p role="status">Updating balances…</p>}
       {queryGate(balances, 'the balances') ?? (
         <ul inert={balances.isPlaceholderData || undefined} aria-busy={balances.isPlaceholderData} className="mt-4 border-t border-line">
-          {(balances.data?.students ?? []).slice(0, limit).map((s) => (
+          {(balances.data?.students ?? []).map((s) => (
             <li
               key={s.student_id}
               className="group relative flex items-baseline gap-3 border-b border-line py-2.5 transition-[color,background-color,border-color,opacity,transform] duration-140 hover:bg-subtle"
@@ -88,11 +87,7 @@ function Balances() {
           ))}
         </ul>
       )}
-      {balances.data && balances.data.students.length > limit && (
-        <Button className="mt-4" size="sm" variant="secondary" pending={balances.isFetching}
-          pendingLabel="Loading…" onClick={() => setSize(String(limit + 100))}>Load more balances</Button>
-      )}
-      {balances.data?.students.length === 10000 && <p role="status">Showing up to 10,000 matches. Search by W-code to find another student.</p>}
+      {balances.data && <Pagination {...paging} total={balances.data.total ?? balances.data.students.length} disabled={balances.isPlaceholderData} />}
       {balances.data && balances.data.students.length === 0 ? (
         <p className="mt-4 text-base text-ink">No students match.</p>
       ) : null}
@@ -109,7 +104,7 @@ function Movement() {
   const [from, setFrom] = useFilter('from')
   const [to, setTo] = useFilter('to')
   const [adjusted, setAdjusted] = useFilter<string>('adjusted', '', ['', 'true', 'false'])
-  const { after, older, newer } = useCursorPages('movementPages')
+  const paging = usePage('movementPages')
 
   const campaigns = useQuery({
     queryKey: qk.campaigns(''),
@@ -129,8 +124,8 @@ function Movement() {
   if (to) params.set('to', to)
   if (adjusted) params.set('adjusted', adjusted)
   const exportHref = '/api/v1/points/movement.csv' + (params.size ? '?' + params.toString() : '')
-  params.set('limit', '51')
-  if (after !== undefined) params.set('after', String(after))
+  params.set('limit', String(pageSize))
+  params.set('page', String(paging.page))
   const qs = params.toString()
 
   const movement = useQuery({
@@ -139,8 +134,7 @@ function Movement() {
     placeholderData: keepPreviousData,
   })
 
-  const entries = movement.data?.entries.slice(0,50) ?? []
-  const last = entries.at(-1)
+  const entries = movement.data?.entries ?? []
 
   return (
     <div className="mt-6">
@@ -238,18 +232,7 @@ function Movement() {
           {movement.data && movement.data.entries.length === 0 ? (
             <p className="mt-6 text-base text-ink">No movement matches these filters.</p>
           ) : null}
-          <div className="mt-4 flex gap-3">
-            {after !== undefined ? (
-              <Button variant="secondary" size="sm" disabled={movement.isFetching} onClick={newer}>
-                Newer entries
-              </Button>
-            ) : null}
-            {last && (movement.data?.entries.length ?? 0) > 50 ? (
-              <Button variant="secondary" size="sm" disabled={movement.isFetching} onClick={() => older(last.entry_id)}>
-                Older entries
-              </Button>
-            ) : null}
-          </div>
+          {movement.data && <Pagination {...paging} total={movement.data.total ?? movement.data.entries.length} disabled={movement.isPlaceholderData} />}
         </>
       )}
     </div>
@@ -339,33 +322,36 @@ function Presets() {
       ) : null}
 
       {queryGate(presets, 'the presets') ?? (
-        <ul className="mt-4 border-t border-line">
-          {(presets.data?.presets ?? []).map((p) => (
-            <li key={p.preset_id} className="border-b border-line py-2.5">
-              <div className="flex flex-wrap items-baseline gap-3">
-                <span className="min-w-24 flex-1 break-words text-base text-ink">{p.reason}</span>
-                <span className="num w-16 text-right text-base text-ink">
-                  {p.points > 0 ? `+${p.points}` : p.points}
-                </span>
-                {confirming === p.preset_id ? (
-                  <>
-                    <Button variant="danger" size="xs" pending={remove.isPending} pendingLabel="Deleting…" onClick={() => remove.mutate(p.preset_id)}>
-                      Confirm delete
+        <LocalList rows={(presets.data?.presets ?? [])} label="Search presets" placeholder="Reason or points"
+          text={row => `${row.reason} ${row.points}`}>{visible => (
+          <ul className="mt-4 border-t border-line">
+            {visible.map((p) => (
+              <li key={p.preset_id} className="border-b border-line py-2.5">
+                <div className="flex flex-wrap items-baseline gap-3">
+                  <span className="min-w-24 flex-1 break-words text-base text-ink">{p.reason}</span>
+                  <span className="num w-16 text-right text-base text-ink">
+                    {p.points > 0 ? `+${p.points}` : p.points}
+                  </span>
+                  {confirming === p.preset_id ? (
+                    <>
+                      <Button variant="danger" size="xs" pending={remove.isPending} pendingLabel="Deleting…" onClick={() => remove.mutate(p.preset_id)}>
+                        Confirm delete
+                      </Button>
+                      <Button variant="secondary" size="xs" disabled={remove.isPending} onClick={() => setConfirming(null)}>
+                        Keep
+                      </Button>
+                    </>
+                  ) : (
+                    <Button variant="dangerQuiet" size="xs" onClick={() => setConfirming(p.preset_id)}>
+                      Delete
                     </Button>
-                    <Button variant="secondary" size="xs" disabled={remove.isPending} onClick={() => setConfirming(null)}>
-                      Keep
-                    </Button>
-                  </>
-                ) : (
-                  <Button variant="dangerQuiet" size="xs" onClick={() => setConfirming(p.preset_id)}>
-                    Delete
-                  </Button>
-                )}
-              </div>
-              <PresetBulkImport presetId={p.preset_id} presetReason={p.reason} points={p.points} onDone={invalidateAfterBulk} />
-            </li>
-          ))}
-        </ul>
+                  )}
+                </div>
+                <PresetBulkImport presetId={p.preset_id} presetReason={p.reason} points={p.points} onDone={invalidateAfterBulk} />
+              </li>
+            ))}
+          </ul>
+        )}</LocalList>
       )}
       {presets.data && presets.data.presets.length === 0 ? (
         <p className="mt-4 text-base text-ink">No presets yet.</p>

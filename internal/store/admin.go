@@ -174,7 +174,7 @@ func (r *Admin) EnrolledStudents(ctx context.Context, courseID int64) ([]domain.
 		join students s on s.id = e.student_id
 		left join point_balances b on b.student_id = s.id
 		where e.course_id = $1
-		order by s.full_name`, courseID)
+		order by s.full_name, s.id`, courseID)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +239,7 @@ func (r *Admin) Campaigns(ctx context.Context, kind string) ([]domain.Campaign, 
 		select `+campaignColumns+`
 		from campaigns
 		where ($1 = '' or kind = $1)
-		order by kind, name`, kind)
+		order by kind, name, id`, kind)
 	if err != nil {
 		return nil, err
 	}

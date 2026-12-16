@@ -60,6 +60,7 @@ func toStudent(s domain.Student, crypto *service.PhoneCrypto) studentResponse {
 }
 
 type studentListResponse struct {
+	Total    *int              `json:"total,omitempty"`
 	Students []studentResponse `json:"students"`
 }
 

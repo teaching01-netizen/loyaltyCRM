@@ -1,6 +1,7 @@
+import { LocalList, Pagination, pageSize } from '../shared/ui/pagination'
 import { useDiscard } from '../shared/ui/dialog'
 import { useEffect, useRef, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import {
   applySync,
@@ -16,7 +17,7 @@ import { FullMerge } from './full-merge'
 import { SyncSchedule } from './sync-schedule'
 import { post, problemDetail } from '../shared/api/client'
 import { qk } from '../shared/api/keys'
-import { ConfirmDialog } from '../shared/ui/form'
+import { SearchField, ConfirmDialog } from '../shared/ui/form'
 import { queryGate } from '../shared/ui/async'
 import { snackbar } from '../shared/snackbar'
 import type {
@@ -70,45 +71,51 @@ function ReportTable({
   return (
     <div className="mt-4">
       <div className="overflow-x-auto">
-        <table className="w-full text-left text-sub">
-          <thead>
-            <tr className="border-b border-line text-secondary">
-              <th className="py-2 pr-3 font-medium">Entity</th>
-              <th className="py-2 pr-3 font-medium">Rows</th>
-              <th className="py-2 pr-3 font-medium">New</th>
-              <th className="py-2 pr-3 font-medium">Changed</th>
-              <th className="py-2 pr-3 font-medium">Conflict</th>
-              <th className="py-2 font-medium">Quarantined</th>
-            </tr>
-          </thead>
-          <tbody>
-            {entities.map((e, i) => (
-              <tr
-                key={e.entity}
-                className="border-b border-line animate-fade-in"
-                style={{ animationDelay: `${Math.min(i * 35, 420)}ms`, animationFillMode: 'both' }}
-              >
-                <td className="py-2 pr-3">{e.entity}</td>
-                <td className="py-2 pr-3 num">{e.total}</td>
-                <td className="py-2 pr-3 num">{e.new_count}</td>
-                <td className="py-2 pr-3 num">{e.changed_count}</td>
-                <td className="py-2 pr-3 num">{e.conflict_count}</td>
-                <td className="py-2 num">{e.quarantined_count}</td>
+        <LocalList rows={entities} label="Search entities" placeholder="Entity name"
+          text={row => row.entity}>{visible => (
+          <table className="w-full text-left text-sub">
+            <thead>
+              <tr className="border-b border-line text-secondary">
+                <th className="py-2 pr-3 font-medium">Entity</th>
+                <th className="py-2 pr-3 font-medium">Rows</th>
+                <th className="py-2 pr-3 font-medium">New</th>
+                <th className="py-2 pr-3 font-medium">Changed</th>
+                <th className="py-2 pr-3 font-medium">Conflict</th>
+                <th className="py-2 font-medium">Quarantined</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {visible.map((e, i) => (
+                <tr
+                  key={e.entity}
+                  className="border-b border-line animate-fade-in"
+                  style={{ animationDelay: `${Math.min(i * 35, 420)}ms`, animationFillMode: 'both' }}
+                >
+                  <td className="py-2 pr-3">{e.entity}</td>
+                  <td className="py-2 pr-3 num">{e.total}</td>
+                  <td className="py-2 pr-3 num">{e.new_count}</td>
+                  <td className="py-2 pr-3 num">{e.changed_count}</td>
+                  <td className="py-2 pr-3 num">{e.conflict_count}</td>
+                  <td className="py-2 num">{e.quarantined_count}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}</LocalList>
       </div>
       {quarantine && quarantine.length > 0 ? (
         <div className="mt-3 max-h-48 overflow-y-auto">
           <p className="text-sub font-medium text-ink">Quarantined rows</p>
-          <ul className="mt-1 list-none space-y-1">
-            {quarantine.map((q, i) => (
-              <li key={`${q.entity}:${q.key}:${i}`} className="text-sub text-secondary">
-                <span className="font-medium text-body">{q.entity}</span> <span className="num whitespace-nowrap">{/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/i.test(q.key) ? `Record ${i + 1}` : q.key}</span> — {q.reason}
-              </li>
-            ))}
-          </ul>
+          <LocalList rows={quarantine.map((q, i) => ({ ...q, index: i }))} label="Search quarantined rows" placeholder="Entity or reason"
+            text={row => `${row.entity} ${row.reason}`}>{visible => (
+            <ul className="mt-1 list-none space-y-1">
+              {visible.map((q, i) => (
+                <li key={`${q.entity}:${q.key}:${i}`} className="text-sub text-secondary">
+                  <span className="font-medium text-body">{q.entity}</span> <span className="num whitespace-nowrap">{/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/i.test(q.key) ? `Record ${q.index + 1}` : q.key}</span> — {q.reason}
+                </li>
+              ))}
+            </ul>
+          )}</LocalList>
         </div>
       ) : null}
     </div>
@@ -330,7 +337,13 @@ export function AdminMigrationRoute() {
   const reviewedUploadRef = useRef<string | null>(null)
   const applyingRef = useRef(false)
 
-  const jobs = useQuery({ queryKey: qk.migrationJobs(), queryFn: () => listMigrationJobs() })
+  const [jobQuery, setJobQuery] = useState('')
+  const [historyPage, setHistoryPage] = useState(1)
+  const jobs = useQuery({
+    queryKey: [...qk.migrationJobs(), jobQuery, historyPage],
+    placeholderData: keepPreviousData,
+    queryFn: () => listMigrationJobs(jobQuery, historyPage, pageSize),
+  })
   const syncConfigured = jobs.data?.sync_configured ?? false
   const rebuildConfigured = jobs.data?.rebuild_configured ?? false
 
@@ -682,12 +695,15 @@ export function AdminMigrationRoute() {
                   <details className="my-3 text-sub">
                     <summary className="cursor-pointer">{job.report.balance_differences.length} point balances differ. Apply sync leaves live balances unchanged.</summary>
                     <div className="mt-2 max-h-64 overflow-auto">
-                      <table className="w-full text-left">
-                        <thead><tr><th>Student</th><th>Old site</th><th>Rebuilt</th></tr></thead>
-                        <tbody>{job.report.balance_differences.map(row => (
-                          <tr key={row.student}><td>{row.student}</td><td>{row.legacy}</td><td>{row.rebuilt}</td></tr>
-                        ))}</tbody>
-                      </table>
+                      <LocalList rows={job.report.balance_differences} label="Search balance differences" placeholder="Student"
+                        text={row => row.student}>{visible => (
+                        <table className="w-full text-left">
+                          <thead><tr><th>Student</th><th>Old site</th><th>Rebuilt</th></tr></thead>
+                          <tbody>{visible.map(row => (
+                            <tr key={row.student}><td>{row.student}</td><td>{row.legacy}</td><td>{row.rebuilt}</td></tr>
+                          ))}</tbody>
+                        </table>
+                      )}</LocalList>
                     </div>
                   </details>
                 ) : null}
@@ -772,14 +788,18 @@ export function AdminMigrationRoute() {
       <div className="mt-8 border-t border-line pt-6">
         <h2 className="text-base font-medium text-ink">Job history</h2>
         {jobs.data && jobs.data.jobs.length === 0 ? (
-          <p className="mt-2 text-sub text-secondary">No exports, uploads or syncs yet.</p>
+          <p className="mt-2 text-sub text-secondary">{jobQuery ? 'No matching jobs.' : 'No exports, uploads or syncs yet.'}</p>
         ) : null}
-        {jobs.data && jobs.data.jobs.length >= 50 && <p role="status">Showing the latest 50 jobs. Older jobs are not shown here.</p>}
+        <div className="mt-4 max-w-search">
+          <SearchField label="Search job history" placeholder="Type, ID, status or staff name" value={jobQuery}
+            onQueryChange={value => { setJobQuery(value); setHistoryPage(1) }} />
+        </div>
+        {jobs.isPlaceholderData && <p role="status">Updating jobs…</p>}
         {jobs.isPending && queryGate(jobs, 'migration history')}
         <ConfirmDialog open={confirmExport} title="Download sensitive data?"
           description={`Export ${from} to ${to}, including phone numbers and hashes. Anyone with the file can read the exported records.`}
           busy={exportMut.isPending} confirmLabel="Export sensitive data" onConfirm={() => exportMut.mutate()} onClose={() => setConfirmExport(false)} />
-        <ul className="mt-2">
+        <ul className="mt-2" inert={jobs.isPlaceholderData || undefined} aria-busy={jobs.isPlaceholderData}>
           {jobs.data?.jobs.map((j) => (
             <li key={`${j.kind}-${j.id}`} className="border-b border-line py-3">
               <div className="flex flex-wrap items-baseline gap-x-2">
@@ -797,6 +817,7 @@ export function AdminMigrationRoute() {
             </li>
           ))}
         </ul>
+        <Pagination page={historyPage} onPage={setHistoryPage} total={jobs.data?.total} disabled={jobs.isPlaceholderData} />
       </div>
     </section>
   )

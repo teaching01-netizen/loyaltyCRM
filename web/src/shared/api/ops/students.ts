@@ -4,9 +4,9 @@ import type { Student } from '../types'
 // Student operations for staff surfaces: search (shared by enrolment and
 // campaign award pickers), create/edit, terminate/reactivate.
 
-export function searchStudents(query: string, limit?: number) {
-  return api<{ students: Student[] }>(
-    `/students?q=${encodeURIComponent(query)}${limit ? `&limit=${limit}` : ''}`,
+export function searchStudents(query: string, limit?: number, page?: number) {
+  return api<{ students: Student[]; total?: number }>(
+    `/students?q=${encodeURIComponent(query)}${limit ? `&limit=${limit}` : ''}${page ? `&page=${page}` : ''}`,
   )
 }
 

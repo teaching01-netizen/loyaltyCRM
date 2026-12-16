@@ -1,3 +1,4 @@
+import { Pagination, usePage, pageSize } from '../shared/ui/pagination'
 import { meQuery } from '../shared/api/ops/session'
 import { useFilter, useListContext } from '../shared/use-filter'
 import { Link } from 'react-router-dom'
@@ -22,25 +23,24 @@ export function CoursesRoute() {
 
   const [live, setLive] = useFilter('live')
   const liveOnly = live === '1'
+  const paging = usePage()
   const courses = useQuery({
-    queryKey: qk.courses(query),
-    queryFn: () => listCourses({ q: query }),
+    queryKey: [...qk.courses(query), liveOnly, paging.page],
+    queryFn: () => listCourses({ q: query, live: liveOnly, page: paging.page, limit: pageSize }),
     placeholderData: keepPreviousData,
   })
 
-  const rows = courses.data?.courses ?? []
-  const visible = liveOnly ? rows.filter(course => course.live_session_id) : rows
+  const visible = courses.data?.courses ?? []
+  const total = courses.data?.total ?? visible.length
 
   return (
     <section>
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-col items-start gap-4">
         <div>
           <h1>Class Attendance</h1>
           <p className="mt-1.5 text-sub text-secondary" role="status">
             {courses.isError ? 'Unable to load courses' : courses.isPlaceholderData ? 'Updating courses…' : courses.data
-              ? courses.data.truncated
-                ? `Showing ${visible.length} from the first ${rows.length} of ${courses.data.total} matches. Narrow your search to see other courses.`
-                : `${visible.length} ${plural(visible.length, 'course')} ${liveOnly ? 'live now' : 'in attendance'}`
+              ? `${total} ${plural(total, 'course')} ${liveOnly ? 'live now' : 'in attendance'}`
               : 'Loading courses'}
           </p>
         </div>
@@ -66,12 +66,12 @@ export function CoursesRoute() {
             </div>
           </div>
         )}
-        {courses.data && liveOnly && !visible.length && rows.length > 0 && (
+        {courses.data && liveOnly && !visible.length && (
           <p className="py-10 text-base">No live classes in these results.</p>
         )}
         {queryGate(courses, 'courses', { pending: <SkeletonRows /> })}
 
-        {courses.data && courses.data.courses.length === 0 ? (
+        {courses.data && !liveOnly && courses.data.courses.length === 0 ? (
           <div className="py-10">
             {query ? (
               <>
@@ -139,6 +139,7 @@ export function CoursesRoute() {
             )
           })}
         </ul>
+        {courses.data && <Pagination {...paging} total={courses.data.total ?? courses.data.courses.length} disabled={courses.isPlaceholderData} />}
       </div>
     </section>
   )

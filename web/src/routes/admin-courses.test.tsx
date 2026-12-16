@@ -420,13 +420,13 @@ it('staff probe dirty refetch does not advance loaded revision (S03)', async () 
   expect(putBody).not.toHaveProperty('enrollment_campaign_id')
 })
 
-it('explains the student lookup cap on enrolment',async()=>{
+it('pages student lookup results on enrolment',async()=>{
  const students=Array.from({length:20},(_,i)=>({student_id:String(i),full_name:'Student '+i,wcode:'W'+(100000+i)}))
- stubFetch(path=>({status:200,body:{permissions:['course'],students:path.startsWith('/students')?students:[]}}))
+ stubFetch(path=>({status:200,body:{permissions:['course'],total:20,students:path.startsWith('/students')?students.slice(0,10):[]}}))
  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/admin/courses/7/enrol?query=Stu']}>
    <Routes><Route path="/admin/courses/:courseId/enrol" element={<EnrolRoute/>}/></Routes>
  </MemoryRouter></QueryClientProvider>)
- expect(await screen.findByText(/first 20 matches/)).toBeVisible()
+ expect(await screen.findByText('Showing 1–10 of 20')).toBeVisible()
 })
 
 // Regression: a non-numeric course id disabled the enrolments query, which

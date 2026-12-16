@@ -1,3 +1,4 @@
+import { LocalList, Pagination, pageRows, usePage } from '../shared/ui/pagination'
 import { snackbar } from '../shared/snackbar'
 import { useFilter } from '../shared/use-filter'
 import { queryGate } from '../shared/ui/async'
@@ -69,6 +70,7 @@ export function AdminStaffRoute() {
 
   const roles = staff.data?.roles ?? []
 
+  const paging = usePage()
   const term = search.trim().toLowerCase()
   const accounts = staff.data?.staff.filter(row =>
     (row.user_id === resetFor && Boolean(resetPassword)) || [row.full_name, row.email, row.role].some(value => value.toLowerCase().includes(term)),
@@ -121,14 +123,14 @@ export function AdminStaffRoute() {
           {notice}
         </p>
       ) : null}
-      <div className="mt-6 max-w-search">
+      <fieldset disabled={Boolean(resetPassword)} className="mt-6 max-w-search">
         <SearchField label="Search staff" placeholder="Search name, email or role" value={search}
           onQueryChange={setSearch}
         />
-      </div>
+      </fieldset>
       {discard.dialog}
       <ul data-staff-dirty={Boolean(resetPassword)} className="mt-5 border-t border-line">
-        {accounts?.map((row) => {
+        {accounts && pageRows(accounts, paging.page).map((row) => {
           const isSelf = row.user_id === me.data?.user_id
           const patchPending = applyPatch.isPending && applyPatch.variables?.id === row.user_id
           return (
@@ -253,11 +255,11 @@ export function AdminStaffRoute() {
         })}
       </ul>
 
+      <Pagination {...paging} total={accounts?.length} disabled={Boolean(resetPassword)} />
       {term && accounts?.length === 0 && <p role="status" className="mt-6">No staff match your search.</p>}
       {!term && staff.data && staff.data.staff.length === 0 ? (
         <p className="mt-8 text-base text-ink">No accounts yet.</p>
       ) : null}
-
 
       {sessionsFor ? (
         <BottomDialog
@@ -272,19 +274,22 @@ export function AdminStaffRoute() {
           {staffSessions.isError ? queryGate(staffSessions, "sessions") : staffSessions.isPending ? (
             <p role="status" className="text-sub text-secondary">Loading sessions…</p>
           ) : staffSessions.data && staffSessions.data.sessions.length > 0 ? (
-            <ul className="divide-y divide-line">
-              {staffSessions.data.sessions.map((session) => (
-                <li key={session.session_id} className="flex items-center gap-3 py-3">
-                  <div className="min-w-0 flex-1">
-                    <p className="text-base text-ink">{describeDevice(session.user_agent)}{session.this_session ? <span className="text-sub text-secondary"> · this session</span> : null}</p>
-                    <p className="mt-0.5 text-sub text-secondary">{session.ip || 'unknown address'} · active {timeAgo(session.last_seen_at)}</p>
-                  </div>
-                  <Button variant="dangerQuiet" size="xs" className="shrink-0" disabled={sessionAction.isPending} onClick={() => setReview({title: 'Confirm for ' + sessionsFor.full_name + '?', label: 'End session', description: 'Sign out this browser immediately: ' + describeDevice(session.user_agent), commit: () => sessionAction.mutate({ kind: 'one', sessionId: session.session_id })})}>
-                    End
-                  </Button>
-                </li>
-              ))}
-            </ul>
+            <LocalList rows={staffSessions.data.sessions} label="Search sessions" placeholder="Device or IP address"
+              text={row => `${describeDevice(row.user_agent)} ${row.ip ?? ''}`}>{visible => (
+              <ul className="divide-y divide-line">
+                {visible.map((session) => (
+                  <li key={session.session_id} className="flex items-center gap-3 py-3">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-base text-ink">{describeDevice(session.user_agent)}{session.this_session ? <span className="text-sub text-secondary"> · this session</span> : null}</p>
+                      <p className="mt-0.5 text-sub text-secondary">{session.ip || 'unknown address'} · active {timeAgo(session.last_seen_at)}</p>
+                    </div>
+                    <Button variant="dangerQuiet" size="xs" className="shrink-0" disabled={sessionAction.isPending} onClick={() => setReview({title: 'Confirm for ' + sessionsFor.full_name + '?', label: 'End session', description: 'Sign out this browser immediately: ' + describeDevice(session.user_agent), commit: () => sessionAction.mutate({ kind: 'one', sessionId: session.session_id })})}>
+                      End
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}</LocalList>
           ) : (
             <p className="text-sub text-secondary">No active sessions.</p>
           )}

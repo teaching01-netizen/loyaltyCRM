@@ -4,10 +4,10 @@ import type { AdjustmentPreset, Campaign, CourseList, MovementList, Student } fr
 // Points operations: balances, the global movement screen, adjustment
 // presets, and a student's manual adjustment.
 
-export function listBalances(query: string, limit: number) {
-  const params = new URLSearchParams({ limit: String(limit) })
+export function listBalances(query: string, limit: number, page: number) {
+  const params = new URLSearchParams({ limit: String(limit), page: String(page) })
   if (query) params.set('q', query)
-  return api<{ students: Student[] }>(`/points/balances?${params}`)
+  return api<{ students: Student[]; total?: number }>(`/points/balances?${params}`)
 }
 
 export function listCampaignsForPoints() {

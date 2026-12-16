@@ -35,7 +35,7 @@ const gamma = {
 const all = [alpha, beta, gamma]
 
 function stubCampaigns(opts: { refuse?: boolean; attendanceGate?: Promise<void> } = {}) {
-  // Alpha's recipients, newest first. 25 rows so the sheet's page of 20
+  // Alpha's recipients, newest first. 25 rows so the sheet's page of 10
   // has a second page; entry 1000 is the one named student.
   let alphaRecipients = [
     {
@@ -65,13 +65,12 @@ function stubCampaigns(opts: { refuse?: boolean; attendanceGate?: Promise<void> 
     if (method === 'GET' && recipientMatch) {
       const params = new URLSearchParams(path.split('?')[1] ?? '')
       const limit = Number(params.get('limit') ?? '20') || 20
-      const afterRaw = params.get('after')
-      const after = afterRaw ? Number(afterRaw) : null
+      const offset = (Number(params.get('page')) - 1) * limit
       const allRows = Number(recipientMatch[1]) === 1 ? alphaRecipients : []
-      const rows = (after === null ? allRows : allRows.filter((row) => row.entry_id < after)).slice(0, limit)
+      const rows = allRows.slice(offset, offset + limit)
       return {
         status: 200,
-        body: { recipients: rows, next_cursor: rows.length > 0 ? rows[rows.length - 1]!.entry_id : null },
+        body: { total: allRows.length, recipients: rows, next_cursor: rows.length > 0 ? rows[rows.length - 1]!.entry_id : null },
       }
     }
     if (method === 'POST' && /^\/campaigns\/1\/awards/.test(path)) {
@@ -102,10 +101,11 @@ function stubCampaigns(opts: { refuse?: boolean; attendanceGate?: Promise<void> 
       return {
         status: 200,
         body: {
+          total: 20,
           students: [
             { student_id: 'stu-1', full_name: 'Payton Rodboon', wcode: 'W240567', balance: 120, is_active: true },
             { student_id: 'stu-2', full_name: 'Other Student', wcode: 'W111111', balance: 0, is_active: true },
-            ...Array.from({length:18},(_,i)=>({student_id:'extra-'+i, full_name:'Extra '+i, wcode:'W'+(200000+i)})),
+            ...Array.from({length:8},(_,i)=>({student_id:'extra-'+i, full_name:'Extra '+i, wcode:'W'+(200000+i)})),
           ],
         },
       }
@@ -163,7 +163,7 @@ describe('AdminCampaigns dialogs', () => {
     expect(search).toHaveFocus()
 
     fireEvent.change(search, { target: { value: 'Pa' } })
-    expect(await within(dialog).findByText(/first 20 matches/)).toBeVisible()
+    expect(await within(dialog).findByText('Showing 1–10 of 20')).toBeVisible()
     fireEvent.click(await within(dialog).findByRole('button', { name: /Payton Rodboon/ }))
     expect(await within(dialog).findByRole('button', { name: /W240567 remove/ })).toBeInTheDocument()
 
@@ -232,7 +232,7 @@ describe('AdminCampaigns dialogs', () => {
     expect(screen.queryByText('Off')).not.toBeInTheDocument()
   })
 
-  it('lists campaign recipients in the Give points sheet and loads more by cursor', async () => {
+  it('lists campaign recipients in the Give points sheet and jumps to the last page', async () => {
     stubCampaigns()
     renderCampaigns()
     await screen.findByText('Alpha campaign')
@@ -246,14 +246,12 @@ describe('AdminCampaigns dialogs', () => {
     expect(byLine).toHaveTextContent(formatDateTime('2026-12-01T03:00:00Z'))
     expect(within(dialog).getAllByText('10 points').length).toBeGreaterThan(0)
 
-    // First page holds 20 of the 25 stubbed rows: the oldest is not there
-    // yet, and Load more follows the cursor to it.
-    expect(within(dialog).getByText('Student 981')).toBeInTheDocument()
+    expect(within(dialog).getByText('Student 991')).toBeInTheDocument()
     expect(within(dialog).queryByText('Student 976')).not.toBeInTheDocument()
-    fireEvent.click(within(dialog).getByRole('button', { name: /Load more/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Page 3' }))
     expect(await within(dialog).findByText('Student 976')).toBeInTheDocument()
-    expect(await within(dialog).findByText('Student 999')).toBeInTheDocument()
-    await waitFor(() => expect(within(dialog).queryByRole('button', { name: /Load more/ })).not.toBeInTheDocument())
+    expect(within(dialog).queryByText('Student 999')).toBeNull()
+    expect(within(dialog).getByRole('button', { name: 'Next' })).toBeDisabled()
   })
 
   it('shows no recipients yet for a campaign with none', async () => {

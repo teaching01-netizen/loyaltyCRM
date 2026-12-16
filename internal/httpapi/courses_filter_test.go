@@ -32,7 +32,7 @@ func (f *recordingCatalog) CourseByID(ctx context.Context, id int64) (service.Co
 	return service.Course{}, nil
 }
 
-func (f *recordingCatalog) Students(ctx context.Context, query string, limit int) ([]domain.Student, error) {
+func (f *recordingCatalog) Students(ctx context.Context, query string, limit int, page *domain.Page) ([]domain.Student, error) {
 	return nil, nil
 }
 

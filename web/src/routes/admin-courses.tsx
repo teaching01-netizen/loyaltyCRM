@@ -1,3 +1,4 @@
+import { LocalList, Pagination, usePage, pageSize } from '../shared/ui/pagination'
 import { snackbar } from '../shared/snackbar'
 import { meQuery } from '../shared/api/ops/session'
 import { useFilter, useListContext } from '../shared/use-filter'
@@ -12,7 +13,7 @@ import { searchStudents } from '../shared/api/ops/students'
 import { qk } from '../shared/api/keys'
 import type { CourseCampaignLinks, CourseRow, Student } from '../shared/api/types'
 import { formatDate } from '../shared/format'
-import { Checkbox, ConfirmDialog, Field, FormActions, FormError, Select, TextArea, TextInput, useEntityForm } from '../shared/ui/form'
+import { SearchField, Checkbox, ConfirmDialog, Field, FormActions, FormError, Select, TextArea, TextInput, useEntityForm } from '../shared/ui/form'
 import { Button, buttonClass } from '../shared/ui/button'
 import { BottomDialog } from '../shared/ui/dialog'
 import { ChevronRight } from '../shared/ui/icons'
@@ -29,6 +30,8 @@ export function AdminCoursesRoute() {
   const [archiving, setArchiving] = useState<CourseRow | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [formPending, setFormPending] = useState(false)
+  const paging = usePage()
+  const [courseQuery, setCourseQuery] = useFilter('query')
   const [statusFilter, setStatusFilter] = useFilter('status', '', ['', 'active', 'inactive'] as const)
   const [from, setFrom] = useFilter('from')
   const [to, setTo] = useFilter('to')
@@ -43,10 +46,10 @@ export function AdminCoursesRoute() {
   }
 
   const courses = useQuery({
-    queryKey: qk.courses(`admin:${statusFilter}:${from}:${to}`),
+    queryKey: [...qk.courses(`admin:${statusFilter}:${from}:${to}`), courseQuery, paging.page],
     queryFn: () =>
       listCourses({
-        includeArchived: true,
+        includeArchived: true, q: courseQuery, page: paging.page, limit: pageSize,
         status: statusFilter || undefined,
         from: from || undefined,
         to: to || undefined,
@@ -131,6 +134,9 @@ export function AdminCoursesRoute() {
         </p>
       ) : null}
 
+      <div className="mt-6 max-w-search">
+        <SearchField label="Search courses" placeholder="Course name" value={courseQuery} onQueryChange={setCourseQuery} />
+      </div>
       <div className="mt-6 grid gap-4 sm:grid-cols-3">
         <Field label="Status">
           {(id, invalid) => (
@@ -160,7 +166,6 @@ export function AdminCoursesRoute() {
 
       {courses.isPlaceholderData && <p role="status">Updating courses…</p>}
       <div inert={courses.isPlaceholderData || undefined} aria-busy={courses.isPlaceholderData} className="mt-6 border-t border-line">
-        {courses.data?.truncated && <p role="status">Showing {courses.data.courses.length} of {courses.data.total}. Narrow the filters to see other courses.</p>}
         {courses.data?.courses.map((course) => (
           <div
             key={course.course_id}
@@ -245,9 +250,10 @@ export function AdminCoursesRoute() {
           </div>
         ))}
 
+        {courses.data && <Pagination {...paging} total={courses.data.total ?? courses.data.courses.length} disabled={courses.isPlaceholderData} />}
         {courses.data && courses.data.courses.length === 0 ? (
           <p className="py-10 text-base text-ink">
-            {statusFilter || from || to
+            {courseQuery || statusFilter || from || to
               ? 'No courses match these filters.'
               : 'No courses yet. Create the first one.'}
           </p>
@@ -664,9 +670,10 @@ export function EnrolRoute() {
     enabled: courseId > 0,
   })
 
+  const [studentPage, setStudentPage] = useState(1)
   const search = useQuery({
-    queryKey: qk.students(query),
-    queryFn: () => searchStudents(query),
+    queryKey: [...qk.students(query), studentPage],
+    queryFn: () => searchStudents(query, pageSize, studentPage),
     enabled: query.trim().length > 1,
   })
 
@@ -735,25 +742,16 @@ export function EnrolRoute() {
         />
       </div>
 
-
-      <label className="mt-6 block">
-        <span className="sr-only">Search students</span>
-        <input
-          type="search"
-          placeholder="Add by W-code or name"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          className="h-11 md:h-10 w-full max-w-search rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
-        />
-      </label>
+      <div className="mt-6 max-w-search">
+        <SearchField label="Search students" placeholder="Add by W-code or name" value={query}
+          onQueryChange={value => { setQuery(value); setStudentPage(1) }} />
+      </div>
 
       {notice ? (
         <p role={notice.startsWith('Enrolled.') ? 'status' : 'alert'} className={notice.startsWith('Enrolled.') ? 'text-tealdeep' : 'text-red'}>{notice}</p>
       ) : null}
       {queryGate(enrolled, 'enrolments')}
       {query.trim().length > 1 && queryGate(search, 'students')}
-      {query.trim().length >= 2 && search.data && search.data.students.length >= 20 &&
-        <p role="status">Showing the first 20 matches. Narrow your search to find another student.</p>}
       {query.trim().length > 1 ? (
         <ul className="mt-3 max-w-[32rem] border-t border-line">
           {search.data?.students.map((student) => (
@@ -782,26 +780,31 @@ export function EnrolRoute() {
         </ul>
       ) : null}
 
-      <ul className="mt-8 border-t border-line">
-        {enrolled.data?.students.map((student) => (
-          <li key={student.student_id} className="flex items-center gap-3 border-b border-line py-2.5">
-            <span className="min-w-0 flex-1 truncate text-base text-ink">{student.full_name}</span>
-            <span className="num text-sub text-secondary">{student.wcode}</span>
-            <span className="w-20 shrink-0 text-right text-sub text-secondary">
-              <span className="num text-ink">{student.balance}</span> pts
-            </span>
-            {canViewLedger && <TextLink state={linkState} to={`/students/${student.student_id}`} className="shrink-0">
-              Ledger
-            </TextLink>}
-            <Button variant="dangerQuiet" size="xs" className="shrink-0" onClick={() => setRemoving(student)}>
-              Remove
-            </Button>
-          </li>
-        ))}
-        {enrolled.data && enrolled.data.students.length === 0 ? (
-          <li className="py-8 text-base text-ink">Nobody is enrolled yet.</li>
-        ) : null}
-      </ul>
+      {query.trim().length >= 2 && <Pagination page={studentPage} onPage={setStudentPage} total={search.data?.total} />}
+
+      <LocalList rows={enrolled.data?.students ?? []} label="Search enrolments" placeholder="Enrolled name or W-code"
+        text={row => `${row.full_name} ${row.wcode}`}>{visible => (
+        <ul className="mt-8 border-t border-line">
+          {visible.map((student) => (
+            <li key={student.student_id} className="flex items-center gap-3 border-b border-line py-2.5">
+              <span className="min-w-0 flex-1 truncate text-base text-ink">{student.full_name}</span>
+              <span className="num text-sub text-secondary">{student.wcode}</span>
+              <span className="w-20 shrink-0 text-right text-sub text-secondary">
+                <span className="num text-ink">{student.balance}</span> pts
+              </span>
+              {canViewLedger && <TextLink state={linkState} to={`/students/${student.student_id}`} className="shrink-0">
+                Ledger
+              </TextLink>}
+              <Button variant="dangerQuiet" size="xs" className="shrink-0" onClick={() => setRemoving(student)}>
+                Remove
+              </Button>
+            </li>
+          ))}
+          {enrolled.data && enrolled.data.students.length === 0 ? (
+            <li className="py-8 text-base text-ink">Nobody is enrolled yet.</li>
+          ) : null}
+        </ul>
+      )}</LocalList>
 
       {removing ? (
         <ConfirmDialog

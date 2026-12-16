@@ -26,6 +26,7 @@ type auditRow struct {
 }
 
 type auditListResponse struct {
+	Total      *int       `json:"total,omitempty"`
 	Entries    []auditRow `json:"entries"`
 	NextCursor *int64     `json:"next_cursor"`
 }

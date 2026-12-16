@@ -102,7 +102,7 @@ describe('Points balances', () => {
 
     fireEvent.change(screen.getByLabelText('Search students'), { target: { value: 'Pay' } })
 
-    // SearchField debounces 200ms before the page hears the query.
+    // SearchField debounces 300ms before the page hears the query.
     await waitFor(() => {
       const href = screen
         .getAllByRole('link', { name: 'Export CSV' })
@@ -247,32 +247,36 @@ describe('Points preset bulk import', () => {
   })
 })
 
-it('uses a probe row for Movement, with reversible paging and an unpaged export', async () => {
+it('shows ten movements per page, with reversible paging and an unpaged export', async () => {
   stubFetch(path => {
     if (path.startsWith('/points/movement')) {
-      const after = Number(new URLSearchParams(path.split('?')[1]).get('after') || 52)
-      return {status:200, body:{entries:Array.from({length:after-1},(_,i)=>({...JANUARY,entry_id:after-i-1,description:'Award '+(after-i-1)}))}}
+      const page = Number(new URLSearchParams(path.split('?')[1]).get('page'))
+      const entries = Array.from({length:11},(_,i)=>({...JANUARY,entry_id:11-i,description:'Award '+(11-i)}))
+      return {status:200, body:{entries:entries.slice((page-1)*10,page*10),total:11}}
     }
     return {status:200,body:{students:[],courses:[],permissions:[],presets:[]}}
   })
   renderPoints('#movement')
-  fireEvent.click(await screen.findByText('Older entries'))
+  fireEvent.click(await screen.findByText('Next'))
   expect(await screen.findByText('Award 1')).toBeVisible()
-  expect(screen.queryByText('Older entries')).toBeNull()
+  expect(screen.getByText('Next')).toBeDisabled()
   expect(document.querySelector('a[href*="movement.csv"]')).toHaveAttribute('href','/api/v1/points/movement.csv')
-  fireEvent.click(screen.getByText('Newer entries'))
-  expect(await screen.findByText('Award 51')).toBeVisible()
+  fireEvent.click(screen.getByText('Previous'))
+  expect(await screen.findByText('Award 11')).toBeVisible()
 })
 
 it('loads the next balances and identifies incomplete course choices',async()=>{
  const students=Array.from({length:101},(_,i)=>({student_id:String(i),full_name:'Student '+i,wcode:'W1000'+i,balance:0}))
- stubFetch(()=>({status:200,body:{students,courses:[],total:205,truncated:true,entries:[],presets:[],permissions:[]}}))
+ stubFetch(path=>{
+   const offset=(Number(new URLSearchParams(path.split('?')[1]).get('page'))-1)*10
+   return {status:200,body:{students:students.slice(offset,offset+10),courses:[],total:path.startsWith('/courses')?205:101,truncated:true,entries:[],presets:[],permissions:[]}}
+ })
  renderPoints()
- const more = await screen.findByText('Load more balances')
+ const more = await screen.findByRole('button',{name:'Page 11'})
  expect(screen.queryByText('Student 100')).toBeNull()
  fireEvent.click(more)
  expect(await screen.findByText('Student 100')).toBeVisible()
- expect(screen.queryByText('Load more balances')).toBeNull()
+ expect(screen.getByText('Next')).toBeDisabled()
  fireEvent.click(screen.getByRole('link',{name:'Movement'}))
  expect(screen.queryByText('Student 0')).toBeNull()
  expect(await screen.findByText(/of 205 courses/)).toHaveTextContent('All courses')

@@ -22,9 +22,9 @@ import (
 // and store suites; permission strings stay covered by routes_test.go.
 
 type fakeAuthResult struct {
-	user        domain.User
-	csrf        string
-	stored      string
+	user   domain.User
+	csrf   string
+	stored string
 }
 
 type fakeAuth struct {
@@ -105,7 +105,7 @@ func (f *fakeMigration) ExportBundle(_ context.Context, _, _ time.Time, fromLabe
 	})
 }
 
-func (f *fakeMigration) Jobs(_ context.Context, _ int) ([]service.JobHistoryView, bool, error) {
+func (f *fakeMigration) Jobs(_ context.Context, _ int, _ string, _ *domain.Page) ([]service.JobHistoryView, bool, error) {
 	return nil, f.jobsConfigured, nil
 }
 

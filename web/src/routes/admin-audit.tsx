@@ -1,13 +1,13 @@
-import { useFilter, useCursorPages } from '../shared/use-filter'
+import { Pagination, usePage, pageSize } from '../shared/ui/pagination'
+import { useFilter } from '../shared/use-filter'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { useDebouncedValue } from '../shared/use-debounced'
+import { SearchField } from '../shared/ui/form'
 
 import { listAudit, listAuditActions } from '../shared/api/ops/audit'
 import { qk } from '../shared/api/keys'
 import { formatAge, formatDateTime } from '../shared/format'
 
 import { queryGate } from '../shared/ui/async'
-import { Button } from '../shared/ui/button'
 
 // The audit log is read only. It answers "who did this", which is the one
 // question a coordinator asks months after a points mistake.
@@ -15,23 +15,13 @@ export function AdminAuditRoute() {
   const [entity, setEntity] = useFilter('entity')
   const [action, setAction] = useFilter('action')
   const [query, setQuery] = useFilter('query')
-  // S18: older-page cursor stack. Each entry is the last entry id of the
-  // page above; switching filters resets the stack to the first page.
-  const { after, older, newer } = useCursorPages('auditPages')
-
-  const debouncedQuery = useDebouncedValue(query)
-  // S18: fetch one past the page (51) so "has older" is exact. A page of
-  // exactly 50 fetched rows is the last page — no empty-page click-through.
-  // The 51st row is a probe only: it is never displayed, and the Older
-  // cursor is the last displayed entry, so the probe row leads the next page.
+  const paging = usePage('auditPages')
   const log = useQuery({
-    queryKey: qk.audit({ entity, action, entity_id: debouncedQuery, ...(after !== undefined ? { after: String(after) } : {}) }),
-    queryFn: () => listAudit(entity, action, debouncedQuery, after, 51),
+    queryKey: qk.audit({ entity, action, entity_id: query, page: String(paging.page) }),
+    queryFn: () => listAudit(entity, action, query, paging.page, pageSize),
     placeholderData: keepPreviousData,
   })
-  const fetched = log.data?.entries ?? []
-  const entries = fetched.slice(0, 50)
-  const hasOlder = fetched.length > 50
+  const entries = log.data?.entries ?? []
 
   const actions = useQuery({
     queryKey: qk.auditActions(),
@@ -45,14 +35,8 @@ export function AdminAuditRoute() {
       <p className="mt-1 text-sub text-secondary">Every change, and who made it.</p>
 
       <div className="mt-6 flex flex-wrap gap-2">
-        <input
-          type="search"
-          aria-label="Search by W-code or record number"
-          placeholder="W-code or record number"
-          value={query}
-          onChange={(event) => { setQuery(event.target.value, ['auditPages']) }}
-          className="h-11 md:h-10 w-full max-w-search-sm rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
-        />
+        <SearchField label="Search by W-code or record number" placeholder="W-code, record number or staff name"
+          value={query} onQueryChange={value => setQuery(value, ['auditPages'])} />
         <select
           aria-label="Action"
           value={action}
@@ -89,7 +73,9 @@ export function AdminAuditRoute() {
         {actions.isError && queryGate(actions, 'audit actions')}
         {queryGate(log, 'the log')}
 
-        {log.data && fetched.length === 0 ? (
+        {log.data && entries.length === 0 && (query || entity || action) ? (
+          <p className="py-8" role="status">No entries match these filters.</p>
+        ) : log.data && entries.length === 0 ? (
           <div className="py-8">
             <p className="text-base text-ink">Nothing recorded yet.</p>
             <p className="mt-1 text-sub text-secondary">
@@ -114,37 +100,7 @@ export function AdminAuditRoute() {
           ))}
         </ul>
 
-        {after !== undefined || hasOlder ? (
-          <div className="flex items-center gap-3 py-4">
-            {after !== undefined ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                pending={log.isFetching || query !== debouncedQuery}
-                pendingLabel="Loading"
-                onClick={newer}
-              >
-                Newer entries
-              </Button>
-            ) : null}
-            {hasOlder ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                pending={log.isFetching || query !== debouncedQuery}
-                pendingLabel="Loading"
-                onClick={() => {
-                  const last = entries[entries.length - 1]
-                  if (last) {
-                    older(last.entry_id)
-                  }
-                }}
-              >
-                Older entries
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
+        {log.data && <Pagination {...paging} total={log.data.total ?? log.data.entries.length} disabled={log.isPlaceholderData} />}
       </div>
     </section>
   )

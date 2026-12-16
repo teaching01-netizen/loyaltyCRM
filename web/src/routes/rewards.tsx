@@ -1,3 +1,4 @@
+import { Pagination, usePage, pageSize } from '../shared/ui/pagination'
 import { snackbar } from '../shared/snackbar'
 import { useFilter } from '../shared/use-filter'
 import { useEffect, useRef, useState, type RefObject } from 'react'
@@ -29,9 +30,10 @@ export function RewardsRoute() {
   const canRedeem = me.data?.permissions.includes('redemption') ?? false
   const canReward = me.data?.permissions.includes('reward') ?? false
 
+  const paging = usePage()
   const rewards = useQuery({
-    queryKey: qk.rewards(query),
-    queryFn: () => listRewards(query),
+    queryKey: [...qk.rewards(query), paging.page],
+    queryFn: () => listRewards(query, paging.page, pageSize),
     placeholderData: keepPreviousData,
   })
 
@@ -114,7 +116,6 @@ export function RewardsRoute() {
       <div inert={rewards.isPlaceholderData || undefined} aria-busy={rewards.isPlaceholderData} className="mt-6 border-t border-line">
         {queryGate(rewards, 'rewards', { pending: <SkeletonRows /> })}
 
-        {rewards.data && rewards.data.rewards.length >= 100 && <p role="status">Showing up to 100 rewards. Narrow your search to find another reward.</p>}
         {rewards.data && rewards.data.rewards.length === 0 ? (
           <div className="py-10">
             {query ? (
@@ -150,6 +151,7 @@ export function RewardsRoute() {
             />
           ))}
         </ul>
+        {rewards.data && <Pagination {...paging} total={rewards.data.total ?? rewards.data.rewards.length} disabled={rewards.isPlaceholderData} />}
       </div>
     </section>
   )

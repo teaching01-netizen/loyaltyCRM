@@ -27,6 +27,8 @@ type CourseRow struct {
 // applies (archived courses excluded unless IncludeArchived). From/To bound
 // the cycle start date, inclusive on both ends.
 type CourseListFilter struct {
+	Page            *domain.Page
+	Live            bool
 	Query           string
 	Limit           int
 	IncludeArchived bool
@@ -46,23 +48,20 @@ func courseListDate(t *time.Time) *string {
 	return &s
 }
 
-// List returns courses matching a search, newest cycle first. There is no
-// pagination: 53 courses do not need it, and 205 would need a filter instead.
-//
-// An archived course is excluded by default. It is kept in the database because
-// its ledger rows are the audit trail, but a course a coordinator archived must
-// not still offer a live room.
+const coursePredicate = `where ($1 = '' or c.name ilike '%' || $1 || '%')
+		  and ($2::boolean is null or c.is_active = $2)
+		  and ($2::boolean is not null or $3 or c.is_active)
+		  and ($4::date is null or c.starts_on >= $4::date)
+		  and ($5::date is null or c.starts_on <= $5::date)
+		  and (not $6::boolean or exists (select 1 from attendance_sessions live where live.course_id = c.id and live.status = 'live'))`
+
 // Count returns how many courses match a search, so the list can say when it
 // showed fewer than it has rather than hiding one silently.
 func (r *Courses) Count(ctx context.Context, f CourseListFilter) (int, error) {
 	var n int
 	err := r.db.QueryRow(ctx, `
 		select count(*)::int from courses c
-		where ($1 = '' or c.name ilike '%' || $1 || '%')
-		  and ($2::boolean is null or c.is_active = $2)
-		  and ($2::boolean is not null or $3 or c.is_active)
-		  and ($4::date is null or c.starts_on >= $4::date)
-		  and ($5::date is null or c.starts_on <= $5::date)`, f.Query, f.Status, f.IncludeArchived, courseListDate(f.From), courseListDate(f.To)).Scan(&n)
+		`+coursePredicate, f.Query, f.Status, f.IncludeArchived, courseListDate(f.From), courseListDate(f.To), f.Live).Scan(&n)
 	return n, err
 }
 
@@ -83,13 +82,9 @@ func (r *Courses) List(ctx context.Context, f CourseListFilter) ([]CourseRow, er
 			  order by s.seq limit 1)
 		from courses c
 		left join users u on u.id = c.teacher_id
-		where ($1 = '' or c.name ilike '%' || $1 || '%')
-		  and ($2::boolean is null or c.is_active = $2)
-		  and ($2::boolean is not null or $3 or c.is_active)
-		  and ($4::date is null or c.starts_on >= $4::date)
-		  and ($5::date is null or c.starts_on <= $5::date)
+		`+coursePredicate+`
 		order by c.starts_on desc, c.id desc
-		limit $6`, f.Query, f.Status, f.IncludeArchived, courseListDate(f.From), courseListDate(f.To), limit)
+		limit $7 offset $8`, f.Query, f.Status, f.IncludeArchived, courseListDate(f.From), courseListDate(f.To), f.Live, limit, f.Page.Offset(limit))
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +161,7 @@ func (r *Courses) SessionsForCourse(ctx context.Context, courseID int64) ([]doma
 		join campaigns cam on cam.id = s.campaign_id
 		join courses c on c.id = s.course_id
 		where s.course_id = $1
-		order by s.seq`, courseID)
+		order by s.seq, s.id`, courseID)
 	if err != nil {
 		return nil, err
 	}

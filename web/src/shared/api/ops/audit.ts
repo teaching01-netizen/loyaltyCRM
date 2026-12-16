@@ -7,14 +7,11 @@ export function listAudit(
   entity: string,
   action: string,
   entityId: string,
-  after?: number,
-  limit?: number,
+  page: number,
+  limit: number,
 ) {
-  const cursor = after !== undefined ? `&after=${after}` : ''
-  const pageSize = limit !== undefined ? `&limit=${limit}` : ''
-  return api<{ entries: AuditEntry[] }>(
-    `/audit?entity=${encodeURIComponent(entity)}&action=${encodeURIComponent(action)}&entity_id=${encodeURIComponent(entityId)}${cursor}${pageSize}`,
-  )
+  const params = new URLSearchParams({ entity, action, entity_id: entityId, page: String(page), limit: String(limit) })
+  return api<{ entries: AuditEntry[]; total?: number }>(`/audit?${params}`)
 }
 
 export function listAuditActions() {

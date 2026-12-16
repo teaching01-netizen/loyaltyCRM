@@ -266,8 +266,8 @@ func (m *Legacy) finishApply(ctx context.Context, uploadID uuid.UUID, results []
 // --- jobs ---------------------------------------------------------------------
 
 // Jobs returns the merged history and whether sync is configured.
-func (m *Legacy) Jobs(ctx context.Context, limit int) ([]service.JobHistoryView, bool, error) {
-	rows, err := m.db.JobHistory(ctx, limit)
+func (m *Legacy) Jobs(ctx context.Context, limit int, query string, page *domain.Page) ([]service.JobHistoryView, bool, error) {
+	rows, err := m.db.JobHistory(ctx, limit, query, page)
 	if err != nil {
 		return nil, false, errs.Internal(err)
 	}

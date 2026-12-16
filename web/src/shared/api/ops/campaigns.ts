@@ -28,14 +28,16 @@ export type CampaignRecipient = {
 }
 
 export type CampaignRecipientsPage = {
+  total?: number
   recipients: CampaignRecipient[]
   next_cursor: number | null
 }
 
-export function listCampaignRecipients(campaignId: number, after?: number, limit?: number) {
+export function listCampaignRecipients(campaignId: number, page: number, limit: number, q: string) {
   const params = new URLSearchParams()
   if (limit !== undefined) params.set('limit', String(limit))
-  if (after !== undefined) params.set('after', String(after))
+  params.set('page', String(page))
+  if (q) params.set('q', q)
   const qs = params.toString()
   return api<CampaignRecipientsPage>(`/campaigns/${campaignId}/recipients${qs ? '?' + qs : ''}`)
 }

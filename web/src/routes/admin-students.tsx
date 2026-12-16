@@ -1,3 +1,4 @@
+import { Pagination, usePage, pageSize } from '../shared/ui/pagination'
 import { snackbar } from '../shared/snackbar'
 import { meQuery } from '../shared/api/ops/session'
 import { useFilter, useListContext } from '../shared/use-filter'
@@ -20,8 +21,7 @@ export function AdminStudentsRoute() {
   const { linkState } = useListContext()
   const allowed = useQuery(meQuery).data?.permissions.includes('point') ?? false
   const [query, setQuery] = useFilter('query')
-  const [expanded, setExpanded] = useFilter('moreStudents')
-  const limit = expanded === '1' ? 50 : 20
+  const paging = usePage()
   const [editing, setEditing] = useState<Student | null>(null)
   const [creating, setCreating] = useState(false)
   const [terminating, setTerminating] = useState<Student | null>(null)
@@ -38,8 +38,8 @@ export function AdminStudentsRoute() {
   }
 
   const students = useQuery({
-    queryKey: [...qk.students(query), limit],
-    queryFn: () => searchStudents(query, Math.min(limit + 1, 50)),
+    queryKey: [...qk.students(query), paging.page],
+    queryFn: () => searchStudents(query, pageSize, paging.page),
     placeholderData: keepPreviousData,
   })
 
@@ -94,7 +94,7 @@ export function AdminStudentsRoute() {
       </div>
 
       <div className="mt-6 max-w-search">
-        <SearchField label="Search students" value={query} onQueryChange={value => setQuery(value, ['moreStudents'])} placeholder="W240567 or Payton" />
+        <SearchField label="Search students" value={query} onQueryChange={setQuery} placeholder="W240567 or Payton" />
       </div>
 
       {formOpen ? (
@@ -129,7 +129,7 @@ export function AdminStudentsRoute() {
       ) : null}
       {students.isPlaceholderData && <p role="status">Updating students…</p>}
       <ul className="staff-list student-directory mt-6" aria-busy={students.isPlaceholderData} inert={students.isPlaceholderData || undefined}>
-        {students.data?.students.slice(0, limit).map((student) => (
+        {students.data?.students.map((student) => (
           <li
             key={student.student_id}
             className="group relative flex items-center gap-3 border-b border-line py-2.5 transition-[color,background-color,border-color,opacity,transform] duration-140 hover:bg-subtle"
@@ -197,11 +197,7 @@ export function AdminStudentsRoute() {
           </li>
         ) : null}
       </ul>
-      {students.data && students.data.students.length > limit && (
-        <Button className="mt-4" size="sm" variant="secondary" pending={students.isFetching}
-          pendingLabel="Loading…" onClick={() => setExpanded('1')}>Show up to 50 matches</Button>
-      )}
-      {students.data?.students.length === 50 && <p role="status">Showing up to 50 matches. Search by W-code to find another student.</p>}
+      {students.data && <Pagination {...paging} total={students.data.total ?? students.data.students.length} disabled={students.isPlaceholderData} />}
       {terminating ? (
         <ConfirmDialog
           open
@@ -338,5 +334,4 @@ function StudentForm({
     </form>
   )
 }
-
 

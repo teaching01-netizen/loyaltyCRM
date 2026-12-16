@@ -63,7 +63,7 @@ function stubRewards() {
       return { status: 200, body: { rewards: [ALPHA, BETA] } }
     }
     if (method === 'GET' && path.startsWith('/rewards?q=')) {
-      const q = decodeURIComponent(path.slice('/rewards?q='.length))
+      const q = new URLSearchParams(path.split('?')[1]).get('q') ?? ''
       return {
         status: 200,
         body: { rewards: [ALPHA, BETA].filter((r) => r.name.toLowerCase().includes(q.toLowerCase())) },
@@ -186,11 +186,11 @@ it('confirms hiding a reward before saving',async()=>{
  expect(calls.some(c=>c.method==='PUT')).toBe(false)
 })
 
-it('discloses capped results and protects reward edits on Cancel',async()=>{
+it('shows the filtered total and protects reward edits on Cancel',async()=>{
  const rewards=Array.from({length:100},(_,i)=>({...ALPHA,reward_id:i+1}))
- stubFetch(()=>({status:200,body:{rewards,permissions:['reward']}}))
+ stubFetch(()=>({status:200,body:{rewards:rewards.slice(0,10),total:100,permissions:['reward']}}))
  renderRewards()
- expect(await screen.findByText(/up to 100 rewards/)).toBeVisible()
+ expect(await screen.findByText('Showing 1–10 of 100')).toBeVisible()
  fireEvent.click(screen.getByText('New reward'))
  const field=await screen.findByLabelText('Name')
  fireEvent.change(field,{target:{value:'Book'}})

@@ -30,19 +30,17 @@ type Reward struct {
 }
 
 // List returns rewards matching a search, in display order.
-func (r *Rewards) List(ctx context.Context, q string, limit int) ([]Reward, error) {
+func (r *Rewards) List(ctx context.Context, q string, limit int, page *domain.Page) ([]Reward, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
-	rows, err := r.db.Query(ctx, `
+	rows, err := queryPage(ctx, r.db, page, limit, `
 		select rw.id, rw.name, coalesce(rw.description, ''), coalesce(rw.image_url, ''),
 		       rw.points, rw.starts_on::timestamptz, rw.ends_on::timestamptz,
 		       rw.is_active, rw.ordering,
 		       (select count(*) from redemptions rd where rd.reward_id = rw.id)::int
-		from rewards rw
-		where ($1 = '' or rw.name ilike '%' || $1 || '%')
-		order by rw.ordering, rw.id
-		limit $2`, q, limit)
+		`, `from rewards rw
+		where ($1 = '' or rw.name ilike '%' || $1 || '%')`, `order by rw.ordering, rw.id`, q)
 	if err != nil {
 		return nil, err
 	}
@@ -99,6 +97,7 @@ type RedemptionRow struct {
 
 // RedemptionFilter is the queue's filter. The zero value is "awaiting".
 type RedemptionFilter struct {
+	Page     *domain.Page
 	Status   *domain.RedemptionStatus
 	RewardID *int64
 	Query    string
@@ -151,21 +150,19 @@ func (r *Rewards) Queue(ctx context.Context, f RedemptionFilter) ([]RedemptionRo
 		id := *f.AfterID
 		cursorID = &id
 	}
-	rows, err := r.db.Query(ctx, `
+	rows, err := queryPage(ctx, r.db, f.Page, f.Limit, `
 		select `+redemptionColumns+`
-		from redemptions rd
+		`, `from redemptions rd
 		join students s on s.id = rd.student_id
 		join rewards rw on rw.id = rd.reward_id
 		left join users u on u.id = rd.resolved_by
 		where ($1::text is null or rd.status = $1)
 		  and ($2::bigint is null or rd.reward_id = $2)
-		  and ($3 = '' or s.full_name ilike '%' || $3 || '%' or s.wcode = upper($3))
+		  and ($3 = '' or s.full_name ilike '%' || $3 || '%' or s.wcode ilike '%' || $3 || '%')
 		  and ($4::timestamptz is null or (rd.created_at, rd.id) > ($4::timestamptz, $5::bigint))
 		  and ($6::timestamptz is null or rd.created_at >= $6)
-		  and ($7::timestamptz is null or rd.created_at < $7)
-		order by rd.created_at, rd.id
-		limit $8`,
-		f.Status, f.RewardID, f.Query, cursorCreatedAt, cursorID, f.From, f.To, f.Limit)
+		  and ($7::timestamptz is null or rd.created_at < $7)`, `order by rd.created_at, rd.id`,
+		f.Status, f.RewardID, f.Query, cursorCreatedAt, cursorID, f.From, f.To)
 	if err != nil {
 		return nil, err
 	}

@@ -23,7 +23,7 @@ function renderPage() {
 describe('Migration & sync page', () => {
   it('exports, uploads with a dry-run report, applies, and syncs', async () => {
     const { calls } = stubFetch((path, method) => {
-      if (method === 'GET' && path === '/migration/jobs') {
+      if (method === 'GET' && path.startsWith('/migration/jobs?')) {
         return { status: 200, body: { jobs: [], sync_configured: true } }
       }
       if (method === 'POST' && path === '/migration/export') {
@@ -87,7 +87,7 @@ describe('Migration & sync page', () => {
 
   it('starts a full-sync rebuild and renders its summary and harvest stats', async () => {
     stubFetch((path, method) => {
-      if (method === 'GET' && path === '/migration/jobs') {
+      if (method === 'GET' && path.startsWith('/migration/jobs?')) {
         return { status: 200, body: { jobs: [], sync_configured: true, rebuild_configured: true } }
       }
       if (method === 'POST' && path === '/migration/full-sync') {
@@ -128,7 +128,7 @@ describe('Migration & sync page', () => {
 
   it('shows live motion state while a sync is running', async () => {
     stubFetch((path, method) => {
-      if (method === 'GET' && path === '/migration/jobs') {
+      if (method === 'GET' && path.startsWith('/migration/jobs?')) {
         return { status: 200, body: { jobs: [], sync_configured: true, rebuild_configured: true } }
       }
       if (method === 'POST' && path === '/migration/sync') {
@@ -160,7 +160,7 @@ describe('Migration & sync page', () => {
   })
   it('disables sync when the server has no legacy credentials', async () => {
     stubFetch((path, method) => {
-      if (method === 'GET' && path === '/migration/jobs') {
+      if (method === 'GET' && path.startsWith('/migration/jobs?')) {
         return { status: 200, body: { jobs: [], sync_configured: false } }
       }
       return problem(404, 'not stubbed')
@@ -174,7 +174,7 @@ describe('Migration & sync page', () => {
     let releaseB: (() => void) | undefined
     let uploads = 0
     const { calls } = stubFetch((path, method) => {
-      if (method === 'GET' && path === '/migration/jobs') {
+      if (method === 'GET' && path.startsWith('/migration/jobs?')) {
         return { status: 200, body: { jobs: [], sync_configured: true } }
       }
       if (method === 'POST' && path === '/migration/upload') {
@@ -221,7 +221,7 @@ describe('Migration & sync page', () => {
     let releaseA: (() => void) | undefined
     let uploads = 0
     const { calls } = stubFetch((path, method) => {
-      if (method === 'GET' && path === '/migration/jobs') {
+      if (method === 'GET' && path.startsWith('/migration/jobs?')) {
         return { status: 200, body: { jobs: [], sync_configured: true } }
       }
       if (method === 'POST' && path === '/migration/upload') {
@@ -259,7 +259,7 @@ describe('Migration & sync page', () => {
   it('submits only one apply for a duplicate confirmation and blocks bundle selection while applying', async () => {
     let releaseApply: (() => void) | undefined
     const { calls } = stubFetch((path, method) => {
-      if (method === 'GET' && path === '/migration/jobs') {
+      if (method === 'GET' && path.startsWith('/migration/jobs?')) {
         return { status: 200, body: { jobs: [], sync_configured: true } }
       }
       if (method === 'POST' && path === '/migration/upload') {
@@ -294,7 +294,7 @@ describe('Migration & sync page', () => {
 it('recovers an old rebuild without applying it or hiding quarantine rows', async () => {
   const id = '353a76ce-028b-4129-bdbc-6d4f025b5158'
   const { calls } = stubFetch(path => {
-    if (path === '/migration/jobs') return {status:200,body:{jobs:[{kind:'fullsync',id:12,status:'completed',at:'2026-01-01T00:00:00Z'}]}}
+    if (path.startsWith('/migration/jobs?')) return {status:200,body:{jobs:[{kind:'fullsync',id:12,status:'completed',at:'2026-01-01T00:00:00Z'}]}}
     if (path === '/migration/sync/12') return {status:200,body:{
       job_id:12,kind:'fullsync',status:'completed',stage:'completed',started_at:'2026-01-01T00:00:00Z',
       report:{entities,quarantine:Array.from({length:31},(_,i)=>({entity:'student',key:id,reason:'Refusal '+(i+1)}))}
@@ -303,17 +303,18 @@ it('recovers an old rebuild without applying it or hiding quarantine rows', asyn
   })
   renderPage()
   fireEvent.click(await screen.findByText('View rebuild 12'))
+  fireEvent.click(await screen.findByRole('button',{name:'Page 4'}))
   expect(await screen.findByText(/Refusal 31/)).toBeVisible()
   expect(document.body.textContent).not.toContain(id)
   expect(screen.queryByText('Apply sync')).toBeNull()
   expect(calls.every(c=>c.method==='GET')).toBe(true)
 })
 
-it('discloses the job history window',async()=>{
+it('paginates job history',async()=>{
  const jobs=Array.from({length:50},(_,id)=>({id,kind:'sync',status:'done',at:'2026-01-01T00:00:00Z'}))
- stubFetch(()=>({status:200,body:{jobs}}))
+ stubFetch(()=>({status:200,body:{jobs:jobs.slice(0,10),total:50}}))
  renderPage()
- expect(await screen.findByText(/latest 50 jobs/)).toBeVisible()
+ expect(await screen.findByText('Showing 1–10 of 50')).toBeVisible()
 })
 
 // Regression: the history list is fetched when a job starts (status
@@ -322,7 +323,7 @@ it('discloses the job history window',async()=>{
 it('refreshes the job history when the polled job reaches a terminal state', async () => {
   let historyCalls = 0
   const { calls } = stubFetch((path, method) => {
-    if (method === 'GET' && path === '/migration/jobs') {
+    if (method === 'GET' && path.startsWith('/migration/jobs?')) {
       historyCalls += 1
       const jobs =
         historyCalls === 1
@@ -363,12 +364,12 @@ it('refreshes the job history when the polled job reaches a terminal state', asy
   fireEvent.click(sync)
   expect(await screen.findByText(/Job 21: completed/)).toBeTruthy()
   expect(await screen.findByText(/sync 21 finished/)).toBeTruthy()
-  expect(calls.filter((c) => c.method === 'GET' && c.path === '/migration/jobs').length).toBeGreaterThanOrEqual(3)
+  expect(calls.filter((c) => c.method === 'GET' && c.path.startsWith('/migration/jobs?')).length).toBeGreaterThanOrEqual(3)
 })
 
 it('saves automatic sync only after an administrator chooses a mode and interval', async () => {
   const { calls } = stubFetch((path, method) => {
-    if (path === '/migration/jobs') return { status: 200, body: { jobs: [], sync_configured: true } }
+    if (path.startsWith('/migration/jobs?')) return { status: 200, body: { jobs: [], sync_configured: true } }
     if (path === '/migration/schedule' && method === 'GET') {
       return { status: 200, body: { mode: 'off', minutes: 60, revision: 4 } }
     }
@@ -389,7 +390,7 @@ it('saves automatic sync only after an administrator chooses a mode and interval
 it('requires a reviewed snapshot and explicit confirmation for a full import of an older rebuild', async () => {
   const digest = 'a'.repeat(64)
   const { calls } = stubFetch(path => {
-    if (path === '/migration/jobs') return { status: 200, body: { jobs: [{ kind: 'fullsync', id: 1, status: 'completed', at: '2026-01-01T00:00:00Z' }] } }
+    if (path.startsWith('/migration/jobs?')) return { status: 200, body: { jobs: [{ kind: 'fullsync', id: 1, status: 'completed', at: '2026-01-01T00:00:00Z' }] } }
     if (path === '/migration/sync/1') return { status: 200, body: {
       job_id: 1, kind: 'fullsync', status: 'completed', stage: 'completed', started_at: '2026-01-01T00:00:00Z',
       report: { entities, quarantine: [] },

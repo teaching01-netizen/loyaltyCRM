@@ -22,7 +22,7 @@ import (
 // rewardsRepo is the consumer interface for Rewards: exactly the reward
 // repository methods it calls, copied from the store repository.
 type rewardsRepo interface {
-	List(ctx context.Context, q string, limit int) ([]store.Reward, error)
+	List(ctx context.Context, q string, limit int, page *domain.Page) ([]store.Reward, error)
 	Queue(ctx context.Context, f store.RedemptionFilter) ([]store.RedemptionRow, error)
 	RedemptionByID(ctx context.Context, q store.Querier, id int64) (store.RedemptionRow, error)
 	SetRedemptionStatus(ctx context.Context, q store.Querier, id int64, status domain.RedemptionStatus, reason string, actorID *uuid.UUID) error
@@ -88,8 +88,8 @@ type RewardView struct {
 }
 
 // List returns the catalogue.
-func (r *Rewards) List(ctx context.Context, query string, limit int) ([]RewardView, error) {
-	rows, err := r.rewards.List(ctx, query, limit)
+func (r *Rewards) List(ctx context.Context, query string, limit int, page *domain.Page) ([]RewardView, error) {
+	rows, err := r.rewards.List(ctx, query, limit, page)
 	if err != nil {
 		return nil, errs.Internal(err)
 	}
@@ -109,6 +109,7 @@ func (r *Rewards) List(ctx context.Context, query string, limit int) ([]RewardVi
 
 // Queue returns redemptions, oldest first.
 type QueueFilter struct {
+	Page     *domain.Page
 	Status   string
 	RewardID *int64
 	Query    string
@@ -153,6 +154,7 @@ func (r *Rewards) queue(ctx context.Context, f QueueFilter) ([]QueueRow, error) 
 		return nil, errs.FieldValidation("to", "The end of the range is before its start.")
 	}
 	filter := store.RedemptionFilter{
+		Page:     f.Page,
 		RewardID: f.RewardID,
 		Query:    f.Query,
 		From:     f.From,

@@ -400,7 +400,7 @@ it('blocks a batch when a selected recipient disappears during review', async ()
   const client = renderRedemptions()
   const dialog = await openDeliverConfirm()
   client.setQueriesData({queryKey: ['redemptions']}, () => ({
-    pages: [{ redemptions: AWAITING.slice(1) }], pageParams: [undefined],
+    redemptions: AWAITING.slice(1), total: 1,
   }))
   expect(await within(dialog).findByRole('alert')).toHaveTextContent('no longer visible')
   expect(within(dialog).getByText('Deliver').closest('button')).toBeDisabled()

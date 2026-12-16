@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/warwick/checkin/internal/domain"
 )
 
 // Migration & Sync storage (doc 09): bundle export queries, mig2 staging,
@@ -583,12 +585,11 @@ type JobHistoryRow struct {
 }
 
 // JobHistory returns the merged recent history (limit newest rows).
-func (s *Store) JobHistory(ctx context.Context, limit int) ([]JobHistoryRow, error) {
+func (s *Store) JobHistory(ctx context.Context, limit int, query string, page *domain.Page) ([]JobHistoryRow, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.pool.Query(ctx, `
-		select kind, id, status, actor_name, at, summary, report from (
+	rows, err := queryPage(ctx, s.pool, page, limit, `select kind, id, status, actor_name, at, summary, report`, `from (
 		  select j.kind as kind, j.id as id, j.status as status, coalesce(u.full_name,'') as actor_name,
 		         j.started_at as at, coalesce(j.error,'') as summary, j.report as report
 		  from sync_jobs j left join users u on u.id = j.actor_id
@@ -599,7 +600,7 @@ func (s *Store) JobHistory(ctx context.Context, limit int) ([]JobHistoryRow, err
 		         b.failures as report
 		  from import_batches b left join users u on u.id = b.actor_id
 		    where b.kind = 'bundle'
-		) h order by at desc, id desc limit $1`, limit)
+		) h where $1 = '' or concat_ws(' ',kind,id,status,actor_name) ilike '%' || $1 || '%'`, `order by at desc, id desc, kind`, query)
 	if err != nil {
 		return nil, err
 	}

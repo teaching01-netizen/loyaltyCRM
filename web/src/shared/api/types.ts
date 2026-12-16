@@ -195,7 +195,7 @@ export type Problem = {
 
 
 
-export type RedemptionsPage = { redemptions: Redemption[]; next_cursor: number | null }
+export type RedemptionsPage = { total?: number; redemptions: Redemption[]; next_cursor: number | null }
 
 // One row that did not move in a bulk action, with the sentence to show under it.
 // The id is the row the action named: a redemption id, a student id, a wcode.
@@ -520,7 +520,7 @@ export type MovementEntry = {
   created_at: string
 }
 
-export type MovementList = { entries: MovementEntry[]; next_cursor?: number }
+export type MovementList = { total?: number; entries: MovementEntry[]; next_cursor?: number }
 
 export type AdjustmentPreset = {
   preset_id: number
@@ -623,6 +623,7 @@ export type MigrationJob = {
 }
 
 export type MigrationJobs = {
+  total?: number
   jobs: MigrationJob[]
   sync_configured: boolean
   rebuild_configured: boolean

@@ -213,7 +213,7 @@ func (r *Attendance) Roster(ctx context.Context, sessionID int64) ([]domain.Rost
 			  and l.corrects_entry_id is null
 		) cpts on true
 		where s.is_active
-		order by s.full_name`, sessionID)
+		order by s.full_name, s.id`, sessionID)
 	if err != nil {
 		return nil, err
 	}

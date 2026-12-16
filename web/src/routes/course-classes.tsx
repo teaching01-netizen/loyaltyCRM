@@ -1,3 +1,4 @@
+import { LocalList } from '../shared/ui/pagination'
 import { useListContext } from '../shared/use-filter'
 import { meQuery } from '../shared/api/ops/session'
 import { Link, useParams } from 'react-router-dom'
@@ -103,11 +104,14 @@ export function CourseClassesRoute() {
       {detail.sessions.length === 0 ? (
         <p className="py-10 text-base text-ink">No classes scheduled yet for this course.</p>
       ) : (
-        <ul className="mt-4 border-t border-line">
-          {detail.sessions.map((session) => (
-            <SessionListRow allowed={allowed} key={session.session_id} session={session} />
-          ))}
-        </ul>
+        <LocalList rows={detail.sessions} label="Search classes" placeholder="Class, campaign, date or status"
+          text={row => `${row.name} ${row.campaign.name} ${sessionWhen(row)} ${statusLabel(row)}`}>{visible => (
+          <ul className="mt-4 border-t border-line">
+            {visible.map((session) => (
+              <SessionListRow allowed={allowed} key={session.session_id} session={session} />
+            ))}
+          </ul>
+        )}</LocalList>
       )}
     </section>
   )

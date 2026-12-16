@@ -1,9 +1,8 @@
+import { Pagination, usePage, pageSize } from '../shared/ui/pagination'
 import { useFilter } from '../shared/use-filter'
 import { useEffect, useRef, useState } from 'react'
 import {
-  type InfiniteData,
   keepPreviousData,
-  useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
@@ -34,8 +33,6 @@ const FILTERS: { value: RedemptionStatus; label: string }[] = [
 // The design asks for four characters; the server's own floor is three.
 const MIN_REASON = 4
 
-const PAGE_SIZE = 50
-
 // S13: a whole-request failure leaves the outcome unknown — some rows may
 // already be committed beside the ones that were not. Never claim nothing
 // changed; reload the queue and confirm each row before handing over again.
@@ -61,6 +58,7 @@ export function RedemptionsRoute() {
   const [rewardId, setRewardId] = useFilter('rewardId')
   const [from, setFrom] = useFilter('from')
   const [to, setTo] = useFilter('to')
+  const paging = usePage()
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [failures, setFailures] = useState<Record<number, string>>({})
   const [notice, setNotice] = useState<string | null>(null)
@@ -75,7 +73,7 @@ export function RedemptionsRoute() {
     setDeliverOpen(false)
     setFailures({})
     setNotice(null)
-  }, [status, query, rewardId, from, to])
+  }, [status, query, rewardId, from, to, paging.page])
 
   const canListRewards = me.data?.permissions.includes('reward') ?? false
   const rewards = useQuery({
@@ -86,21 +84,13 @@ export function RedemptionsRoute() {
 
   // qk.redemptions carries only status+q, so the reward/date filters ride
   // along in a local key with the same prefix (bulk invalidation still hits).
-  const key = ['redemptions', { status, q: query, reward_id: rewardId, from, to }] as const
+  const key = ['redemptions', { page: paging.page, status, q: query, reward_id: rewardId, from, to }] as const
 
-  const queue = useInfiniteQuery({
+  const queue = useQuery({
     queryKey: key,
-    queryFn: ({ pageParam }) =>
-      listRedemptions(status, query, PAGE_SIZE, pageParam, { rewardId, from, to }),
-    initialPageParam: undefined as number | undefined,
-    // The server returns a cursor for any non-empty page, so a short page is the
-    // last one. Without this the header claims "2+" and offers a Load more that
-    // returns nothing.
-    getNextPageParam: (last) =>
-      last.redemptions.length < PAGE_SIZE ? undefined : (last.next_cursor ?? undefined),
+    queryFn: () => listRedemptions(status, query, pageSize, paging.page, { rewardId, from, to }),
     placeholderData: keepPreviousData,
   })
-
 
   // Optimistic for the bulk action only. The optimistic removal stands
   // until the settled refetch, even on a whole-request failure: the server
@@ -113,7 +103,7 @@ export function RedemptionsRoute() {
     mutationFn: (job: BulkJob) => job.run(job.ids),
     onMutate: async (job) => {
       await queryClient.cancelQueries({ queryKey: key })
-      queryClient.setQueryData<InfiniteData<RedemptionsPage>>(key, (old) => without(old, job.ids))
+      queryClient.setQueryData<RedemptionsPage>(key, (old) => without(old, job.ids))
     },
     onError: (_,job) => {
       setNotice(job.verb === 'rejected' ? 'Rejection outcome unknown. Check the queue before trying again.' : UNKNOWN_OUTCOME)
@@ -130,11 +120,10 @@ export function RedemptionsRoute() {
     },
   })
 
-  const rows = queue.data?.pages.flatMap((page) => page.redemptions) ?? []
+  const rows = queue.data?.redemptions ?? []
   const awaiting = status === 'awaiting'
   const ids = [...selected]
-  // "+" only while more pages exist; a short final page makes the count exact.
-  const countLabel = queue.hasNextPage ? `${rows.length}+` : `${rows.length}`
+  const countLabel = queue.data?.total ?? rows.length
   const selectedRows = rows.filter((row) => selected.has(row.redemption_id))
   const recipients = selectedRows.map(row => (
     <span key={row.redemption_id} className="block">
@@ -224,12 +213,19 @@ export function RedemptionsRoute() {
           ? 'Updating…'
           : queue.data
             ? awaiting
-              ? `${countLabel} ${plural(rows.length, 'redemption')} waiting, oldest first`
+              ? `${countLabel} ${plural(countLabel, 'redemption')} waiting, oldest first`
               : `${countLabel} ${statusLabel(status).toLowerCase()}`
             : 'Loading redemptions'}
       </p>
 
       <div className="mt-6 flex flex-wrap items-center gap-3">
+        <div className="w-full max-w-[16rem]">
+          <fieldset disabled={selected.size > 0}>
+            <SearchField key={selected.size ? 'selected' : 'search'} label="Search redemptions"
+              placeholder="Name or W-code" value={query} onQueryChange={setQuery} />
+            {selected.size > 0 && <p className="text-sub">Clear the selection to search again.</p>}
+          </fieldset>
+        </div>
         <Segmented label="Filter by status" value={status} options={FILTERS} onChange={chooseStatus} />
 
         <ExportLink
@@ -239,13 +235,6 @@ export function RedemptionsRoute() {
           Export CSV
         </ExportLink>
 
-        <div className="w-full max-w-[16rem]">
-          <fieldset disabled={selected.size > 0}>
-            <SearchField key={selected.size ? 'selected' : 'search'} label="Search redemptions"
-              placeholder="Name or W-code" value={query} onQueryChange={setQuery} />
-            {selected.size > 0 && <p className="text-sub">Clear the selection to search again.</p>}
-          </fieldset>
-        </div>
       </div>
 
       <div className="mt-4 flex flex-wrap gap-3">
@@ -374,19 +363,7 @@ export function RedemptionsRoute() {
           </>
         ) : null}
 
-        {!queue.isPlaceholderData && queue.hasNextPage ? (
-          <div className="py-4">
-            <Button
-              variant="secondary"
-              size="xs"
-              pending={queue.isFetchingNextPage}
-              pendingLabel="Loading more"
-              onClick={() => queue.fetchNextPage()}
-            >
-              Load more
-            </Button>
-          </div>
-        ) : null}
+        {queue.data && <Pagination {...paging} total={queue.data.total ?? queue.data.redemptions.length} disabled={queue.isPlaceholderData || selected.size > 0 || bulk.isPending} />}
       </div>
 
       {awaiting && selected.size > 0 ? (
@@ -650,17 +627,14 @@ function failureOf(id: number, error: unknown): BulkFailure {
   return { id: String(id), code: 'INTERNAL', detail: 'That could not be changed. Try again.' }
 }
 
-function without(old: InfiniteData<RedemptionsPage> | undefined, ids: number[]) {
+function without(old: RedemptionsPage | undefined, ids: number[]) {
   if (!old) {
     return old
   }
   const gone = new Set(ids)
   return {
     ...old,
-    pages: old.pages.map((page) => ({
-      ...page,
-      redemptions: page.redemptions.filter((row) => !gone.has(row.redemption_id)),
-    })),
+    redemptions: old.redemptions.filter(row => !gone.has(row.redemption_id)),
   }
 }
 

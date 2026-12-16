@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/store"
 )
@@ -76,6 +77,7 @@ func NewAudit(repo auditReader) *Audit {
 
 // ListFilter is the screen's filter, mirrored from the store.
 type ListFilter struct {
+	Page     *domain.Page
 	Entity   string
 	EntityID string
 	ActorID  *uuid.UUID
@@ -102,6 +104,7 @@ type AuditEntryView struct {
 
 func (a *Audit) List(ctx context.Context, f ListFilter) ([]AuditEntryView, error) {
 	rows, err := a.store.List(ctx, store.ListFilter{
+		Page:   f.Page,
 		Entity: f.Entity, EntityID: f.EntityID, ActorID: f.ActorID,
 		Action: f.Action, AfterID: f.AfterID, Limit: f.Limit,
 	})

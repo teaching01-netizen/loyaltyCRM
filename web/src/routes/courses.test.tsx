@@ -1,5 +1,5 @@
 import { meQuery } from '../shared/api/ops/session'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
@@ -21,7 +21,7 @@ function renderCourses() {
 describe('Courses rows', () => {
   it('makes the whole row a link to the course class list, never straight to a room', async () => {
     stubFetch((path, method) => {
-      if (method === 'GET' && path === '/courses') {
+      if (method === 'GET' && path.startsWith('/courses?')) {
         return {
           status: 200,
           body: {
@@ -55,7 +55,7 @@ describe('Courses rows', () => {
 
   it('still opens the class list for a course with no session yet', async () => {
     stubFetch((path, method) => {
-      if (method === 'GET' && path === '/courses') {
+      if (method === 'GET' && path.startsWith('/courses?')) {
         return {
           status: 200,
           body: {
@@ -87,18 +87,18 @@ describe('Courses rows', () => {
 
 it('filters live classes while retaining the course link and full list', async () => {
   const dates = { cycle_start: '2026-01-01', cycle_end: '2026-12-31', enrolled: 5, cycle_state: 'in_cycle' }
-  stubFetch(() => ({ status: 200, body: { courses: [
+  stubFetch(path => ({ status: 200, body: { courses: [
     { ...dates, name: 'Math', course_id: 10, live_session_id: 1 },
     { ...dates, name: 'Verbal', course_id: 20 },
-  ], total: 2, truncated: false } }))
+  ].filter(row => !path.includes('live=true') || 'live_session_id' in row), total: path.includes('live=true') ? 1 : 2, truncated: false } }))
   renderCourses()
   await screen.findByText('Verbal')
   fireEvent.click(screen.getByRole('button', { name: 'Live now' }))
-  expect(screen.queryByText('Verbal')).toBeNull()
+  await waitFor(() => expect(screen.queryByText('Verbal')).toBeNull())
   expect(screen.getByRole('link', { name: 'Join room' })).toHaveAttribute('href', '/rooms/1')
   expect(screen.getByRole('link', { name: /Math/ })).toHaveAttribute('href', '/courses/10')
   fireEvent.click(screen.getByRole('button', { name: 'All courses' }))
-  expect(screen.getByText('Verbal')).toBeInTheDocument()
+  expect(await screen.findByText('Verbal')).toBeInTheDocument()
 })
 
 it('links a scheduled class directly to its QR start screen',async()=>{
@@ -123,8 +123,23 @@ it('keeps the class list but hides live shortcuts without attendance permission'
  expect(screen.queryByText('Join room')).toBeNull()
 })
 
-it('explains how to reach courses outside the returned subset',async()=>{
- stubFetch(()=>({status:200,body:{courses:[],truncated:true,total:250,permissions:[]}}))
- renderCourses()
- expect(await screen.findByText(/Narrow your search/)).toHaveTextContent('250 matches')
+it('searches all pages and returns to page one for a Thai query', async () => {
+  const { calls } = stubFetch(path => {
+    const params = new URLSearchParams(path.split('?')[1])
+    const page = Number(params.get('page'))
+    const total = params.get('q') ? 1 : 53
+    const courses = Array.from({length: total}, (_, i) => ({
+      course_id: i + 1, name: total === 1 ? 'ภาษาไทย' : 'Course ' + (i + 1),
+      cycle_start: '2026-01-01', cycle_end: '2026-12-31', enrolled: 5, cycle_state: 'in_cycle',
+    })).slice((page - 1) * 10, page * 10)
+    return {status: 200, body: {courses, total}}
+  })
+  renderCourses()
+  expect(await screen.findByText('Showing 1–10 of 53')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', {name: 'Page 6'}))
+  expect(await screen.findByText('Showing 51–53 of 53')).toBeVisible()
+  fireEvent.change(screen.getByRole('searchbox'), {target: {value: 'ไทย'}})
+  expect(await screen.findByText('ภาษาไทย')).toBeVisible()
+  expect(calls.at(-1)?.path).toContain('page=1')
+  expect(screen.queryByText('Next')).toBeNull()
 })

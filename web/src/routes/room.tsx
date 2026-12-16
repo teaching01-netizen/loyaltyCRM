@@ -1,3 +1,4 @@
+import { Pagination, pageRows, usePage } from '../shared/ui/pagination'
 import { newOperationId } from '../shared/operation-id'
 import { snackbar } from '../shared/snackbar'
 import { meQuery } from '../shared/api/ops/session'
@@ -14,7 +15,7 @@ import { queryGate } from '../shared/ui/async'
 import { Button, buttonClass } from '../shared/ui/button'
 import { BackLink, TextLink, textLinkClass } from '../shared/ui/link'
 import { BottomDialog } from '../shared/ui/dialog'
-import { ConfirmDialog } from '../shared/ui/form'
+import { SearchField, ConfirmDialog } from '../shared/ui/form'
 
 // The room screen. This is the product: one loud object (the code), one loud
 // number (the counter), and a roster where the exception carries the ink.
@@ -953,6 +954,7 @@ function Roster({
   const { linkState } = useListContext()
   const canViewLedger = useQuery(meQuery).data?.permissions.includes('point')
   const notIn = roster.filter((entry) => !entry.checked_in)
+  const paging = usePage()
   const [search, setSearch] = useFilter('search')
   const [filter, setFilter] = useFilter('missing')
   const missing = filter === '1'
@@ -963,8 +965,7 @@ function Roster({
   return (
     <div className="roster-tools mt-5">
       <div className="flex flex-wrap items-center gap-2">
-        <input type="search" className="staff-search" aria-label="Search roster" placeholder="Name or W-code"
-          value={search} onChange={event => setSearch(event.target.value)} />
+        <SearchField label="Search roster" placeholder="Name or W-code" value={search} onQueryChange={setSearch} />
         <button type="button" className="staff-filter" aria-pressed={missing}
           onClick={() => setFilter(missing ? '' : '1')}>Missing only</button>
       </div>
@@ -973,7 +974,7 @@ function Roster({
         <button type="button" className="p-2 underline" onClick={() => { setSearch('', ['missing']) }}>Reset roster</button>
       </div>}
     <ul className="mt-3 border-t border-line">
-      {matches.map((entry) => (
+      {pageRows(matches, paging.page).map((entry) => (
         <StudentRow
           ledgerState={canViewLedger ? linkState : undefined}
           key={entry.student_id}
@@ -984,6 +985,7 @@ function Roster({
         />
       ))}
     </ul>
+    <Pagination {...paging} total={matches.length} />
     </div>
   )
 }

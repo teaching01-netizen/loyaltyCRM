@@ -1,3 +1,4 @@
+import { LocalList, pageSize } from '../shared/ui/pagination'
 import { snackbar } from '../shared/snackbar'
 import { useDiscard } from '../shared/ui/dialog'
 import { ConfirmDialog } from '../shared/ui/form'
@@ -162,11 +163,15 @@ export function LedgerRoute() {
         aria-busy={ledger.isPlaceholderData}
         className={ledger.isPlaceholderData ? 'opacity-50 transition-opacity' : 'transition-opacity'}
       >
-        <ul className="mt-4 border-t border-line">
-          {data.entries.map((entry) => (
-            <LedgerRow linkOriginal={visibleIds.has(entry.corrects_entry_id ?? -1)} key={entry.entry_id} entry={entry} />
-          ))}
-        </ul>
+        <LocalList rows={data.entries} label="Search ledger" placeholder="Description, course or staff name"
+          text={row => `${row.description} ${row.course_name ?? ''} ${row.actor_name ?? ''} ${originLabel(row.origin)}`} key={studentId + data.month + location.hash}
+          initialPage={1 + Math.floor(Math.max(0, data.entries.findIndex(entry => location.hash === '#entry-' + entry.entry_id)) / pageSize)}>{visible => (
+          <ul className="mt-4 border-t border-line">
+            {visible.map((entry) => (
+              <LedgerRow linkOriginal={visibleIds.has(entry.corrects_entry_id ?? -1)} key={entry.entry_id} entry={entry} />
+            ))}
+          </ul>
+        )}</LocalList>
 
         {data.entries.length === 0 && !ledger.isPlaceholderData ? (
           <p className="mt-6 text-base text-ink">No points yet this month.</p>

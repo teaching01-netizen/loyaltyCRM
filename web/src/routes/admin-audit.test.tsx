@@ -16,8 +16,6 @@ function entry(id: number) {
   }
 }
 
-// S18 stub: a newest-first log of `total` entries (ids total..1) honouring
-// the after cursor and the limit the screen asks for, like the real store.
 function stubAudit(total = 100) {
   return stubFetch((path) => {
     if (path.startsWith('/audit/actions')) {
@@ -29,12 +27,9 @@ function stubAudit(total = 100) {
         return { status: 200, body: { entries: [] } }
       }
       const limit = Number(params.get('limit') ?? '50')
-      const after = params.get('after')
-      let ids = Array.from({ length: total }, (_, i) => total - i)
-      if (after !== null) {
-        ids = ids.filter((id) => id < Number(after))
-      }
-      return { status: 200, body: { entries: ids.slice(0, limit).map(entry) } }
+      const start = (Number(params.get('page')) - 1) * limit
+      const ids = Array.from({ length: total }, (_, i) => total - i)
+      return { status: 200, body: { total, entries: ids.slice(start, start + limit).map(entry) } }
     }
     return { status: 404, body: {} }
   })
@@ -55,120 +50,41 @@ function auditCalls(calls: { path: string }[]) {
   return calls.filter((c) => c.path.startsWith('/audit?'))
 }
 
-describe('Admin audit pagination (S18)', () => {
-  it('reaches the 51st entry through Older, and resets paging on filter change', async () => {
-    const { calls } = stubAudit()
+describe('Admin audit pagination', () => {
+  it('reaches older entries and resets on rapid filter changes', async () => {
+    const {calls} = stubAudit()
     renderAudit()
-
-    expect(await screen.findByText('e100')).toBeInTheDocument()
-    expect(screen.getByText('e51')).toBeInTheDocument()
-    // The 51-fetched probe row (e50) is never displayed on the first page.
-    expect(screen.queryByText('e50')).toBeNull()
-    expect(calls.some((c) => c.path.startsWith('/audit?') && c.path.includes('limit=51'))).toBe(true)
-
-    fireEvent.click(screen.getByRole('button', { name: /Older entries/ }))
-    expect(await screen.findByText('e50')).toBeInTheDocument()
-    expect(
-      calls.some((c) => c.path.startsWith('/audit?') && c.path.includes('after=51')),
-    ).toBe(true)
-
-    // Changing the search resets the cursor stack to the first page.
-    fireEvent.change(screen.getByPlaceholderText('W-code or record number'), {
-      target: { value: 'someone' },
-    })
-    await waitFor(
-      () => expect(screen.queryByRole('button', { name: /Older entries/ })).toBeNull(),
-      { timeout: 3000 },
-    )
-    const last = auditCalls(calls)[auditCalls(calls).length - 1]
-    expect(last?.path).not.toContain('after=')
-    expect(last?.path).toContain('entity_id=someone')
-    expect(last?.path).toContain('limit=51')
+    expect(await screen.findByText('e100')).toBeVisible()
+    expect(screen.queryByText('e90')).toBeNull()
+    fireEvent.click(screen.getByText('Next'))
+    expect(await screen.findByText('e90')).toBeVisible()
+    fireEvent.change(screen.getByRole('searchbox'), {target:{value:'W12'}})
+    fireEvent.change(screen.getByLabelText('Action'), {target:{value:'points.adjust'}})
+    fireEvent.change(screen.getByRole('searchbox'), {target:{value:'W123'}})
+    await waitFor(() => expect(auditCalls(calls).at(-1)?.path).toContain('entity_id=W123'))
+    const path = auditCalls(calls).at(-1)?.path
+    expect(path).toContain('page=1')
+    expect(path).toContain('action=points.adjust')
+    expect(path).toContain('limit=10')
+    await waitFor(() => expect(screen.queryByText('Next')).toBeNull())
   })
 
-  it('offers no Older button when the log is exactly one page of 50', async () => {
-    stubAudit(50)
+  it('omits navigation for exactly ten rows', async () => {
+    stubAudit(10)
     renderAudit()
-
-    expect(await screen.findByText('e50')).toBeInTheDocument()
-    expect(screen.getByText('e1')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Older entries/ })).toBeNull()
-    expect(screen.queryByRole('button', { name: /Newer entries/ })).toBeNull()
+    expect(await screen.findByText('e1')).toBeVisible()
+    expect(screen.queryByText('Next')).toBeNull()
   })
 
-  it('offers Older exactly once for 100 entries, then no further Older page', async () => {
-    stubAudit(100)
+  it('disables Next on an exact last page and returns to the first', async () => {
+    stubAudit(20)
     renderAudit()
-
-    expect(await screen.findByText('e100')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /Older entries/ }))
-
-    // Second (last) page: the remaining 50, with Newer back but no Older —
-    // an exact last page must not click through to an empty one.
-    expect(await screen.findByText('e1')).toBeInTheDocument()
-    expect(screen.getByText('e50')).toBeInTheDocument()
-    await waitFor(() =>
-      expect(screen.queryByRole('button', { name: /Older entries/ })).toBeNull(),
-    )
-    expect(screen.getByRole('button', { name: /Newer entries/ })).toBeInTheDocument()
-  })
-
-  it('Newer returns to the first page', async () => {
-    const { calls } = stubAudit(100)
-    renderAudit()
-
-    expect(await screen.findByText('e100')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /Older entries/ }))
-    expect(await screen.findByText('e1')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: /Newer entries/ }))
-    expect(await screen.findByText('e100')).toBeInTheDocument()
-    expect(screen.getByText('e51')).toBeInTheDocument()
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: /Older entries/ })).toBeInTheDocument(),
-    )
-    const last = auditCalls(calls)[auditCalls(calls).length - 1]
-    expect(last?.path).not.toContain('after=')
-    expect(last?.path).toContain('limit=51')
-  })
-
-  it('resets to the first page after two rapid filter changes, once the debounced search settles', async () => {
-    const { calls } = stubAudit(100)
-    renderAudit()
-
-    expect(await screen.findByText('e100')).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: 'Enrollment' })).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: /Older entries/ }))
-    expect(await screen.findByText('e50')).toBeInTheDocument()
-
-    // Two rapid changes before the search debounce settles: type twice,
-    // then switch the entity filter — all in the same tick.
-    const search = screen.getByPlaceholderText('W-code or record number')
-    fireEvent.change(search, { target: { value: 'x' } })
-    fireEvent.change(search, { target: { value: 'some' } })
-    const entitySelect = screen.getAllByRole('combobox')[1] as HTMLElement
-    fireEvent.change(entitySelect, { target: { value: 'enrollment' } })
-
-    // The settled request is the final filter state, from the first page.
-    await waitFor(
-      () =>
-        expect(
-          auditCalls(calls).some(
-            (c) =>
-              c.path.includes('entity=enrollment') &&
-              c.path.includes('entity_id=some') &&
-              c.path.includes('limit=51') &&
-              !c.path.includes('after='),
-          ),
-        ).toBe(true),
-      { timeout: 3000 },
-    )
-    await waitFor(() => expect(screen.queryByText('e50')).toBeNull(), { timeout: 3000 })
-    expect(screen.queryByRole('button', { name: /Older entries/ })).toBeNull()
-    expect(screen.queryByRole('button', { name: /Newer entries/ })).toBeNull()
-    const last = auditCalls(calls)[auditCalls(calls).length - 1]
-    expect(last?.path).not.toContain('after=')
+    fireEvent.click(await screen.findByText('Next'))
+    expect(await screen.findByText('e1')).toBeVisible()
+    expect(screen.getByText('Next')).toBeDisabled()
+    fireEvent.click(screen.getByText('Previous'))
+    expect(await screen.findByText('e20')).toBeVisible()
+    expect(screen.getByText('Previous')).toBeDisabled()
   })
 })
 
@@ -182,9 +98,9 @@ it('shows a W-code instead of the internal student identifier', async () => {
 
 it('restores an older page from the URL and returns to its previous page', async () => {
   stubAudit(150)
-  renderAudit('/admin/audit?auditPages=101,51')
+  renderAudit('/admin/audit?auditPages=11')
   expect(await screen.findByText('e50')).toBeVisible()
-  fireEvent.click(screen.getByRole('button', {name:/Newer entries/}))
-  expect(await screen.findByText('e100')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', {name:'Previous'}))
+  expect(await screen.findByText('e60')).toBeVisible()
   expect(screen.queryByText('e150')).toBeNull()
 })

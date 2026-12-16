@@ -65,17 +65,25 @@ func (s *Server) parseMovementFilter(r *http.Request) (service.MovementFilter, e
 }
 
 func (s *Server) handleMovement(w http.ResponseWriter, r *http.Request) {
+	page, ok := requestedPage(w, r)
+	if !ok {
+		return
+	}
+
 	f, err := s.parseMovementFilter(r)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
 	}
+	f.Page = page
 	rows, err := s.Points.Movement(r.Context(), f)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toMovement(rows))
+	response := toMovement(rows)
+	response.Total = pageTotal(page)
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleMovementCSV(w http.ResponseWriter, r *http.Request) {
@@ -114,6 +122,11 @@ func (s *Server) handleMovementCSV(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBalances(w http.ResponseWriter, r *http.Request) {
+	page, ok := requestedPage(w, r)
+	if !ok {
+		return
+	}
+
 	limit := 0
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -123,7 +136,7 @@ func (s *Server) handleBalances(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	rows, err := s.Points.Balances(r.Context(), r.URL.Query().Get("q"), limit)
+	rows, err := s.Points.Balances(r.Context(), r.URL.Query().Get("q"), limit, page)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -139,7 +152,7 @@ func (s *Server) handleBalances(w http.ResponseWriter, r *http.Request) {
 			out = append(out, toStudentRedacted(st))
 		}
 	}
-	writeJSON(w, http.StatusOK, studentListResponse{Students: out})
+	writeJSON(w, http.StatusOK, studentListResponse{Students: out, Total: pageTotal(page)})
 }
 
 func (s *Server) handleBalancesCSV(w http.ResponseWriter, r *http.Request) {
@@ -148,7 +161,7 @@ func (s *Server) handleBalancesCSV(w http.ResponseWriter, r *http.Request) {
 	// instead of silently truncating (S17). The search rides the same q
 	// param as the on-screen balances list, so the file always matches
 	// what is shown.
-	rows, err := s.Points.Balances(r.Context(), r.URL.Query().Get("q"), 501)
+	rows, err := s.Points.Balances(r.Context(), r.URL.Query().Get("q"), 501, nil)
 	if err != nil {
 		writeProblem(w, r, err)
 		return

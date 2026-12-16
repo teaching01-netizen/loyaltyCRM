@@ -13,6 +13,9 @@ import type {
 // these functions own only the wire conversation.
 
 export function listCourses(params?: {
+  page?: number
+  limit?: number
+  live?: boolean
   q?: string
   includeArchived?: boolean
   status?: 'active' | 'inactive'
@@ -21,6 +24,9 @@ export function listCourses(params?: {
 }) {
   const qs = new URLSearchParams()
   if (params?.q) qs.set('q', params.q)
+  if (params?.page) qs.set('page', String(params.page))
+  if (params?.limit) qs.set('limit', String(params.limit))
+  if (params?.live) qs.set('live', 'true')
   if (params?.includeArchived) qs.set('include_archived', 'true')
   if (params?.status) qs.set('status', params.status)
   if (params?.from) qs.set('from', params.from)

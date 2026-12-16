@@ -15,25 +15,23 @@ func NewStudents(db Querier) *Students { return &Students{db: db} }
 
 // Search matches W-code, name and nickname in one field. The result always
 // carries the W-code, because a mistyped name must not select the wrong student.
-func (r *Students) Search(ctx context.Context, q string, limit int) ([]domain.Student, error) {
+func (r *Students) Search(ctx context.Context, q string, limit int, page *domain.Page) ([]domain.Student, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 20
 	}
 
-	rows, err := r.db.Query(ctx, `
+	rows, err := queryPage(ctx, r.db, page, limit, `
 		select `+studentColumns+`,
 		       coalesce(b.balance, 0)
-		from students s
+		`, `from students s
 		left join point_balances b on b.student_id = s.id
 		where $1 = ''
-		   or s.wcode = upper($1)
+		   or s.wcode ilike '%' || $1 || '%'
 		   or s.full_name ilike '%' || $1 || '%'
-		   or coalesce(s.nickname, '') ilike '%' || $1 || '%'
-		order by
+		   or coalesce(s.nickname, '') ilike '%' || $1 || '%'`, `order by
 		  case when s.wcode = upper($1) then 0 else 1 end,
 		  similarity(s.full_name, $1) desc,
-		  s.full_name
-		limit $2`, q, limit)
+		  s.full_name, s.id`, q)
 	if err != nil {
 		return nil, err
 	}

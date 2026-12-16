@@ -27,7 +27,7 @@ func (f *fakeMonthRepo) Movement(context.Context, store.MovementFilter) ([]store
 	return nil, nil
 }
 
-func (f *fakeMonthRepo) Balances(context.Context, string, int) ([]domain.Student, error) {
+func (f *fakeMonthRepo) Balances(context.Context, string, int, *domain.Page) ([]domain.Student, error) {
 	return nil, nil
 }
 

@@ -17,7 +17,7 @@ import (
 // Consumer interfaces for Points: exactly the repository methods it calls.
 type pointsPoints interface {
 	Movement(ctx context.Context, f store.MovementFilter) ([]store.MovementRow, error)
-	Balances(ctx context.Context, q string, limit int) ([]domain.Student, error)
+	Balances(ctx context.Context, q string, limit int, page *domain.Page) ([]domain.Student, error)
 	LedgerMonth(ctx context.Context, studentID uuid.UUID, from, to time.Time) ([]domain.LedgerEntry, error)
 	BalanceDrift(ctx context.Context) (int, error)
 }
@@ -66,6 +66,7 @@ func NewPoints(tx pointsAuditer, points pointsPoints, presets pointsPresets, stu
 
 // MovementFilter is the global movement screen's validated filter.
 type MovementFilter struct {
+	Page         *domain.Page
 	StudentQuery string
 	CampaignID   *int64
 	CourseID     *int64
@@ -97,6 +98,7 @@ func (p *Points) Movement(ctx context.Context, f MovementFilter) ([]MovementView
 		return nil, errs.FieldValidation("to", "The end of the range is before its start.")
 	}
 	rows, err := p.points.Movement(ctx, store.MovementFilter{
+		Page:         f.Page,
 		StudentQuery: strings.TrimSpace(f.StudentQuery),
 		CampaignID:   f.CampaignID,
 		CourseID:     f.CourseID,
@@ -129,16 +131,16 @@ func (p *Points) Movement(ctx context.Context, f MovementFilter) ([]MovementView
 // same store query, cursor (AfterID is the last entry id already seen) and
 // limit handling (the store defaults and caps it), so the recipients list
 // and the global movement screen can never disagree about a row.
-func (p *Points) CampaignRecipients(ctx context.Context, campaignID int64, afterID *int64, limit int) ([]MovementView, error) {
+func (p *Points) CampaignRecipients(ctx context.Context, campaignID int64, afterID *int64, limit int, query string, page *domain.Page) ([]MovementView, error) {
 	if campaignID <= 0 {
 		return nil, errs.FieldValidation("campaign_id", "That campaign id is not valid.")
 	}
-	return p.Movement(ctx, MovementFilter{CampaignID: &campaignID, AfterID: afterID, Limit: limit})
+	return p.Movement(ctx, MovementFilter{StudentQuery: query, Page: page, CampaignID: &campaignID, AfterID: afterID, Limit: limit})
 }
 
 // Balances returns students with their current balance for the balances list.
-func (p *Points) Balances(ctx context.Context, query string, limit int) ([]domain.Student, error) {
-	rows, err := p.points.Balances(ctx, strings.TrimSpace(query), limit)
+func (p *Points) Balances(ctx context.Context, query string, limit int, page *domain.Page) ([]domain.Student, error) {
+	rows, err := p.points.Balances(ctx, strings.TrimSpace(query), limit, page)
 	if err != nil {
 		return nil, errs.Internal(err)
 	}

@@ -232,6 +232,7 @@ type campaignRecipientRow struct {
 }
 
 type campaignRecipientListResponse struct {
+	Total      *int                   `json:"total,omitempty"`
 	Recipients []campaignRecipientRow `json:"recipients"`
 	NextCursor *int64                 `json:"next_cursor"`
 }

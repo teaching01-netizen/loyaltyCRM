@@ -109,6 +109,11 @@ func (s *Server) handlePatchStaff(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
+	page, ok := requestedPage(w, r)
+	if !ok {
+		return
+	}
+
 	actorID, err := queryUUID(r, "actor_id")
 	if err != nil {
 		writeProblem(w, r, err)
@@ -130,6 +135,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	entries, err := s.Audit.List(r.Context(), service.ListFilter{
+		Page:     page,
 		Entity:   r.URL.Query().Get("entity"),
 		EntityID: r.URL.Query().Get("entity_id"),
 		ActorID:  actorID,
@@ -142,7 +148,9 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toAudit(entries))
+	response := toAudit(entries)
+	response.Total = pageTotal(page)
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleAuditActions(w http.ResponseWriter, r *http.Request) {

@@ -71,7 +71,7 @@ type MigrationService interface {
 	StartFullSync(ctx context.Context, actorID uuid.UUID) (int64, error)
 	GetSyncJob(ctx context.Context, id int64) (service.SyncJobView, error)
 	ApplySync(ctx context.Context, jobID int64, actorID uuid.UUID) (service.ApplyResultView, error)
-	Jobs(ctx context.Context, limit int) ([]service.JobHistoryView, bool, error)
+	Jobs(ctx context.Context, limit int, query string, page *domain.Page) ([]service.JobHistoryView, bool, error)
 	FullSyncConfigured() bool
 }
 
@@ -109,9 +109,9 @@ type absencesSvc interface {
 
 type pointsSvc interface {
 	Movement(ctx context.Context, f service.MovementFilter) ([]service.MovementView, error)
-	CampaignRecipients(ctx context.Context, campaignID int64, afterID *int64, limit int) ([]service.MovementView, error)
+	CampaignRecipients(ctx context.Context, campaignID int64, afterID *int64, limit int, query string, page *domain.Page) ([]service.MovementView, error)
 	BulkAdjustByPreset(ctx context.Context, presetID int64, wcodes []string, actor domain.User, operationID uuid.UUID) (service.BulkAdjustResult, error)
-	Balances(ctx context.Context, query string, limit int) ([]domain.Student, error)
+	Balances(ctx context.Context, query string, limit int, page *domain.Page) ([]domain.Student, error)
 	Presets(ctx context.Context) ([]service.PresetView, error)
 	CreatePreset(ctx context.Context, reason string, points int32, actor domain.User) (service.PresetView, error)
 	DeletePreset(ctx context.Context, id int64, actor domain.User) error
@@ -120,7 +120,7 @@ type pointsSvc interface {
 }
 
 type rewardsSvc interface {
-	List(ctx context.Context, query string, limit int) ([]service.RewardView, error)
+	List(ctx context.Context, query string, limit int, page *domain.Page) ([]service.RewardView, error)
 	Queue(ctx context.Context, f service.QueueFilter) ([]service.QueueRow, error)
 	ExportQueue(ctx context.Context, f service.QueueFilter) ([]service.QueueRow, error)
 	Deliver(ctx context.Context, ids []int64, actor domain.User, operationID uuid.UUID) (service.BulkResult, error)
@@ -131,7 +131,7 @@ type catalogSvc interface {
 	Courses(ctx context.Context, query string, limit int, includeArchived ...bool) (service.CourseList, error)
 	CoursesFiltered(ctx context.Context, f service.CourseFilter) (service.CourseList, error)
 	CourseByID(ctx context.Context, id int64) (service.Course, error)
-	Students(ctx context.Context, query string, limit int) ([]domain.Student, error)
+	Students(ctx context.Context, query string, limit int, page *domain.Page) ([]domain.Student, error)
 }
 
 type studentPocketSvc interface {

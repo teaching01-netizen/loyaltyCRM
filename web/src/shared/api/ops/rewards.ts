@@ -3,8 +3,8 @@ import type { BulkOutcome, RedemptionsPage, Reward } from '../types'
 
 // Reward catalogue and redemption queue operations.
 
-export function listRewards(query: string) {
-  return api<{ rewards: Reward[] }>(`/rewards?q=${encodeURIComponent(query)}`)
+export function listRewards(query: string, page?: number, limit?: number) {
+  return api<{ rewards: Reward[]; total?: number }>(`/rewards?q=${encodeURIComponent(query)}${page ? `&page=${page}&limit=${limit}` : ''}`)
 }
 
 export function createReward(body: Record<string, unknown>) {
@@ -21,11 +21,11 @@ export function listRedemptions(
   status: string,
   query: string,
   limit: number,
-  after?: number,
+  page: number,
   filters: RedemptionFilters = {},
 ) {
   const params = new URLSearchParams({ status, q: query, limit: String(limit) })
-  if (after) params.set('after', String(after))
+  params.set('page', String(page))
   if (filters.rewardId) params.set('reward_id', filters.rewardId)
   if (filters.from) params.set('from', filters.from)
   if (filters.to) params.set('to', filters.to)

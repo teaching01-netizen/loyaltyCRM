@@ -52,6 +52,7 @@ func toSyncJob(job service.SyncJobView) syncJobResponse {
 }
 
 type migrationJobsResponse struct {
+	Total             *int                     `json:"total,omitempty"`
 	Jobs              []service.JobHistoryView `json:"jobs"`
 	SyncConfigured    bool                     `json:"sync_configured"`
 	RebuildConfigured bool                     `json:"rebuild_configured"`

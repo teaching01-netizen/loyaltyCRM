@@ -43,7 +43,7 @@ describe('SearchField', () => {
     fireEvent.change(input, { target: { value: 'abc' } })
     expect(onQueryChange).not.toHaveBeenCalled()
     act(() => {
-      vi.advanceTimersByTime(200)
+      vi.advanceTimersByTime(300)
     })
     expect(onQueryChange).toHaveBeenCalledTimes(1)
     expect(onQueryChange).toHaveBeenCalledWith('abc')
@@ -55,18 +55,18 @@ describe('SearchField', () => {
     const input = screen.getByLabelText('Search courses')
     fireEvent.change(input, { target: { value: 'abc' } })
     act(() => {
-      vi.advanceTimersByTime(200)
+      vi.advanceTimersByTime(300)
     })
     fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
     act(() => {
-      vi.advanceTimersByTime(200)
+      vi.advanceTimersByTime(300)
     })
     expect(onQueryChange).toHaveBeenLastCalledWith('')
 
     fireEvent.change(input, { target: { value: 'xyz' } })
     fireEvent.keyDown(input, { key: 'Escape' })
     act(() => {
-      vi.advanceTimersByTime(200)
+      vi.advanceTimersByTime(300)
     })
     expect(onQueryChange).toHaveBeenLastCalledWith('')
     expect((input as HTMLInputElement).value).toBe('')
@@ -77,7 +77,7 @@ describe('SearchField', () => {
     const { rerender } = render(<SearchField label="Find" value="old" onQueryChange={change} />)
     fireEvent.change(screen.getByLabelText('Find'), { target: { value: 'unfinished' } })
     rerender(<SearchField label="Find" value="restored" onQueryChange={v => change(v)} />)
-    act(() => { vi.advanceTimersByTime(200) })
+    act(() => { vi.advanceTimersByTime(300) })
     expect(screen.getByLabelText('Find')).toHaveValue('restored')
     expect(change).not.toHaveBeenCalled()
   })
@@ -101,7 +101,7 @@ describe('SearchField', () => {
     const input = screen.getByLabelText('Search courses')
     fireEvent.change(input, { target: { value: 'abc' } })
     act(() => {
-      vi.advanceTimersByTime(200)
+      vi.advanceTimersByTime(300)
     })
     fireEvent.change(input, { target: { value: 'abcd' } })
     // Parent applies the emitted 'abc'; local newer text must survive.
