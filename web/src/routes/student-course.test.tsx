@@ -92,7 +92,8 @@ describe('StudentCourse detail', () => {
     // Past, most recent first: missed (seq 2) before attended (seq 1),
     // cancelled labelled as its own thing.
     const text = container.textContent ?? ''
-    expect(text.indexOf('Absent')).toBeLessThan(text.indexOf('Checked in +10'))
+    expect(screen.getByText(/Check-in ended · No check-in recorded/)).toBeVisible()
+    expect(text.indexOf('Check-in ended')).toBeLessThan(text.indexOf('Checked in +10'))
     expect(screen.getByText('Cancelled')).toBeInTheDocument()
     expect(screen.getByText('สัปดาห์หน้า')).toBeInTheDocument()
   })

@@ -1,0 +1,23 @@
+# Student check-in motion
+
+The original Student Pass stays above Your classes. The signed-in header carries the name once. Motion belongs to the active control, selected course or verified receipt. The [student styles](../../web/src/styles/student.css) use the existing spring curve (0.32, 0.72, 0, 1) for short transitions. Physics values below are stiffness / damping with unit mass.
+
+Controls keep their hit areas during feedback. Pointer or keyboard activation dims immediately, release restores opacity in 140–160 ms, and a cancelled press leaves the action untouched. Keyboard focus uses a white outline. Hover applies only to hover-capable devices. Disabled controls ignore presses. Native scrolling and browser history retain platform momentum and cancellation.
+
+| Element and trigger | During interaction, completion and interruption | Reduce Motion | Reason |
+|---|---|---|---|
+| View rewards and Class details | Press moves the chevron 3px over 220 ms. Release or drag away reverses from the current offset. Prefetch on press never commits navigation. | Stationary chevron, opacity feedback | Indicates the destination. |
+| Course title and Back to classes | Supporting browsers match course IDs across link navigation over 320 ms. New navigation supersedes the transition. A missing destination title falls back to the route change. | Remove shared title movement | Maintains the course’s identity across screens. |
+| Pin and Unpin | The icon rotates 36° over 220 ms. Course positions follow a 380 / 39 spring. Another tap retargets the current position. The pressed state and announcement update immediately. | Instant order and icon change, text announcement | Shows where the pinned course went. |
+| Search, Clear and Escape | Focus ring on entry. Results update on input. Clear appears over 180 ms and disappears on clearing. Escape and Clear restore input focus. | Instant results and clear control | Connects the filter to the remaining rows. |
+| Select class and Change class | Toggle the selected meeting. Reveal the scoped action with a 5px rise over 280 ms. Changing selection immediately removes the previous action. | 120 ms fade | Keeps the scanner tied to one meeting. |
+| Scan, Scan new QR and fallback | Primary press darkens and moves content 1px in 60 ms, recovering over 190 ms. Secondary scan dims. Releasing outside cancels. Camera content enters from 20px below over 360 ms. | Colour feedback and 120 ms fade | Shows which press opened the camera. |
+| Camera Close, Escape and Try again | Close dismisses immediately, ends capture and restores the opener when present. Retry starts a fresh attempt. A decoded token stops capture before navigation. | Same immediate cleanup | Camera ownership ends with the screen. |
+| Student number, help and Continue | Focus ring and native editing. Incomplete input disables Continue. Submission replaces the label with Checking… until resolved. Editing or closing help cancels no submitted request. | Static label and focus ring | Makes readiness explicit. |
+| Confirm check-in and Check status | Press feedback as for Scan. Pending control disables, shows busy text and one spinner turn. Unknown outcome offers a status read before another submission. | Static busy text | Separates a request from a receipt. |
+| Receipt, balance and repeat scan | A new receipt settles 6px with a 320 / 36 spring and 140 ms opacity change. The confirmed amount is immediate. A restored receipt skips entry. Balance changes use the existing 160 ms swap. Leaving unmounts the transition. | Receipt fades, amount and balance update directly | Associates one result with one submission. |
+| Loading, errors and Retry | Static skeletons, status copy and a one-turn loading indicator. Error text fades in over 140 ms. Retry replaces the failed state. | Static status and error messages | Communicates failure without shaking or looping. |
+| Change student, Sign out and return links | Press dims. Pending account changes block competing actions. Failure keeps recovery visible. Release outside cancels before activation. | Opacity and text only | Avoids playful motion for account changes. |
+| Classes, Rewards and Bag | The selection tracks the chosen tab over 240 ms when signed in or with a shared 420 / 41 spring in scan mode. A new tap retargets it immediately. Content changes without waiting. | Selection switches directly with text and icon emphasis | Preserves location while switching views. |
+
+The app uses native scrolling, focus and dialog dismissal. There are no custom drag handles, swipe detents, sliders or pull-to-refresh controls in this flow. The browser and OS control frame scheduling.

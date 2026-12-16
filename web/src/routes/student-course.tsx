@@ -5,7 +5,7 @@ import { useStudentCourseDetail } from '../shared/student-data'
 import { ProblemError } from '../shared/api/client'
 import { studentProblemCopy } from '../shared/student-copy'
 import { studentIdParam } from '../shared/student-intent'
-import { SessionCard } from '../shared/session-card'
+import { SessionCard, useClassChoice } from '../shared/session-card'
 import { BackIcon, ProgressBar, Skeleton } from '../shared/ui/student'
 
 // One enrolled course, whole term: who teaches it, how much of it the
@@ -18,7 +18,10 @@ export function StudentCourseRoute() {
   const courseId = studentIdParam(params.courseId)
   const detail = useStudentCourseDetail(courseId)
 
-  const back = <Link className="inline-flex min-h-touch items-center gap-1 text-tealdeep" to="/student"><BackIcon /> Back to classes</Link>
+  const live = detail.data?.sessions.filter(s => s.status === 'live')
+    .sort((a, b) => Number(a.checked_in) - Number(b.checked_in)) ?? []
+  const choice = useClassChoice(live.filter(s => !s.checked_in).length)
+  const back = <Link viewTransition className="inline-flex min-h-touch items-center gap-1 text-tealdeep" to="/student"><BackIcon /> Back to classes</Link>
   if (!courseId) return <div>{back}<h1 className="text-xl">Invalid course link</h1><p>Open the course from your classes.</p></div>
 
   if (detail.isPending || (detail.error instanceof ProblemError && detail.error.problem.status === 401)) {
@@ -52,7 +55,6 @@ export function StudentCourseRoute() {
 
   const { course, progress, sessions } = detail.data
   const now = new Date()
-  const live = sessions.filter((s) => s.status === 'live')
   const past = sessions
     .filter((s) => s.status !== 'live' && isPastSession(s, now))
     .sort((a, b) => pastKey(b) - pastKey(a) || b.seq - a.seq)
@@ -63,7 +65,7 @@ export function StudentCourseRoute() {
   return (
     <div className="pb-6">
       {back}
-      <h1 className="mt-1 text-xl font-semibold tracking-tight text-ink">{course.course_name}</h1>
+      <h1 className="mt-1 text-xl font-semibold tracking-tight text-ink"><span className="inline-block" style={{ viewTransitionName: `course-${courseId}` }}>{course.course_name}</span></h1>
       {course.teacher_name ? (
         <p className="mt-1 text-base text-secondary">
           {course.teacher_name}
@@ -75,6 +77,13 @@ export function StudentCourseRoute() {
       {course.detail ? (
         <p className="mt-2 text-base text-body">{course.detail}</p>
       ) : null}
+
+      {choice && <p className="mt-4 text-secondary">Choose your class to check in.</p>}
+      {live.length > 0 && (
+        <ul className="mt-4 space-y-3">
+          {live.map(row => <SessionCard key={row.session_id} row={row} choice={choice} courseName={course.course_name} />)}
+        </ul>
+      )}
 
       <section
         aria-label="Progress"
@@ -104,24 +113,6 @@ export function StudentCourseRoute() {
       </section>
 
       {!sessions.length && <p className="mt-6">No classes scheduled yet. Ask your teacher about the first class.</p>}
-      {live.length > 0 ? (
-        <ul className="mt-6 space-y-3">
-          {live.map((row) => (
-            <SessionCard
-              key={row.session_id}
-              sessionId={row.session_id}
-              eyebrow="Happening now"
-              sessionName={row.session_name}
-              startsAt={row.starts_at}
-              points={row.points}
-              status={row.status}
-              checkedIn={row.checked_in}
-              pointsEarned={row.points_earned}
-            />
-          ))}
-        </ul>
-      ) : null}
-
       {past.length > 0 ? (
         <section aria-label="Past" className="mt-8">
           <h2 className="text-lg font-semibold text-ink">
@@ -138,7 +129,7 @@ export function StudentCourseRoute() {
                       ? `Checked in${row.points_earned > 0 ? ' +' + formatPoints(row.points_earned) + ' points' : ' · 0 points'}`
                       : row.status === 'cancelled'
                         ? 'Cancelled'
-                        : row.status === 'closed' ? 'Absent' : 'No check-in recorded'
+                        : row.status === 'closed' ? 'Check-in ended · No check-in recorded' : 'Check-in isn’t open. Ask your teacher.'
                   }
                 />
               </li>
@@ -158,7 +149,7 @@ export function StudentCourseRoute() {
                 <SessionRow
                   title={row.session_name}
                   when={row.starts_at ? formatDateTime(row.starts_at) : ''}
-                  right={row.checked_in ? 'Checked in' : `Up to ${formatPoints(row.points)} points`}
+                  right={row.checked_in ? 'Checked in' : 'Check-in hasn’t opened'}
                 />
               </li>
             ))}

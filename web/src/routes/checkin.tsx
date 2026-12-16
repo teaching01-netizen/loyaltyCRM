@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { animate, MotionConfig, motion, useMotionValue, useReducedMotion, useTransform } from 'motion/react'
+import { MotionConfig, motion } from 'motion/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { isStudent401 } from '../shared/api/keys'
 import { signOutStudent } from '../shared/api/ops/session'
@@ -108,11 +108,13 @@ function CheckInScreen({ digits, setDigits }: NumberDraft) {
       pocket.scan.identifyError ?? pocket.scan.checkInError ?? 'Ask your teacher about attendance.'
     return (
       <Shell brand>
-        <h1 className="mt-6 text-2xl">{closed ? 'Class closed' : 'This code doesn’t work'}</h1>
+        <h1 className="mt-6 text-2xl">{closed ? 'Check-in ended' : 'This code doesn’t work'}</h1>
         <p className="mt-3 text-md text-secondary">{message}</p>
-        <ScanAgain />
+        {!closed && <ScanAgain />}
         {spending && <Link className="student-secondary" to={login}>Continue to {requested}</Link>}
-        <Link to="/" className="student-secondary">Back to start</Link>
+        <Link to={pocket.fullLogin ? '/student' : '/'} className="student-secondary">
+          {pocket.fullLogin ? 'Back to classes' : 'Back to start'}
+        </Link>
       </Shell>
     )
   }
@@ -408,7 +410,7 @@ function ScanTab({
             layoutId="checkin-view-tab"
             aria-hidden="true"
             className="student-selection absolute inset-0 rounded-full"
-            transition={{ type: 'spring', stiffness: 420, damping: 36 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 41 }}
           />
         ) : null}
         <span aria-hidden="true" className="relative">
@@ -464,39 +466,6 @@ function IdentifyForm({ digits, setDigits }: NumberDraft) {
   )
 }
 
-const arriveContainer = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.06 } },
-}
-
-const arriveItem = {
-  hidden: { opacity: 0, y: 10 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.24, ease: [0.16, 1, 0.3, 1] as const } },
-}
-
-// CountUp is the arrival's one loud number, counted. Under reduced motion it
-// simply is the final value — the state never depends on the animation.
-function CountUp({ value }: { value: number }) {
-  const reduce = useReducedMotion()
-  const mv = useMotionValue(0)
-  const text = useTransform(mv, (v) => `+${Math.round(v)}`)
-
-  useEffect(() => {
-    if (reduce) {
-      mv.set(value)
-      return
-    }
-    const controls = animate(mv, value, { duration: 0.45, ease: 'easeOut' })
-    return () => controls.stop()
-  }, [value, reduce, mv])
-
-  return <motion.span>{text}</motion.span>
-}
-
-// CheckInView is the arrival, the one moment this surface exists for. The number
-// carries it: no card, no border, no confetti. Everything else is quiet so the
-// points are the only loud thing on the screen. The scan stays pessimistic:
-// the arrival shows server truth only, never an optimistic promise.
 function PointsWelcome({ studentId }: { studentId: string }) {
   const key = 'warwick.pointsWelcome.' + studentId
   const [visible, setVisible] = useState(() => {
@@ -535,8 +504,10 @@ function CheckInView({ courseName, sessionName, blocked, onExplore }: ClassInfo 
     const nearest = pocket.nearestReward
 
     return (
-      <motion.div className="mt-4" variants={arriveContainer} initial="hidden" animate="show">
-        <motion.div variants={arriveItem} className="flex flex-col items-center text-center" role="status">
+      <motion.div className="mt-4" initial={scan.already ? false : { opacity: 0.6, y: 6 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ type: 'spring', stiffness: 320, damping: 36, opacity: { duration: 0.14 } }}>
+        <div className="flex flex-col items-center text-center" role="status">
           <CheckBadge size={56} />
           <h2 className="mt-4 text-xl text-ink">
             {scan.already ? "You're checked in" : 'Checked in'}
@@ -549,15 +520,15 @@ function CheckInView({ courseName, sessionName, blocked, onExplore }: ClassInfo 
             {earned === 0 && (scan.already ? ' No points recorded for this class.' : ' No new points for this check-in.')}
             {earned === 0 && ' Ask your teacher if you expected points.'}
           </p>
-        </motion.div>
+        </div>
 
         {earned > 0 && (
-          <motion.div aria-hidden="true" variants={arriveItem} className="my-8 text-center">
-            <p className="text-moment font-semibold leading-none tracking-tight text-tealdeep tabular-nums">
-              {scan.already ? formatPoints(earned) : <CountUp value={earned} />}
+          <div aria-hidden="true" className="my-4 text-center">
+            <p className="text-2xl font-semibold leading-none tracking-tight text-tealdeep tabular-nums">
+              {scan.already ? formatPoints(earned) : '+' + formatPoints(earned)}
             </p>
             <p className="mt-2 text-base font-medium text-secondary">{scan.already ? 'Points for this class' : 'Points earned'}</p>
-          </motion.div>
+          </div>
         )}
 
         {pocket.catalogue.isError && (
@@ -567,7 +538,7 @@ function CheckInView({ courseName, sessionName, blocked, onExplore }: ClassInfo 
           </div>
         )}
         {nearest ? (
-          <motion.div variants={arriveItem} className="mt-5 rounded-2xl border border-line bg-surface p-4 shadow-card">
+          <div className="mt-5 rounded-2xl border border-line bg-surface p-4 shadow-card">
             <p className="text-sub font-medium text-secondary">
               Next reward · {formatPoints(nearest.points)} points
             </p>
@@ -580,7 +551,7 @@ function CheckInView({ courseName, sessionName, blocked, onExplore }: ClassInfo 
             <p className="mt-2.5 text-base font-medium text-tealdeep">
               {rewardDistance(nearest.points - balance, pocket.perClassPoints)}
             </p>
-          </motion.div>
+          </div>
         ) : null}
         {pocket.fullLogin ? (
           <Link className="student-secondary" to="/student/rewards">Explore rewards</Link>
@@ -610,7 +581,10 @@ function CheckInView({ courseName, sessionName, blocked, onExplore }: ClassInfo 
         ) : null}
 
         {reason === 'NOT_ENROLLED' && <ErrorBanner message="This student is not enrolled in this class. Change student or ask your teacher." />}
-        {blocked ? <ScanAgain /> : (
+        {scan.uncertain ? (
+          <PrimaryButton type="button" onClick={() => void scan.checkStatus()}
+            pending={pocket.bag.isFetching} pendingLabel="Checking attendance…">Check status</PrimaryButton>
+        ) : blocked ? <ScanAgain /> : (
           <div className="mt-5">
             <p className="mb-3 text-base">
               {points === undefined ? 'Attendance only confirmed after your tap. Points depend on class limits.'

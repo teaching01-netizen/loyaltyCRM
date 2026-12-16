@@ -46,7 +46,6 @@ body:has(main.student-ui) { background: #090909; }
 .student-ui input:focus { box-shadow: 0 0 0 4px var(--color-tealsoft); }
 .student-ui :is(a,button,input) { scroll-margin-block: 6rem; }
 .student-ui a:focus-visible { outline-offset: -3px; }
-.student-ui :is(a,button):active { opacity: .83; }
 .student-shell {
   max-width: var(--container-pocket);
   padding-inline: max(clamp(1rem,5vw,1.5rem), env(safe-area-inset-left)) max(clamp(1rem,5vw,1.5rem), env(safe-area-inset-right));
@@ -56,12 +55,12 @@ body:has(main.student-ui) { background: #090909; }
 .student-ui .student-primary { font-weight: 600; }
 .student-ui .student-field:focus-within > span { color: var(--color-tealdeep); }
 .student-ui .student-field > span { transition: color 140ms; }
-.student-ui .student-scan { transition: transform .2s var(--ease-spring), background-color .15s; }
-.student-ui .student-scan:hover { filter: brightness(1.1); }
+.student-scan { display: inline-flex; align-items: center; gap: .5rem; min-height: 2.75rem; color: var(--color-secondary); font-weight: 500; }
+.student-ui .student-scan:hover { color: white; }
 .student-ui .wallet-link:focus-visible { outline-color: white; }
 .student-ui .student-wallet [role=progressbar] { height: 4px; }
 .student-ui .wallet-link, .student-ui .student-course, .student-ui .reward-card, .student-ui .student-secondary {
-  transition: transform 240ms var(--ease-spring), opacity 140ms, box-shadow 240ms;
+  transition: opacity 140ms;
 }
 .student-tabs ul > .student-selection { left: 0; pointer-events: none; }
 .student-tabs span.bg-tealdeep { background: var(--color-teal); color: white; box-shadow: 0 0 0 1.5px #111; }
@@ -76,26 +75,22 @@ body:has(main.student-ui) { background: #090909; }
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 3.5rem;
+  min-height: 3.5rem;
+  height: auto;
   border-radius: 1.125rem;
   font-size: 1.0625rem;
   font-weight: 600;
   letter-spacing: -.012em;
 }
-.student-primary:not(:disabled), .student-scan { box-shadow: 0 5px 18px #87001133, inset 0 1px rgb(255 255 255 / .15); }
+.student-primary:not(:disabled) { box-shadow: 0 5px 18px #87001133, inset 0 1px rgb(255 255 255 / .15); }
 .student-primary:disabled { opacity: 1; color: var(--color-secondary); background: var(--color-subtle); box-shadow: none; }
 .student-secondary { gap: .6rem; margin-top: .75rem; background: var(--color-surface); border: 1px solid var(--color-line); color: var(--color-ink); }
 .student-primary svg { width: 1.375rem; height: 1.375rem; }
 .student-field input { height: 3.5rem; }
 
 @media (prefers-reduced-motion: no-preference) {
-  .student-ui :is(.wallet-link,.student-course,.reward-card,.student-secondary):active { transform: scale(.98); transition-duration: 90ms; opacity: .94; }
   .student-ui :is(.wallet-link,.student-course):active .student-chevron { transform: translateX(3px); }
-  .student-tabs :is([aria-pressed=true],[data-tab-active=true]) svg { animation: tab-settle 280ms var(--ease-spring); }
-  .student-ui .student-check path { stroke-dasharray: 24; animation: student-tick 350ms ease-out both; }
 }
-@keyframes tab-settle { from { transform: scale(.88) } 54% { transform: scale(1.09) } to { transform: scale(1) } }
-@keyframes student-tick { from { stroke-dashoffset: 24 } to { stroke-dashoffset: 0 } }
 @media (prefers-contrast: more) {
   .student-ui { --color-line: #999; --color-secondary: #eee; --color-muted: #eee; }
   .student-ui .student-wallet .pass-lines { opacity: .1; }
@@ -129,12 +124,6 @@ body:has(main.student-ui) { background: #090909; }
 .student-chevron { transition: transform 220ms var(--ease-spring); }
 .reward-card { border: 1px solid #ffffff12; }
 .student-course { color: var(--color-secondary); }
-/* Keep a ten-class sequence together even at 320px. */
-.attendance-list { gap: .25rem; container-type: inline-size; }
-.attendance-list [data-attendance-dot=attended] { background: #eee; border-color: #eee; }
-.attendance-list [data-attendance-dot=missed] { color: var(--color-red); background: var(--color-redsoft); border-color: transparent; }
-.attendance-list > span { width: clamp(1.25rem, calc(10cqi - .23rem), 1.625rem); aspect-ratio: 1; font-size: .75rem; }
-.attendance-list > .border-tealdeep { border-width: 2px; }
 .student-tabs {
   padding: .75rem 0 max(.875rem, env(safe-area-inset-bottom));
   background: linear-gradient(transparent, var(--color-canvas) 70%);
@@ -208,11 +197,11 @@ body:has(main.student-ui) { background: #090909; }
 }
 
 .student-ui .warwick-logo { filter: brightness(0) invert(1); }
-.student-ui .student-primary:not(:disabled), .student-ui .student-scan {
+.student-ui .student-primary:not(:disabled) {
   background: var(--action);
   color: white;
 }
-.student-ui .student-primary:not(:disabled):hover { filter: brightness(1.08); }
+
 .student-ui .student-check { background: var(--action); }
 .student-check svg { stroke: white; }
 .wallet-identity {
@@ -230,7 +219,7 @@ body:has(main.student-ui) { background: #090909; }
 .wallet-identity .font-mono { font-size: .8125rem; color: #ddd; letter-spacing: .025em; }
 .wallet-link { border-top: 1px solid #ffffff30; padding-top: .875rem; }
 .student-wallet .pass-lines { mask-image: linear-gradient(90deg, transparent, black 70%); }
-.course-list li + li { border-top: 1px solid var(--color-line); }
+.course-list > li + li { border-top: 1px solid var(--color-line); }
 .student-ui .student-course:focus-visible { outline-offset: 3px; }
 .student-ui .student-course:hover { box-shadow: none; }
 .student-course:hover .student-chevron { color: var(--color-tealdeep); }
@@ -292,7 +281,7 @@ body:has(main.student-ui) { background: #090909; }
   color: var(--color-muted);
   border-radius: 50%;
 }
-.course-pin { position: absolute; top: .625rem; right: -.25rem; }
+.course-pin { position: absolute; top: .625rem; right: 0; border: 1px solid var(--color-line); border-radius: .8rem; }
 .course-pin svg { transform: rotate(36deg); }
 .course-pin[aria-pressed=true] { color: var(--color-tealdeep); }
 .course-pin[aria-pressed=true] svg { transform: rotate(0); fill: currentColor; }
@@ -301,20 +290,10 @@ body:has(main.student-ui) { background: #090909; }
   .course-pin[aria-pressed=true]:hover { color: var(--color-tealdeep); }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .course-search { transition: color .18s, border-color .18s, box-shadow .18s; }
   .course-search button { animation: search-clear-in .18s var(--ease-spring); }
-  .course-pin svg { transition: transform .35s var(--ease-spring), color .18s; }
-  .course-pin:active svg { scale: .82; }
-  .course-pin[aria-pressed=true]::after {
-    content: "";
-    position: absolute;
-    inset: .5rem;
-    border-radius: 50%;
-    border: 1px solid currentColor;
-    animation: pin-ring .38s ease-out both;
-  }
+  .course-pin svg { transition: transform .22s var(--ease-spring); }
+  .course-pin:active svg { transform: rotate(18deg) scale(.92); }
 }
-@keyframes pin-ring { from { opacity: .6; transform: scale(.6); } to { opacity: 0; transform: scale(1.4); } }
 @keyframes search-clear-in { from { opacity: 0; transform: scale(.75); } }
 
 /* A fine red rim and recessed face frame the institute's original mark. */
@@ -389,3 +368,42 @@ body:has(main.student-ui) { background: #090909; }
   border-radius: var(--radius-2xl);
   background: radial-gradient(ellipse at 100% 0, #59101a, transparent 55%), #191919;
 }
+
+.meeting-receipt { color: #91e3ba; }
+.student-meeting .student-primary:not(:disabled) { background: #c8102e; min-height: 52px; }
+.student-meeting .student-secondary { border-color: #777; }
+.student-ui :is(button,a,summary) { touch-action: manipulation; }
+.student-ui :is(button,a,summary):focus-visible { outline: 2px solid white; outline-offset: 2px; }
+.student-ui :is(button,a,summary):active:not(:disabled) { opacity: .78; transition-duration: 0ms; }
+.student-ui button:not(:active) { transition: opacity 160ms; }
+.student-ui .student-primary:active:not(:disabled) { opacity: 1; background: #9a0d24; }
+.student-ui .animate-pulse { animation: none; }
+.student-ui .animate-spin { animation-iteration-count: 1; }
+.student-ui .animate-badge-pop { animation: student-fade 140ms ease-out; }
+.student-ui .student-primary > :is(span,svg) { transition: transform 190ms var(--ease-spring); }
+@media (hover: hover) {
+  .student-ui :is(a,button,summary):hover:not(:active,:disabled,.student-primary) { opacity: .9; }
+  .student-ui .student-primary:hover:not(:disabled,:active) { background: #b90e29; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .student-ui .student-primary:active:not(:disabled) > :is(span,svg) { transform: translateY(1px); transition-duration: 60ms; }
+  .meeting-reveal { animation: receipt-in 280ms var(--ease-spring); }
+  .student-ui [role=alert], .meeting-receipt { animation: student-fade 140ms ease-out; }
+  .student-camera > div { animation: camera-in 360ms var(--ease-spring); }
+}
+@keyframes receipt-in { from { opacity: .45; transform: translateY(5px); } }
+@keyframes camera-in { from { opacity: .4; transform: translateY(1.25rem); } }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:has(.student-shell)::view-transition-group(*) {
+    animation-duration: 320ms;
+    animation-timing-function: var(--ease-spring);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .student-course span, .student-shell h1 span { view-transition-name: none !important; }
+  .student-ui :is(.meeting-receipt,.meeting-reveal,.student-camera > div) {
+    animation: student-fade 120ms ease-out !important;
+  }
+}
+@keyframes student-fade { from { opacity: .65; } }

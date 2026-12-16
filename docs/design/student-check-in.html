@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Classes · Check-in design preview</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#edece8;color:#202124;font:16px/1.45 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;display:flex;justify-content:center;align-items:center;gap:7vw;min-height:100vh;padding:32px 16px}
+aside{max-width:330px}h1,h2,p{margin:0}aside h1{font-size:clamp(32px,4vw,54px);line-height:1.06;letter-spacing:-.05em;margin:18px 0}aside p{color:#585854}small{font-size:13px;font-weight:650;letter-spacing:.06em}select,button{font:inherit;color:inherit;cursor:pointer;min-height:44px}select{display:block;background:white;border:1px solid #aaa9a5;padding:10px;width:100%;border-radius:10px;margin:6px 0 16px}label{display:block;font-weight:600;margin-top:32px}
+article{width:min(100%,400px);background:#101011;color:#fafafa;border-radius:32px;box-shadow:0 20px 60px #28241e30;overflow:hidden;display:flex;flex-direction:column;min-height:730px}
+header,nav,.line,button.row{display:flex;align-items:center;justify-content:space-between;gap:10px}header{padding:20px;border-bottom:1px solid #303032}header b{font-size:19px}article p,header span,nav{color:#bebec4;font-size:14px}main{padding:20px;flex:1}h2{font-size:23px;letter-spacing:-.035em;line-height:1.25;margin:4px 0 6px}
+section{background:linear-gradient(120deg,#252527,#19191b);border:1px solid #39393c;border-radius:20px;padding:19px;margin-bottom:16px}
+button{background:none;border:0;padding:0;font-weight:600}button:focus-visible,select:focus-visible{outline:3px solid #669fff;outline-offset:2px}button:hover{filter:brightness(1.2)}.primary,.quiet{display:flex;justify-content:center;align-items:center;gap:10px;border-radius:14px;width:100%;margin-top:18px;min-height:52px;background:#c8102e;color:white}.quiet{background:transparent;border:1px solid #56565a}.row{width:100%;text-align:left;padding:12px 0}.row span,.link{color:#ff98a4;font-size:14px}.wallet{display:block;position:relative;overflow:hidden;width:100%;text-align:left;padding:18px 20px 8px;margin-bottom:22px;border-radius:24px;background:radial-gradient(ellipse at 107% 74%,#fa233e,#a20720 16%,transparent 46%),linear-gradient(123deg,#484848 -12%,#222 30%,#101010 57%,#33070e);box-shadow:inset 0 0 0 1px #ffffff24}
+.wallet svg{position:absolute;width:100%;height:120%;left:20%;top:-12%;opacity:.25;mask-image:linear-gradient(90deg,transparent,black 70%)}
+.wallet img{position:absolute;right:20px;top:20px;width:46px;filter:brightness(0) invert(1)}
+.wallet b{display:block;font-size:46px;line-height:1.2;margin:4px 0 14px}.wallet span{display:block;border-top:1px solid #ffffff40;padding:12px 0 6px;font-size:15px}
+.course{margin:10px 0 16px}.course strong{font-size:18px}.course .line{margin-bottom:8px}.course section{margin:0;padding:16px}.course .tag,.course .ok{margin-bottom:6px}.tag{color:#ff99a4;font-size:14px;font-weight:650;display:flex;align-items:center;gap:7px;margin-bottom:14px}.ok{color:#92e5bd;display:flex;align-items:center;gap:9px;font-size:22px;font-weight:650;margin-bottom:16px}.pin{border:1px solid #515156;border-radius:12px;padding:0 12px;font-size:14px}.space{margin-top:16px}.center{text-align:center}.sub{font-size:15px;color:#cacace;font-weight:500}nav{border-top:1px solid #333336;padding:12px 16px 18px}nav button{flex:1;display:grid;justify-items:center;font-size:13px;gap:5px}nav [aria-current]{color:#ff99a4}svg{width:22px;height:22px;flex:none}.frame{border:2px dashed #aaa;border-radius:20px;margin:20px auto;display:grid;place-items:center;width:75%;aspect-ratio:1}.frame svg{width:50%;height:50%}
+@media(max-width:760px){body{display:block;padding:0}aside,article{margin:auto}aside{padding:12px 16px;max-width:400px}aside h1,aside p,label{display:none}select{margin-bottom:0}article{border-radius:0;min-height:calc(100svh - 105px)}}
+</style>
+<aside><small>DESIGN PREVIEW · SIMULATED QR</small><h1>Classes &amp;<br>check-in</h1><p>Try the red action to walk through a check-in, or jump to a different moment.</p><label for="state">Preview state</label><select id="state" aria-label="Preview state"></select><p id="note"></p></aside>
+<article><header><b>Classes</b><span>W999991</span></header><main tabindex="-1"></main><nav aria-label="Student"></nav></article>
+<script>
+const scenarios={
+open:['Check-in open','The points card stays in place. The button opens a scanner scoped to this meeting.'],
+scan:['Scanning','No camera or student data is used. Choose a simulated scan result.'],
+review:['Confirm attendance','Scanning identifies the class. Confirmation records attendance.'],
+done:['Checked in','The class can still be live. The receipt replaces the button.'],
+again:['Duplicate scan','The existing award is shown once. The balance stays the same.'],
+next:['Next class','A scheduled start time does not guarantee an open QR.'],
+late:['Start time passed','An elapsed start alone cannot confirm a missed check-in.'],
+closed:['Closed without attendance','Show verified history without suggesting a rescan.'],
+invalid:['Expired QR','A new code can work while the class is still open.'],
+many:['Multiple classes','The open meeting stays above later classes and pinned courses.']}
+const paths={qr:'M3 3h6v6H3z M15 3h6v6h-6z M3 15h6v6H3z M14 14h3v3h-3z M21 14v3 M14 21h3 M21 21h-1',check:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M8 12l3 3 5-6',gift:'M3 8h18v4H3z M5 12v9h14v-9 M12 8v13 M12 8C2 8 5-3 12 8C19-3 22 8 12 8',bag:'M4 7h16l-1 14H5z M9 10V6a3 3 0 0 1 6 0v4',grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z'}
+const icon=k=>'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+paths[k]+'"/></svg>'
+const btn=(to,label,cls='primary')=>'<button class="'+cls+'" data-to="'+to+'">'+label+'</button>'
+const state=document.querySelector('select'),main=document.querySelector('main'),nav=document.querySelector('nav')
+for(const [key,[name]] of Object.entries(scenarios))state.add(new Option(name,key))
+let home='open',pinned=false,timer
+const meeting='<h2>QA verification</h2><p>Class Attendance 1 · 16:49</p>'
+function render(page){
+clearTimeout(timer)
+if(scenarios[page]){state.value=page;document.querySelector('#note').textContent=scenarios[page][1]}
+if(['open','next','done','again','late','closed','many'].includes(page))home=page
+const done=['done','again'].includes(home),balance=done?10:0
+const back=btn(home,'Back to classes','quiet')
+const panels={
+scan:'<h2>Scan your teacher’s QR</h2><div class="frame">'+icon('qr')+'</div><p class="center">Simulated camera</p>'+btn(done?'again':home==='closed'?'closed':home==='next'||home==='late'?'unavailable':'review','Simulate reading QR')+btn('invalid','Simulate expired QR','quiet')+btn(home,'Cancel','quiet'),
+review:meeting+'<p class="space">Synthetic Verification · W999991</p><p>Eligible for 10 points</p>'+btn('pending','Confirm check-in')+back,
+unavailable:meeting+'<p class="space">Check-in isn’t open. Ask your teacher.</p>'+back,
+pending:meeting+'<p class="space" role="status">Checking in…</p>',
+invalid:'<h2>This code expired</h2><p>Scan the latest QR on your teacher’s screen.</p>'+btn('scan','Scan new QR')+back,
+rewards:'<h2>Rewards</h2><p>'+balance+' points available</p>'+back,
+bag:'<h2>Bag</h2><p>No rewards in this sample bag.</p>'+back,
+details:meeting+'<p class="space">Class 1 · '+(done?'Checked in · 10 points earned':home==='closed'?'No check-in recorded':home==='open'||home==='many'?'Check-in open':'Check-in isn’t open')+'</p>'+(home==='open'||home==='many'?btn('scan','Scan to check in'):'')+back}
+let content=panels[page]
+if(!content){
+const status={next:['Next','Check-in hasn’t opened. Wait for your teacher to open check-in.'],late:['Scheduled','Check-in isn’t open. Ask your teacher.'],closed:['Check-in ended','No check-in recorded. Ask your teacher if this looks wrong.']}[home]
+const sessionInfo='<p>Class Attendance 1 · 16:49</p>'
+const session=done?'<div class="ok">'+icon('check')+(home==='again'?'Already checked in':'Checked in')+'</div>'+sessionInfo+'<p>Class live</p><div class="space">'+(home==='again'?'10 points for this class<p>No need to scan again.</p>':'10 points earned')+'</div>':status?'<div class="tag">'+status[0]+'</div>'+sessionInfo+'<p class="space">'+status[1]+'</p>':'<div class="tag">Now · Check-in open</div>'+sessionInfo+btn('scan',icon('qr')+'Scan to check in')+'<p class="center space">Up to 10 points</p>'
+const lines=Array.from({length:36},(_,i)=>'<path d="M-10 '+(100+i*4)+' C130 '+(260+i*2)+' 260 '+(-74+i*8)+' 420 '+(20+i*3)+'"/>').join('')
+const pass=btn('rewards','<svg aria-hidden="true" viewBox="0 0 400 200" preserveAspectRatio="none" fill="none" stroke="white" stroke-width=".7">'+lines+'</svg><img alt="" src="../../web/src/assets/warwick-mark.webp">Your points<b>'+balance+'</b><span>View rewards ›</span>','wallet')
+const course='<div class="course"><div class="line"><div><strong>QA verification</strong><p>Class 1 of 1</p></div>'+btn('pin',pinned?'Unpin':'Pin','pin')+'</div><section>'+session+'</section>'+btn('details','Class details ›','link')+'</div>'
+const later=home==='many'?'<div class="space"><strong>Conversation practice</strong><p>Next · 18:00</p></div>':''
+content=pass+'<h2>Your classes</h2>'+course+later+(status||done?btn('scan','Scan a class QR','sub'):'')
+}
+main.innerHTML=content
+nav.hidden=!!panels[page]&&!['rewards','bag','details'].includes(page)
+nav.style.display=nav.hidden?'none':'flex'
+nav.innerHTML=[[home,'grid','Classes'],['rewards','gift','Rewards'],['bag','bag','Bag']].map(([to,i,label])=>btn(to,icon(i)+label,'')).join('')
+nav.children[page==='rewards'?1:page==='bag'?2:0].setAttribute('aria-current','page')
+document.querySelector('header b').textContent=page==='rewards'?'Rewards':page==='bag'?'Bag':nav.hidden?'Check-in':'Classes'
+if(page==='pending')timer=setTimeout(()=>{render('done');main.focus()},650)
+}
+state.onchange=()=>{home='open';pinned=false;render(state.value)}
+document.onclick=e=>{const b=e.target.closest('button');if(!b)return;const to=b.dataset.to;if(to==='pin'){pinned=!pinned;render(home);main.querySelector('.pin').focus();return}render(to);main.focus()}
+render(home)
+</script></html>

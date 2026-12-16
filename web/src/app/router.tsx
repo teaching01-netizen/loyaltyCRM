@@ -168,8 +168,9 @@ const LazyQrScanner = lazy(() =>
   import('../shared/ui/qr-scanner').then((m) => ({ default: m.QrScanner })),
 )
 
-// Keep Scan stationary between tabs. Each screen owns its balance.
+// Classes owns its scanner. Other tabs retain a secondary shortcut.
 function PocketTopBar() {
+  const { pathname } = useLocation()
   const navigate = useNavigate()
   const [scanning, setScanning] = useState(false)
   const client = useQueryClient()
@@ -195,18 +196,18 @@ function PocketTopBar() {
           <p className="whitespace-nowrap font-mono text-sub text-secondary">{identity.wcode}</p>
         </div>
       ) : <WarwickLogo className="h-8 w-auto" />}
-      <button type="button" disabled={leaving || redeem.isPending || cancel.isPending} className="min-h-touch text-secondary" onClick={signOut}>
+      <button type="button" disabled={leaving || redeem.isPending || cancel.isPending} className="min-h-touch text-secondary underline underline-offset-4" onClick={signOut}>
         {leaving ? 'Signing out…' : 'Sign out'}
       </button>
-      <button
+      {!/^\/student(?:\/courses\/[^/]+)?\/?$/.test(pathname) && <button
         type="button"
         aria-label="Scan QR code to check in"
         onClick={() => setScanning(true)}
-        className="student-scan flex min-h-touch items-center gap-2 rounded-full bg-tealdeep px-5 text-base font-semibold text-surface"
+        className="student-scan"
       >
         {scanning ? <Spinner /> : <QrIcon />}
         <span>Scan</span>
-      </button>
+      </button>}
       {sessionChanged && <ErrorBanner message="Student session changed on this device. Check the name and student number." />}
       {failed && <ErrorBanner message="Couldn’t confirm sign-out. Check your connection and try signing out again." />}
       {!identity && bag.isError && <button className="min-h-touch text-tealdeep" onClick={() => void bag.refetch()}>Couldn’t check your name. Try again</button>}

@@ -109,8 +109,9 @@ export function PrimaryButton({
     <button
       {...rest}
       disabled={rest.disabled || pending}
+      aria-busy={pending}
       className={[
-        'student-primary flex h-pocket-control w-full items-center justify-center gap-2 rounded-xl px-4 text-md font-medium shadow-control transition-[background-color,transform,opacity] duration-140 ease-spring active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45',
+        'student-primary flex h-pocket-control w-full items-center justify-center gap-2 rounded-xl px-4 text-md font-medium shadow-control transition-opacity duration-140 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45',
         tone === 'onHero'
           ? 'bg-surface text-ink hover:bg-subtle focus-visible:outline-surface'
           : 'bg-tealdeep text-surface hover:bg-tealdark focus-visible:outline-tealdeep',
@@ -511,15 +512,6 @@ export function LandingSpot() {
         </svg>
       </div>
     </div>
-  )
-}
-
-export function LivePill() {
-  return (
-    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-tealsoft px-2.5 py-1 text-sub font-medium text-tealdeep">
-      <span aria-hidden="true" className="relative flex h-2 w-2 rounded-full bg-teal" />
-      Live
-    </span>
   )
 }
 

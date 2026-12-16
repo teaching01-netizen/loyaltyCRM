@@ -575,7 +575,7 @@ function useStudentPocketState(kind: PocketKind) {
     onError: (err) => {
       if (generation !== studentSessionGeneration()) return
       setCheckInErrorState({
-        msg: studentProblemCopy(err, 'Couldn’t confirm attendance. Check your connection. It’s safe to try again.'),
+        msg: studentProblemCopy(err, 'Couldn’t confirm attendance. Check your connection and check your status.'),
         gen: studentSessionGeneration(),
       })
     },
@@ -673,6 +673,15 @@ function useStudentPocketState(kind: PocketKind) {
       if (generation === studentSessionGeneration() && !checkInMutation.isPending) checkInMutation.mutate()
     },
     checkInPending: checkInMutation.isPending,
+    uncertain: checkInMutation.isError && (!(checkInMutation.error instanceof ProblemError) ||
+      checkInMutation.error.problem.status >= 500 || checkInMutation.error.code === 'ALREADY_CHECKED_IN'),
+    checkStatus: async () => {
+      const result = await bag.refetch()
+      if (generation !== studentSessionGeneration() || !result.isSuccess || !result.data.you) return
+      if (result.data.you.checked_in) invalidateLogin()
+      checkInMutation.reset()
+      setCheckInErrorState(null)
+    },
     checkInError: checkInErrorState && checkInErrorState.gen === generation ? checkInErrorState.msg : null,
   }
 
@@ -762,6 +771,7 @@ export function useStudentCourseDetail(courseId: number) {
     queryKey,
     queryFn: () => trackedStudentFetch(queryKey, () => api<StudentCourseDetail>(`/student/courses/${courseId}`)),
     enabled: courseId > 0 && !expiredHere,
+    refetchInterval: 20_000,
     networkMode: 'always',
     retry: false,
   })

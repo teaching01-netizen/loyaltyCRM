@@ -133,7 +133,7 @@ export function QrScanner({
             event.preventDefault()
             if (opener.current?.isConnected) opener.current.focus({ preventScroll: true })
           }}
-          className="student-ui fixed inset-0 z-scanner overflow-y-auto overscroll-contain bg-black px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-[max(1.25rem,env(safe-area-inset-top))] focus:outline-none"
+          className="student-ui student-camera fixed inset-0 z-scanner overflow-y-auto overscroll-contain bg-black px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-[max(1.25rem,env(safe-area-inset-top))] focus:outline-none"
         >
           <div className="mx-auto flex min-h-full w-full max-w-pocket flex-col text-white">
             <div className="flex items-center justify-between gap-3">

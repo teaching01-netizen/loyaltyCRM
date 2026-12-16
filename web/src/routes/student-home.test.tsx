@@ -134,21 +134,19 @@ function renderHome() {
   })
 }
 
-describe('StudentHome next-up ring', () => {
-  it('marks the live class as the one teal-ringed next cell, with a class-specific scan', async () => {
+describe('StudentHome check-in states', () => {
+  it('keeps the original pass above the scoped scan without a legend', async () => {
     stubFetch((path, method) => {
       if (method === 'GET' && path === '/student/me') return { status: 200, body: homeBody(false) }
       return problem(404, 'not stubbed')
     })
     const { container } = renderHome()
     await screen.findByRole('heading', { name: 'Your classes' })
-    const liveCell = container.querySelector('[data-attendance-dot="live"]')
-    expect(liveCell).not.toBeNull()
-    expect(liveCell).toHaveClass('border-tealdeep')
-    expect(liveCell).toHaveTextContent('1')
-    expect(screen.getByRole('button', { name: /Scan to check in/ })).toBeVisible()
-    expect(screen.getByText('Live')).toBeVisible()
-    expect(screen.getByText(/✕ missed/)).toBeVisible()
+    expect(container.querySelector('.student-wallet')!.compareDocumentPosition(screen.getByText('Your classes')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Scan to check in' })).toBeVisible()
+    expect(screen.getByText('Check-in open')).toBeVisible()
+    expect(screen.queryByText(/Filled = attended/)).toBeNull()
+    expect(screen.queryByText('Scan a class QR')).toBeNull()
     expect(screen.getByText('Pin')).toBeVisible()
   })
 
@@ -166,23 +164,42 @@ describe('StudentHome next-up ring', () => {
     })
     const { container } = renderHome()
     await screen.findByRole('heading', { name: 'Your classes' })
+    expect(screen.getByText(/Check-in hasn’t opened/)).toBeVisible()
+    expect(screen.getByText(/^Next ·/)).toBeVisible()
     expect(container.textContent).toContain('Class 1 of 1')
     expect(screen.queryByRole('button', { name: /Scan to check in/ })).toBeNull()
   })
 
-  it('labels a checked-in finished sequence Finished, with no Scan', async () => {
+  it('shows the receipt even when the server still reports live', async () => {
     stubFetch((path, method) => {
-      if (method === 'GET' && path === '/student/me') return { status: 200, body: homeBody(true) }
+      if (method === 'GET' && path === '/student/me') {
+        const body = homeBody(true)
+        body.courses[0]!.attendance = [{ seq: 1, state: 'live' }]
+        return { status: 200, body }
+      }
       return problem(404, 'not stubbed')
     })
     const { container } = renderHome()
     await screen.findByRole('heading', { name: 'Your classes' })
-    expect(container.textContent).toContain('Finished')
+    expect(screen.getByText('Checked in').closest('button,a')).toBeNull()
+    expect(screen.getByText('10 points earned')).toBeVisible()
+    expect(screen.getByText(/Class live/)).toBeVisible()
+    expect(container.querySelector('[data-attendance-dot]')).toBeNull()
     expect(screen.queryByRole('button', { name: /Scan to check in/ })).toBeNull()
   })
 })
 describe('StudentHome one-list layout', () => {
-  it('lists every course alphabetically with sequence labels', async () => {
+  it('does not call an elapsed scheduled class missed or open', async () => {
+    const row = cls({ session_name: 'Waiting', starts_at: at(-1, 10) })
+    const course = summary({ course_id: 1, course_name: 'Science', held: 1, attendance: [{ seq: 1, state: 'missed' }] })
+    stubFetch(path => path === '/student/me' ? { status: 200, body: multiBody([row], [course]) } : problem(404, 'missing'))
+    renderHome()
+    expect(await screen.findByText(/Check-in isn’t open/)).toBeVisible()
+    expect(screen.queryByText(/Finished|missed|Scan to check in/)).toBeNull()
+    expect(screen.getByText('Scan a class QR')).toBeVisible()
+  })
+
+  it('puts an open meeting ahead of non-live courses', async () => {
     stubFetch((path, method) => {
       if (method === 'GET' && path === '/student/me') return { status: 200, body: multiBody(multiClasses(), multiCourses()) }
       return problem(404, 'not stubbed')
@@ -194,11 +211,11 @@ describe('StudentHome one-list layout', () => {
     expect(container.textContent).toContain('Class 2 of 2')
     const links = screen.getAllByRole('link', { name: /View details for/ })
     const labels = links.map((l) => l.getAttribute('aria-label'))
-    expect(labels).toEqual(['View details for English', 'View details for Maths', 'View details for Science'])
+    expect(labels[0]).toBe('View details for Science')
     expect(screen.getByRole('link', { name: /View details for English/ })).toHaveAttribute('href', '/student/courses/2')
   })
 
-  it('marks each live course\'s current cell with the one teal ring and its own Scan', async () => {
+  it('lets the student select one of two open meetings and change their mind', async () => {
     const rows = [
       cls({ session_id: 201, session_name: 'ห้องเอ', course_id: 1, course_name: 'Science', status: 'live', starts_at: at(0, 10) }),
       cls({ session_id: 202, session_name: 'ห้องบี', course_id: 2, course_name: 'English', status: 'live', starts_at: at(0, 10), points: 20 }),
@@ -214,16 +231,18 @@ describe('StudentHome one-list layout', () => {
         }
       return problem(404, 'not stubbed')
     })
-    const { container } = renderHome()
+    renderHome()
     await screen.findByRole('heading', { name: 'Your classes' })
-    expect(screen.getAllByRole('button', { name: /Scan to check in/ })).toHaveLength(2)
-    expect(container.querySelectorAll('[data-attendance-dot="live"]').length).toBe(2)
-    for (const cell of container.querySelectorAll('[data-attendance-dot="live"]')) {
-      expect(cell).toHaveClass('border-tealdeep')
-    }
+    expect(screen.queryByText('Scan to check in')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Select class · English · ห้องบี/ }))
+    expect(screen.getByText('Scan to check in').closest('li')).toHaveTextContent('ห้องบี')
+    fireEvent.click(screen.getByRole('button', { name: /Change class/ }))
+    expect(screen.queryByText('Scan to check in')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Select class · Science · ห้องเอ/ }))
+    expect(screen.getByText('Scan to check in').closest('li')).toHaveTextContent('ห้องเอ')
   })
 
-  it('renders numbered attendance cells a student can read with a legend', async () => {
+  it('uses written progress instead of a numbered legend', async () => {
     const row = cls({ session_id: 401, session_name: 'เช้านี้', starts_at: at(0, 10), status: 'live' })
     stubFetch((path, method) => {
       if (method === 'GET' && path === '/student/me')
@@ -247,15 +266,8 @@ describe('StudentHome one-list layout', () => {
     })
     const { container } = renderHome()
     await screen.findByRole('heading', { name: 'Your classes' })
-    const dots = container.querySelectorAll('[data-attendance-dot]')
-    expect(dots).toHaveLength(5)
-    // Missed cells say so with a universal ✕, attended are filled, and
-    // the teal live cell's number matches the "Class 3 of 5" label.
-    expect([...dots].filter((d) => d.textContent === '✕')).toHaveLength(2)
-    expect(dots[0]).toHaveClass('bg-ink')
-    expect(dots[2]).toHaveTextContent('3')
-    expect(dots[2]).toHaveClass('border-tealdeep')
-    expect(dots[3]).not.toHaveClass('border-tealdeep')
+    expect(container.querySelectorAll('[data-attendance-dot]')).toHaveLength(0)
+    expect(screen.getByText(/Attended 1 of 4/)).toBeVisible()
     expect(container.textContent).toContain('Class 3 of 5')
   })
 
@@ -383,7 +395,9 @@ describe('StudentHome search and pins', () => {
     renderHome()
     const input = await screen.findByRole('searchbox')
     fireEvent.change(input, { target: { value: 'ACT johm AUG–Sep 2026' } })
-    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    expect(screen.getAllByRole('link', { name: /View details for/ })).toHaveLength(2)
+    expect(screen.getByText('Scan to check in')).toBeVisible()
+    expect(screen.getByText(/Open check-ins stay visible/)).toBeVisible()
     expect(screen.getByRole('link', { name: 'View details for ACT Science' })).toBeVisible()
     fireEvent.change(input, { target: { value: 'Johm December' } })
     expect(screen.getByText(/No matching classes/)).toBeVisible()
@@ -394,6 +408,7 @@ describe('StudentHome search and pins', () => {
 
   it('moves pins first, persists for the same student and keeps accounts separate', async () => {
     const body = setup()
+    body.courses = ['ACT Science', 'English', 'Maths', 'Science'].map((course_name, i) => summary({course_id: i+1, course_name}))
     body.student.student_id = 'pin-test'
     const first = renderHome()
     fireEvent.click(await screen.findByRole('button', { name: 'Pin Science' }))

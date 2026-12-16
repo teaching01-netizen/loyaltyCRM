@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import { Link } from 'react-router-dom'
 
-import { formatPoints, plural } from '../shared/format'
+import { formatDateTime, formatPoints, plural } from '../shared/format'
 import type { StudentClass, StudentHomeCourse, StudentReward } from '../shared/api/types'
 import { useQueryClient } from '@tanstack/react-query'
 import {
@@ -13,7 +13,7 @@ import {
   useStudentTabPrefetch,
 } from '../shared/student-data'
 import { rewardDistance } from '../shared/student-copy'
-import { SessionCard } from '../shared/session-card'
+import { ScanButton, SessionCard, useClassChoice } from '../shared/session-card'
 import { PocketGate } from '../shared/student-panels'
 import { BalanceNumber, CalendarSpot, PassLines, ProgressBar, WarwickMark } from '../shared/ui/student'
 
@@ -24,7 +24,6 @@ export function StudentHomeRoute() {
   useStudentTabPrefetch(home.data !== undefined)
 
   const homeData = home.data
-  const name = homeData?.student.nickname || homeData?.student.full_name || ''
   const classes = homeData?.classes ?? []
   const courses = homeData?.courses ?? deriveCourses(classes)
 
@@ -36,19 +35,11 @@ export function StudentHomeRoute() {
   const pointsLabel =
     formatPoints(balance) + ' points.' + (pointsLine ? ' ' + pointsLine + '.' : '') + ' View rewards.'
 
-  const hour = new Date().getHours()
-  const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
-  const todayLabel = new Date().toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
-
   return (
     <PocketGate needs={['home']} loading="Loading classes and points…" failed="Home couldn't load">
     <div>
-      <header className="student-welcome">
-        <p className="mb-1 text-sub font-medium text-secondary">{todayLabel}</p>
-        <h1 className="text-2xl font-semibold text-ink">{greeting}{name ? ', ' + name : ''}</h1>
-      </header>
-
-      <section className="student-wallet mt-5 block" aria-label="Student Pass">
+      <h1 className="sr-only">Classes and check-in</h1>
+      <section className="student-wallet block" aria-label="Student Pass">
         <PassLines />
         <WarwickMark className="wallet-mark" />
         <span className="wallet-identity">
@@ -83,7 +74,8 @@ export function StudentHomeRoute() {
         <div className="mt-10 flex flex-col items-center px-4 py-10 text-center">
           <CalendarSpot className="h-24 w-auto" />
           <p className="mt-4 text-lg font-medium text-ink">No classes yet</p>
-          <p className="mt-1.5 text-md text-secondary">Ask your teacher or the office to check your enrolment. If class is open, tap Scan above.</p>
+          <p className="mt-1.5 text-md text-secondary">Ask your teacher or the office to check your enrolment.</p>
+          <ScanButton />
         </div>
       ) : (
         <CourseList key={homeData.student.student_id} studentId={homeData.student.student_id} courses={courses} classes={classes} />
@@ -121,6 +113,7 @@ function loadPins(key: string): number[] {
 function CourseList({ courses, studentId, classes }: { courses: StudentHomeCourse[]; studentId: string; classes: StudentClass[] }) {
   const storageKey = 'warwick.coursePins.' + studentId
   const [pins, setPins] = useState(() => loadPins(storageKey))
+  const [announcement, announce] = useState('')
   const [query, setQuery] = useState('')
   const [temporary, setTemporary] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -128,11 +121,41 @@ function CourseList({ courses, studentId, classes }: { courses: StudentHomeCours
   const searchable = courses.length >= searchThreshold
   const terms = searchable ? query.normalize('NFKC').toLowerCase().split(/[\s()–—-]+/).filter(Boolean) : []
   const pinned = new Set(pins)
-  const results = courses.filter(course => matchesCourse(course, terms)).sort((a, b) =>
-    Number(pinned.has(b.course_id)) - Number(pinned.has(a.course_id)) || byName(a, b),
+  const now = Date.now()
+  const groups = courses.map(course => {
+    const rows: (StudentClass | NonNullable<StudentHomeCourse['next']>)[] =
+      classes.filter(row => row.course_id === course.course_id)
+    if (course.next && !rows.some(row => row.session_id === course.next?.session_id)) rows.push(course.next)
+    const live = rows.filter(row => row.status === 'live')
+      .sort((a, b) => Number(a.checked_in) - Number(b.checked_in))
+    const scheduled = rows.filter(row => row.status === 'scheduled' && !row.checked_in)
+    const dated = scheduled.flatMap(row => row.starts_at
+      ? [{ name: row.session_name, date: row.starts_at, time: Date.parse(row.starts_at) }] : [])
+      .sort((a, b) => a.time - b.time)
+    const next = dated.find(row => row.time > now)
+    const elapsed = dated.filter(row => row.time <= now).at(-1)
+    const undated = scheduled.find(row => !row.starts_at)
+    return {
+      course, live, elapsed, next, undated,
+      start: next?.time ?? Infinity,
+      open: live.filter(row => !row.checked_in).length,
+    }
+  })
+  const openCount = groups.reduce((sum, group) => sum + group.open, 0)
+  const choice = useClassChoice(openCount)
+  const firstStart = Math.min(...groups.map(group => group.start))
+  const matches = new Set(groups.filter(({ course }) => matchesCourse(course, terms)))
+  const results = groups.filter(group => group.open || matches.has(group)).sort((a, b) =>
+    Number(!!b.open) - Number(!!a.open) ||
+    Number(pinned.has(b.course.course_id)) - Number(pinned.has(a.course.course_id)) ||
+    Number(!!b.live.length) - Number(!!a.live.length) ||
+    a.start - b.start ||
+    byName(a.course, b.course),
   )
 
-  function togglePin(id: number) {
+  function togglePin(course: StudentHomeCourse) {
+    const id = course.course_id
+    announce(course.course_name + (pinned.has(id) ? ' unpinned' : ' pinned'))
     const next = pinned.has(id) ? pins.filter(pin => pin !== id) : [...pins, id]
     setPins(next)
     try {
@@ -149,11 +172,10 @@ function CourseList({ courses, studentId, classes }: { courses: StudentHomeCours
   }
 
   return (
-    <section aria-labelledby="your-classes-heading" className="mt-8 pb-6">
+    <section aria-labelledby="your-classes-heading" className="mt-5 pb-6">
       <h2 id="your-classes-heading" className="text-xl font-semibold text-ink">Your classes</h2>
-      {courses.some(c => c.attendance?.length && c.attendance.length <= 20) && (
-        <p className="mt-2 text-sub text-secondary">Filled = attended · ✕ missed · Ring = next or live · Plain = upcoming</p>
-      )}
+      <span className="sr-only" role="status">{announcement}</span>
+      {choice && <p className="mt-2 text-secondary">Choose your class to check in.</p>}
       {searchable && (
         <div className="course-search">
           <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
@@ -181,19 +203,37 @@ function CourseList({ courses, studentId, classes }: { courses: StudentHomeCours
           )}
         </div>
       )}
+      {results.length > matches.size && <p className="mt-2 text-sub text-secondary">Open check-ins stay visible during search.</p>}
       {temporary && <p role="status" className="mt-3 text-sub text-secondary">Pins are temporary because browser storage is unavailable.</p>}
-      <div role="status" className={results.length ? 'sr-only' : 'py-8 text-center text-secondary'}>
-        {results.length === 0 ? 'No matching classes. Try another course, teacher or cycle.' :
-          terms.length ? results.length + (results.length === 1 ? ' class found' : ' classes found') : ''}
+      <div role="status" className={matches.size ? 'sr-only' : 'py-8 text-center text-secondary'}>
+        {matches.size === 0 ? 'No matching classes. Try another course, teacher or cycle.' :
+          terms.length ? matches.size + (matches.size === 1 ? ' class found' : ' classes found') : ''}
       </div>
-      <ul className="course-list mt-2">
-        {results.map(course => (
+      <ul className="course-list">
+        {results.map(({ course, live, next, elapsed, undated }) => (
           <motion.li key={course.course_id} className="relative"
             layout={reduceMotion ? false : 'position'} layoutDependency={pins}
-            transition={{ layout: { type: 'spring', stiffness: 430, damping: 37 } }}
+            transition={{ layout: { type: 'spring', stiffness: 380, damping: 39 } }}
           >
-            <CourseRow course={course} />
-            <LiveClasses course={course} classes={classes} />
+            <CourseRow course={course} elapsed={!!elapsed} />
+            {live.length > 0 && (
+              <ul aria-label={course.course_name} className="mb-4 space-y-3">
+                {live.map(row => <SessionCard key={row.session_id} row={row} choice={choice} courseName={course.course_name} />)}
+              </ul>
+            )}
+            {elapsed && !live.length && (
+              <p className="mb-3 text-sub text-secondary">{elapsed.name} · {formatDateTime(elapsed.date)}<br />
+                Check-in isn’t open. Ask your teacher.
+              </p>
+            )}
+            {(next || undated) && (
+              <div className="mb-4 text-sub text-secondary">
+                <p className="font-medium text-ink">{next
+                  ? (next.time === firstStart ? 'Next' : 'Later') + ' · ' + formatDateTime(next.date)
+                  : 'Time to be confirmed'}</p>
+                <p>{next?.name ?? undated?.session_name} · Check-in hasn’t opened</p>
+              </div>
+            )}
             <button
               type="button"
               className="course-pin"
@@ -201,7 +241,7 @@ function CourseList({ courses, studentId, classes }: { courses: StudentHomeCours
               aria-describedby={'course-summary-' + course.course_id}
               aria-pressed={pinned.has(course.course_id)}
               title={pinned.has(course.course_id) ? 'Unpin course' : 'Pin course'}
-              onClick={() => togglePin(course.course_id)}
+              onClick={() => togglePin(course)}
             >
               <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round">
                 <path d="M7 3h10v2l-1.5 1.5v5l3.5 3V16H5v-1.5l3.5-3v-5L7 5z" />
@@ -212,6 +252,7 @@ function CourseList({ courses, studentId, classes }: { courses: StudentHomeCours
           </motion.li>
         ))}
       </ul>
+      {!openCount && <ScanButton />}
     </section>
   )
 }
@@ -223,97 +264,52 @@ function Chevron() {
     </svg>
   )
 }
-function LiveClasses({ course, classes }: { course: StudentHomeCourse; classes: StudentClass[] }) {
-  const live: (StudentClass | NonNullable<StudentHomeCourse['next']>)[] = classes.filter(row => row.course_id === course.course_id && row.status === 'live')
-  if (live.length === 0 && course.next?.status === 'live') {
-    live.push(course.next)
-  }
-  if (!live.length) return null
-  return (
-    <ul aria-label={course.course_name} className="mb-4 space-y-3">
-      {live.map(row => (
-        <SessionCard key={row.session_id} sessionId={row.session_id} sessionName={row.session_name}
-          startsAt={row.starts_at} status={row.status} points={row.points} checkedIn={row.checked_in} pointsEarned={'points_earned' in row ? row.points_earned : undefined} />
-      ))}
-    </ul>
-  )
-}
-
-function CourseRow({ course }: { course: StudentHomeCourse }) {
+function CourseRow({ course, elapsed }: { course: StudentHomeCourse; elapsed: boolean }) {
   const queryClient = useQueryClient()
-  const label = classLabel(course)
+  const label = classLabel(course, elapsed)
   const finished = label === 'Finished'
   const summaryId = 'course-summary-' + course.course_id
   return (
     <Link
+      viewTransition
       to={'/student/courses/' + course.course_id}
       onPointerDown={() => prefetchStudentCourse(queryClient, course.course_id)}
       aria-label={'View details for ' + course.course_name}
       aria-describedby={summaryId}
-      className="student-course block py-5"
+      className="student-course block py-3"
     >
-      <span className="block pr-11">
-        <span className={`text-lg font-semibold leading-snug ${finished ? 'text-secondary' : 'text-ink'}`}>
+      <span className="block pr-14">
+        <span style={{ viewTransitionName: `course-${course.course_id}` }} className={`inline-block text-lg font-semibold leading-snug ${finished ? 'text-secondary' : 'text-ink'}`}>
           {course.course_name}
         </span>
+        <span className="ml-2 inline-flex items-center text-sub font-medium text-tealdeep">Class details <Chevron /></span>
       </span>
-      <span id={summaryId} className="mt-1 block pr-11 text-base text-secondary">
+      <span id={summaryId} className="mt-1 block pr-14 text-base text-secondary">
         {label}
-        {course.held > 0 && <span> · Attended {course.attended} of {course.held}.</span>}
+        {course.held > 1 && <span> · Attended {course.attended} of {course.held}</span>}
         {course.teacher_name ? <span> · {course.teacher_name}</span> : null}
       </span>
-      <AttendanceDots course={course} />
+      {course.attendance?.length > 20 && (
+        <span className="mt-4 block">
+          <ProgressBar value={course.attended} max={course.held} label={'Attended in ' + course.course_name} />
+        </span>
+      )}
     </Link>
   )
 }
-function AttendanceDots({ course }: { course: StudentHomeCourse }) {
-  const states = course.attendance ?? []
-  if (states.length === 0) return null
-  if (states.length > 20) {
-    return (
-      <span className="mt-4 block">
-        <ProgressBar value={course.attended} max={course.held} label={'Attended in ' + course.course_name} />
-      </span>
-    )
-  }
-  const nextIdx = nextClassIndex(states)
-  return (
-    <span aria-hidden="true" className="attendance-list mt-4 flex flex-wrap items-center">
-      {states.map((dot, i) => (
-        <span
-          key={dot.seq}
-          data-attendance-dot={dot.state}
-          className={[
-            'flex items-center justify-center rounded-full border font-semibold leading-none tabular-nums',
-            dot.state === 'attended' ? 'border-ink bg-ink text-surface' : '',
-            dot.state === 'missed' ? 'border-line bg-surface text-muted' : '',
-            i === nextIdx ? 'border-tealdeep bg-tealsoft text-tealdeep' : '',
-            (dot.state === 'upcoming' || dot.state === 'live') && i !== nextIdx ? 'border-transparent bg-subtle text-secondary' : '',
-          ].join(' ')}
-        >
-          {dot.state === 'missed' ? '✕' : dot.seq}
-        </span>
-      ))}
-    </span>
-  )
-}
-// classLabel is the sequence position in words: "Class 3 of 10", or
-// "Finished" when nothing is left to come. A start time joins the label
-// only when the data has one for today — detail, never structure.
 function nextClassIndex(states: StudentHomeCourse['attendance']) {
   const live = states.findIndex(s => s.state === 'live')
   return live >= 0 ? live : states.findIndex(s => s.state === 'upcoming')
 }
 
-function classLabel(course: StudentHomeCourse): string {
+function classLabel(course: StudentHomeCourse, elapsed: boolean): string {
   const states = course.attendance ?? []
   if (states.length > 0) {
     const idx = nextClassIndex(states)
-    if (idx === -1) return 'Finished'
-    const base = 'Class ' + (idx + 1) + ' of ' + states.length
-    return base
+    if (idx === -1) return elapsed ? 'Scheduled' : 'Finished'
+    return 'Class ' + (idx + 1) + ' of ' + states.length
   }
-  if (!course.next) return course.held ? 'Finished' : 'No upcoming classes'
+  if (!course.next) return elapsed ? 'Scheduled' : course.held ? 'Finished' : 'No upcoming classes'
   if (course.next.checked_in) return 'Checked in'
   return course.next.session_name
 }

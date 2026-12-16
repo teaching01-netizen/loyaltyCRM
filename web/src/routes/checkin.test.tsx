@@ -387,3 +387,29 @@ it('gives a signed-in student a continuous route before and after check-in', asy
   expect(screen.queryByText('Sign in for rewards')).toBeNull()
   expect(calls.filter(c => c.method === 'POST').map(c => c.path)).toEqual(['/checkin/tok1/scan'])
 })
+
+it('reconciles an uncertain submission without sending another scan', async () => {
+  const state = { identified: true, scanned: false }
+  const handler = handlers(state)
+  const { calls } = stubFetch((p,m,b) => {
+    if (p.endsWith('/scan')) {
+      state.scanned = true
+      return problem(503, 'response lost', 'INTERNAL')
+    }
+    return handler(p,m,b)
+  })
+  renderCheckin()
+  fireEvent.click(await screen.findByText('Confirm check-in'))
+  fireEvent.click(await screen.findByText('Check status'))
+  expect(await screen.findByText("You're checked in")).toBeVisible()
+  expect(calls.filter(c => c.method === 'POST')).toHaveLength(1)
+})
+
+it('offers a return instead of a rescan for a closed session', async () => {
+  const handler = handlers({ identified: true, scanned: false })
+  stubFetch((p,m,b) => p === '/checkin/tok1' ? problem(409, 'closed', 'SESSION_CLOSED') : handler(p,m,b))
+  renderCheckin()
+  expect(await screen.findByText('Check-in ended')).toBeVisible()
+  expect(screen.queryByText('Scan new QR')).toBeNull()
+  expect(screen.getByText('Back to start')).toBeVisible()
+})
