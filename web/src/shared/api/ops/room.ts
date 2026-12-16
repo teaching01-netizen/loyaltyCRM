@@ -17,8 +17,11 @@ export function openRoom(sessionId: number) {
   return post<Room>(`/sessions/${sessionId}/open`)
 }
 
-export function rotateRoomQR(sessionId: number) {
-  return post(`/sessions/${sessionId}/qr/rotate`)
+export function rotateRoomQR(sessionId: number, expiry?: string) {
+  return api(`/sessions/${sessionId}/qr/rotate`, {
+    method: 'POST',
+    headers: expiry ? { 'X-Rotation-Expiry': expiry } : {},
+  })
 }
 
 // Restart is not rotate: once the cycle is finished the server refuses
@@ -27,8 +30,8 @@ export function restartRoomQR(sessionId: number) {
   return post(`/sessions/${sessionId}/qr/restart`)
 }
 
-export function awardRoomPoints(sessionId: number, studentId: string, points: number) {
-  return post(`/sessions/${sessionId}/awards`, { student_id: studentId, points })
+export function awardRoomPoints(sessionId: number, studentId: string, points: number, operationId: string) {
+  return post(`/sessions/${sessionId}/awards`, { student_id: studentId, points, operation_id: operationId })
 }
 
 export function manualRoomCheckIn(sessionId: number, studentId: string, note: string) {

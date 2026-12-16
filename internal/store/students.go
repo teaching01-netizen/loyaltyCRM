@@ -75,7 +75,7 @@ func (r *Students) ByWCode(ctx context.Context, wcode string) (domain.Student, e
 func scanStudent(row interface{ Scan(dest ...any) error }) (domain.Student, error) {
 	var s domain.Student
 	err := row.Scan(&s.ID, &s.WCode, &s.FirstNameEN, &s.LastNameEN,
-		&s.Nickname, &s.FullName, &s.School, &s.Phone, &s.ParentPhone,
+		&s.Nickname, &s.FullName, &s.School, &s.PhoneHash, &s.ParentPhoneHash, &s.PhoneEnc, &s.ParentPhoneEnc,
 		&s.AvatarURL, &s.IsActive, &s.ExpiresAt, &s.Balance)
 	if err != nil {
 		return domain.Student{}, err
@@ -96,6 +96,19 @@ func (r *Students) IsEnrolledQ(ctx context.Context, q Querier, courseID int64, s
 			select 1 from enrollments where course_id = $1 and student_id = $2
 		)`, courseID, studentID).Scan(&exists)
 	return exists, err
+}
+
+// StudentBlockedQ reports whether the student's own record refuses points and
+// check-ins: inactive (terminated) or past the account expiry. It is the
+// database form of domain.Student.BlockedAt, read inside the writing
+// transaction so the award path judges the same fact the roster shows.
+// ErrNoRows when no such student.
+func (r *Students) StudentBlockedQ(ctx context.Context, q Querier, studentID uuid.UUID) (bool, error) {
+	var blocked bool
+	err := q.QueryRow(ctx, `
+		select (not is_active) or (expires_at is not null and expires_at <= now())
+		from students where id = $1`, studentID).Scan(&blocked)
+	return blocked, err
 }
 
 // ClassPoints is the points one class attendance is worth to this student:

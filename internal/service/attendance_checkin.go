@@ -84,15 +84,17 @@ func (a *CheckIn) ForStudent(ctx context.Context, token string, student domain.S
 // the row already present and skipped the award. Atomic here means the
 // student simply scans again.
 func (a *CheckIn) forScan(ctx context.Context, tok qr.Token, session domain.Session, student domain.Student, source string) (CheckInOutcome, error) {
-	rotation := int32(tok.Rotation)
 	cmd := ScanCommand{
 		SessionID: tok.SessionID, CourseID: session.CourseID, StudentID: student.ID,
-		Source: source, Rotation: &rotation,
+		Source: source,
 	}
 	if source != "login" {
-		// Bind the write to the token's cycle generation; RecordScan
-		// revalidates it under the session lock. Tokenless (login)
-		// check-ins carry no generation and are judged separately.
+		// A QR door carries the rotation and cycle generation the code was
+		// minted with; RecordScan revalidates both under the session lock.
+		// A tokenless (login) check-in carries neither: it scanned no
+		// rotation, so its checkins row records none.
+		rotation := int32(tok.Rotation)
+		cmd.Rotation = &rotation
 		generation := tok.Generation
 		cmd.Generation = &generation
 	}
@@ -109,7 +111,7 @@ func (a *CheckIn) forScan(ctx context.Context, tok qr.Token, session domain.Sess
 		at := a.now()
 		a.pub.PublishCheckin(CheckinEvent{
 			SessionID: tok.SessionID, StudentID: student.ID, WCode: student.WCode,
-			FullName: student.DisplayName(), CheckedInAt: &at, Source: "qr",
+			FullName: student.DisplayName(), CheckedInAt: &at, Source: source,
 		})
 	}
 	return outcome, nil
@@ -118,6 +120,9 @@ func (a *CheckIn) forScan(ctx context.Context, tok qr.Token, session domain.Sess
 // Manual adds a check-in on a staff member's authority, with a required
 // note. This is the correction the Warwick system never offered.
 func (a *CheckIn) Manual(ctx context.Context, sessionID int64, studentID uuid.UUID, noteText string, actor domain.User) error {
+	if !actor.Can(domain.PermClassAttendance) {
+		return errs.Forbidden("You do not have access to this part of the system.")
+	}
 	if len(noteText) < 3 {
 		return errs.FieldValidation("note", "Add a short note saying why.")
 	}
@@ -171,6 +176,9 @@ func (a *CheckIn) Manual(ctx context.Context, sessionID int64, studentID uuid.UU
 // Undo removes a staff-added check-in. A QR scan cannot be removed
 // this way, because a scan is the student's own record.
 func (a *CheckIn) Undo(ctx context.Context, sessionID int64, studentID uuid.UUID, actor domain.User) error {
+	if !actor.Can(domain.PermClassAttendance) {
+		return errs.Forbidden("You do not have access to this part of the system.")
+	}
 	var removed bool
 	err := a.db.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		var err error
@@ -232,10 +240,8 @@ func (a *CheckIn) Class(ctx context.Context, sessionID int64, student domain.Stu
 		return CheckInOutcome{}, errs.SessionClosed()
 	}
 
-	rotation, err := a.currentRotation(ctx, sessionID)
-	if err != nil {
-		return CheckInOutcome{}, errs.Internal(err)
-	}
-
-	return a.forScan(ctx, qr.Token{SessionID: sessionID, Rotation: rotation}, session, student, "login")
+	// No rotation: a login check-in did not scan a code, so RecordScan
+	// judges the class and enrolment, and the checkins row records no
+	// rotation (the token's zero value would otherwise be stored as 0).
+	return a.forScan(ctx, qr.Token{SessionID: sessionID}, session, student, "login")
 }

@@ -25,6 +25,11 @@ export type Me = {
   role: string
   csrf_token: string
   permissions: Permission[]
+  // Present (true) only while an initial password is still in place; the
+  // shell routes such a session to the password change and nothing else.
+  must_change_password?: boolean
+  // SEC-012: present while this session still owes the second factor,
+  // and once a factor is enrolled.
 }
 
 export type Campaign = {
@@ -105,6 +110,7 @@ export type CourseCampaignLinks = {
 }
 
 export type QR = {
+  paused?: boolean
   rotation: number
   svg: string
   token: string
@@ -125,6 +131,7 @@ export type RosterEntry = {
   checked_in_at?: string
   checkin_source?: string
   added_by?: string
+  correctable_awards?: { entry_id: number; points: number; created_at: string }[]
   points_awarded: number
   can_award: boolean
 }
@@ -235,6 +242,7 @@ export type StaffRow = {
 // --- Ledger ----------------------------------------------------------------
 
 export type LedgerEntry = {
+  balance_after?: number
   entry_id: number
   student_id: string
   points: number
@@ -249,6 +257,7 @@ export type LedgerEntry = {
   reward_name?: string
   description: string
   corrects_entry_id?: number
+  corrects_month?: string
   actor_id?: string
   actor_name?: string
   at: string
@@ -327,6 +336,7 @@ export type StudentReward = {
 }
 
 export type StudentCatalogue = {
+  student_id?: string
   balance: number
   rewards: StudentReward[]
   // What one more attended class earns this student (0/absent when unknown
@@ -375,6 +385,8 @@ export type StudentBagRow = {
 // StudentSessionState is this student in the class the token points at. It is what
 // a reload reads and what a duplicate scan answers with.
 export type StudentSessionState = {
+  scan_points?: number
+  scan_reason?: string
   session_id: number
   session_name: string
   course_id: number
@@ -386,6 +398,7 @@ export type StudentSessionState = {
 }
 
 export type StudentProfile = {
+  signed_in?: boolean
   student: StudentIdentity
   // The school's pickup words from operator config. Absent until the
   // school confirms them; the bag then asks instead of inventing hours.
@@ -406,6 +419,7 @@ export type StudentProfile = {
 }
 
 export type AuditEntry = {
+  wcode?: string
   entry_id: number
   actor_id?: string
   actor_name?: string
@@ -468,6 +482,16 @@ export type StudentHomeCourse = {
 }
 
 export type StudentHome = { student: StudentIdentity; classes: StudentClass[]; courses?: StudentHomeCourse[] }
+
+export type StudentDevice = {
+  session_id: string
+  ip: string
+  user_agent: string
+  created_at: string
+  last_seen_at: string
+  expires_at: string
+  this_session: boolean
+}
 
 
 // --- Parity surfaces: movement, balances, presets, imports, media ----------

@@ -1,0 +1,391 @@
+/* Student-only palette, including the scanner and reward dialogs. */
+.student-ui {
+  color-scheme: dark;
+  --color-canvas: #090909;
+  --color-surface: #191919;
+  --color-subtle: #262626;
+  --color-line: #393939;
+  --color-ink: #fafafa;
+  --color-body: #e5e5e5;
+  --color-secondary: #b8b8b8;
+  --color-muted: #ababab;
+  /* Existing shared utilities use teal as the accent slot. */
+  --color-teal: #fc3947;
+  --color-tealdeep: #ff8288;
+  --color-tealdark: #ffa2a6;
+  --color-tealsoft: #38171b;
+  --color-red: #ff9398;
+  --color-redsoft: #38171b;
+  --action: linear-gradient(165deg, #e62434, #be0c22 65%, #a30519);
+  --pass-face:
+    radial-gradient(ellipse at 107% 74%, #fa233e 0%, #a20720 16%, transparent 46%),
+    linear-gradient(123deg, #484848 -12%, #222 30%, #101010 57%, #33070e);
+  --font-ui: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", sans-serif;
+  --font-display: var(--font-ui);
+  --text-sub: .875rem;
+  --text-base: .9375rem;
+  --text-md: 1rem;
+  --text-lg: 1.125rem;
+  --radius-lg: .875rem;
+  --radius-xl: 1rem;
+  --radius-2xl: 1.25rem;
+  --radius-3xl: 1.625rem;
+  --shadow-card: 0 2px 5px #00000005, 0 8px 24px #00000004;
+  --shadow-control: 0 1px 3px #0000000a;
+  --container-pocket: 34rem;
+  font: var(--text-base)/1.45 var(--font-ui);
+  color: var(--color-body);
+  overflow-wrap: anywhere;
+  font-optical-sizing: auto;
+}
+body:has(main.student-ui) { background: #090909; }
+.student-ui :is(h1,h2,h3) { font-weight: 650; text-wrap: balance; }
+.student-ui h1 { letter-spacing: -.035em; line-height: 1.14; }
+.student-ui .num { font-variant-numeric: tabular-nums; }
+.student-ui :is(input,textarea,select) { font-size: 1rem; }
+.student-ui input:focus { box-shadow: 0 0 0 4px var(--color-tealsoft); }
+.student-ui :is(a,button,input) { scroll-margin-block: 6rem; }
+.student-ui a:focus-visible { outline-offset: -3px; }
+.student-ui :is(a,button):active { opacity: .83; }
+.student-shell {
+  max-width: var(--container-pocket);
+  padding-inline: max(clamp(1rem,5vw,1.5rem), env(safe-area-inset-left)) max(clamp(1rem,5vw,1.5rem), env(safe-area-inset-right));
+  padding-top: max(1.25rem, env(safe-area-inset-top));
+}
+.student-shell h1.text-2xl { font-size: clamp(1.625rem, 7.6vw, 2rem); }
+.student-ui .student-primary { font-weight: 600; }
+.student-ui .student-field:focus-within > span { color: var(--color-tealdeep); }
+.student-ui .student-field > span { transition: color 140ms; }
+.student-ui .student-scan { transition: transform .2s var(--ease-spring), background-color .15s; }
+.student-ui .student-scan:hover { filter: brightness(1.1); }
+.student-ui .wallet-link:focus-visible { outline-color: white; }
+.student-ui .student-wallet [role=progressbar] { height: 4px; }
+.student-ui .wallet-link, .student-ui .student-course, .student-ui .reward-card, .student-ui .student-secondary {
+  transition: transform 240ms var(--ease-spring), opacity 140ms, box-shadow 240ms;
+}
+.student-tabs ul > .student-selection { left: 0; pointer-events: none; }
+.student-tabs span.bg-tealdeep { background: var(--color-teal); color: white; box-shadow: 0 0 0 1.5px #111; }
+
+/* The engraved pattern is shared by the front door and the balance card. */
+.pass-lines { position: absolute; inset: 0; width: 100%; height: 110%; color: #ffbdbd; opacity: .4; pointer-events: none; }
+
+.student-ui h1:focus { outline: none; }
+.student-ui :lang(th) { line-height: 1.6; letter-spacing: normal; }
+.student-login { max-width: 26rem; }
+.student-primary, .student-secondary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 3.5rem;
+  border-radius: 1.125rem;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  letter-spacing: -.012em;
+}
+.student-primary:not(:disabled), .student-scan { box-shadow: 0 5px 18px #87001133, inset 0 1px rgb(255 255 255 / .15); }
+.student-primary:disabled { opacity: 1; color: var(--color-secondary); background: var(--color-subtle); box-shadow: none; }
+.student-secondary { gap: .6rem; margin-top: .75rem; background: var(--color-surface); border: 1px solid var(--color-line); color: var(--color-ink); }
+.student-primary svg { width: 1.375rem; height: 1.375rem; }
+.student-field input { height: 3.5rem; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .student-ui :is(.wallet-link,.student-course,.reward-card,.student-secondary):active { transform: scale(.98); transition-duration: 90ms; opacity: .94; }
+  .student-ui :is(.wallet-link,.student-course):active .student-chevron { transform: translateX(3px); }
+  .student-tabs :is([aria-pressed=true],[data-tab-active=true]) svg { animation: tab-settle 280ms var(--ease-spring); }
+  .student-ui .student-check path { stroke-dasharray: 24; animation: student-tick 350ms ease-out both; }
+}
+@keyframes tab-settle { from { transform: scale(.88) } 54% { transform: scale(1.09) } to { transform: scale(1) } }
+@keyframes student-tick { from { stroke-dashoffset: 24 } to { stroke-dashoffset: 0 } }
+@media (prefers-contrast: more) {
+  .student-ui { --color-line: #999; --color-secondary: #eee; --color-muted: #eee; }
+  .student-ui .student-wallet .pass-lines { opacity: .1; }
+}
+/* Signed-in student workspace */
+.student-top {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-index-header);
+  padding-block: max(.625rem,env(safe-area-inset-top)) .625rem;
+  background: #090909ed;
+  backdrop-filter: blur(18px);
+  margin-top: calc(.625rem - max(1.25rem,env(safe-area-inset-top)));
+  margin-bottom: 1rem;
+}
+.student-wallet {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 1.25rem 1.375rem;
+  border-radius: 1.5rem;
+  background: var(--pass-face);
+  color: white;
+  box-shadow: inset 0 0 0 1px #ffffff24, inset 0 1px #ffffff33, 0 14px 30px #0005;
+}
+.student-wallet .pass-lines { left: 20%; top: -12%; opacity: .25; }
+.wallet-mark { position: absolute; right: 1.375rem; top: 1.375rem; width: 3.125rem; filter: brightness(0) invert(1); opacity: .88; }
+.wallet-amount { margin-top: .25rem; font-size: clamp(2.5rem, 12vw, 3.375rem); letter-spacing: -.045em; }
+.wallet-amount > span { max-width: 100%; }
+.student-wallet .student-chevron { opacity: .9; }
+.student-chevron { transition: transform 220ms var(--ease-spring); }
+.reward-card { border: 1px solid #ffffff12; }
+.student-course { color: var(--color-secondary); }
+/* Keep a ten-class sequence together even at 320px. */
+.attendance-list { gap: .25rem; container-type: inline-size; }
+.attendance-list [data-attendance-dot=attended] { background: #eee; border-color: #eee; }
+.attendance-list [data-attendance-dot=missed] { color: var(--color-red); background: var(--color-redsoft); border-color: transparent; }
+.attendance-list > span { width: clamp(1.25rem, calc(10cqi - .23rem), 1.625rem); aspect-ratio: 1; font-size: .75rem; }
+.attendance-list > .border-tealdeep { border-width: 2px; }
+.student-tabs {
+  padding: .75rem 0 max(.875rem, env(safe-area-inset-bottom));
+  background: linear-gradient(transparent, var(--color-canvas) 70%);
+  pointer-events: none;
+}
+.student-tabs ul {
+  pointer-events: auto;
+  max-width: 26rem;
+  margin: auto;
+  border-radius: 4rem;
+  border: 1px solid var(--color-line);
+  background: var(--color-surface);
+  box-shadow: 0 6px 22px #0008, 0 1px 3px #0008;
+  padding: .3125rem;
+}
+.student-tab { min-height: 3.5rem; font-size: .75rem; line-height: 1.25; }
+.student-tab svg { width: 1.4375rem; height: 1.4375rem; }
+.student-tabs .student-selection { background: var(--color-tealsoft); }
+.student-tabs ul > .student-selection { top: .3125rem; height: calc(100% - .625rem); }
+.student-tabs [data-tab-active], .student-tabs [aria-pressed="true"] { font-weight: 650; }
+.student-tabs [data-tab-active] svg, .student-tab[aria-pressed="true"] svg { stroke-width: 1.85; }
+@media (min-width: 44rem) {
+  .student-shell:not(.student-entry) { padding-top: 2.5rem; }
+  .student-top { margin-bottom: 1.5rem; }
+  .student-login { margin-top: 3dvh; }
+  .student-wallet { padding: 1.5rem 1.75rem; }
+  .student-wallet .pass-lines { left: 31%; }
+  .wallet-mark { right: 1.75rem; top: 1.5rem; }
+}
+
+/* Keep the catalogue legible even for rewards without a supplied photo. */
+.reward-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); }
+.reward-image {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 1.15;
+  overflow: hidden;
+  background: linear-gradient(140deg,#373737,#202020 65%,#39171a);
+  color: var(--color-tealdeep);
+}
+.reward-image img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.reward-image svg { width: 2.75rem; height: 2.75rem; stroke-width: 1.15; }
+.reward-image.reward-large { aspect-ratio: 2.2; max-height: 13rem; }
+.student-sheet .reward-image { border-radius: var(--radius-xl); margin-bottom: 1rem; }
+.student-sheet .reward-image img { object-fit: contain; background: var(--color-subtle); }
+@media (min-width: 40rem) {
+  .student-sheet { bottom: 1.5rem; border-radius: var(--radius-3xl); }
+}
+@media (hover:hover) {
+  .student-secondary:hover { background: var(--color-subtle); }
+  .entry-footer a:hover { color: var(--color-tealdeep); }
+  .student-course:hover, .reward-card:hover { box-shadow: 0 5px 20px #0006; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .reward-image img, .wallet-mark { transition: transform 340ms var(--ease-spring); }
+  .reward-card:active img { transform: scale(1.045); }
+}
+
+/* With no photography the gift becomes a small leading symbol. */
+.reward-image:has(>svg) {
+  width: 3rem;
+  height: 3rem;
+  margin: 1rem 1rem 0;
+  border-radius: .95rem;
+}
+.reward-image:has(>svg) svg { width: 1.625rem; height: 1.625rem; stroke-width: 1.5; }
+.student-sheet .reward-image:has(>svg) { display: none; }
+@media (max-height: 31rem) {
+  .student-top, .student-tabs { position: static; }
+}
+
+.student-ui .warwick-logo { filter: brightness(0) invert(1); }
+.student-ui .student-primary:not(:disabled), .student-ui .student-scan {
+  background: var(--action);
+  color: white;
+}
+.student-ui .student-primary:not(:disabled):hover { filter: brightness(1.08); }
+.student-ui .student-check { background: var(--action); }
+.student-check svg { stroke: white; }
+.wallet-identity {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .4rem .875rem;
+  padding-right: 3.5rem;
+  margin-bottom: 1.5rem;
+  font-size: 1.05rem;
+  font-weight: 600;
+  letter-spacing: -.025em;
+}
+.wallet-identity .font-mono { font-size: .8125rem; color: #ddd; letter-spacing: .025em; }
+.wallet-link { border-top: 1px solid #ffffff30; padding-top: .875rem; }
+.student-wallet .pass-lines { mask-image: linear-gradient(90deg, transparent, black 70%); }
+.course-list li + li { border-top: 1px solid var(--color-line); }
+.student-ui .student-course:focus-visible { outline-offset: 3px; }
+.student-ui .student-course:hover { box-shadow: none; }
+.student-course:hover .student-chevron { color: var(--color-tealdeep); }
+.student-tabs ul { background: #1b1b1bef; backdrop-filter: blur(24px); }
+.student-tabs .student-selection { background: #393939; }
+.student-tabs .student-tab[aria-current=page] { color: white; }
+.student-tabs .student-tab[aria-current=page] svg { color: var(--color-tealdeep); }
+.pickup-ticket {
+  background: radial-gradient(ellipse at top right, #561018, transparent 55%), var(--color-surface);
+  padding: 1.25rem 1.25rem .625rem;
+}
+.pickup-ticket .border-dashed { border-color: #ffffff40; position: relative; }
+.pickup-ticket .border-dashed::before, .pickup-ticket .border-dashed::after {
+  content: "";
+  position: absolute;
+  top: -.55rem;
+  width: 1.1rem;
+  aspect-ratio: 1;
+  background: var(--color-canvas);
+  border-radius: 50%;
+}
+.pickup-ticket .border-dashed::before { left: -1.85rem; }
+.pickup-ticket .border-dashed::after { right: -1.85rem; }
+
+/* Class finder */
+.course-search {
+  display: flex;
+  align-items: center;
+  margin-top: .875rem;
+  padding-left: .875rem;
+  gap: .625rem;
+  color: var(--color-muted);
+  border-radius: 1rem;
+  border: 1px solid #ffffff1c;
+  background: linear-gradient(165deg, #202020, #151515);
+}
+.course-search:focus-within {
+  border-color: var(--color-tealdeep);
+  box-shadow: 0 0 0 3px #ff394516;
+  color: var(--color-tealdeep);
+}
+.student-ui .course-search input {
+  flex: 1;
+  min-width: 0;
+  height: 2.875rem;
+  outline: none;
+  box-shadow: none;
+  color: var(--color-ink);
+  caret-color: var(--color-tealdeep);
+  background: transparent;
+}
+.course-search input::placeholder { color: var(--color-muted); font-size: .9375rem; }
+.course-search input::-webkit-search-cancel-button { display: none; }
+.course-pin, .course-search button {
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  color: var(--color-muted);
+  border-radius: 50%;
+}
+.course-pin { position: absolute; top: .625rem; right: -.25rem; }
+.course-pin svg { transform: rotate(36deg); }
+.course-pin[aria-pressed=true] { color: var(--color-tealdeep); }
+.course-pin[aria-pressed=true] svg { transform: rotate(0); fill: currentColor; }
+@media (hover: hover) {
+  .course-pin:hover, .course-search button:hover { background: #ffffff0d; color: white; }
+  .course-pin[aria-pressed=true]:hover { color: var(--color-tealdeep); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .course-search { transition: color .18s, border-color .18s, box-shadow .18s; }
+  .course-search button { animation: search-clear-in .18s var(--ease-spring); }
+  .course-pin svg { transition: transform .35s var(--ease-spring), color .18s; }
+  .course-pin:active svg { scale: .82; }
+  .course-pin[aria-pressed=true]::after {
+    content: "";
+    position: absolute;
+    inset: .5rem;
+    border-radius: 50%;
+    border: 1px solid currentColor;
+    animation: pin-ring .38s ease-out both;
+  }
+}
+@keyframes pin-ring { from { opacity: .6; transform: scale(.6); } to { opacity: 0; transform: scale(1.4); } }
+@keyframes search-clear-in { from { opacity: 0; transform: scale(.75); } }
+
+/* A fine red rim and recessed face frame the institute's original mark. */
+.warwick-points {
+  display: inline-flex;
+  align-items: center;
+  gap: .625rem;
+  margin-inline-start: auto;
+  max-width: 100%;
+}
+.points-medallion {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  width: 2.125rem;
+  flex: none;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 50%;
+  background: conic-gradient(from 30deg, #981122, #ff6570 25%, #670312 47%, #ed273c 71%, #ffb0a9 83%, #981122);
+  box-shadow: 0 2px 8px #0008, 0 0 16px #dc122420;
+}
+.points-medallion::before {
+  content: "";
+  position: absolute;
+  inset: 1.5px;
+  border-radius: inherit;
+  background: radial-gradient(ellipse at 24% 5%, #ff5360, #ce1029 48%, #760415 95%);
+  box-shadow: inset 0 1px 2px #59000b88, inset 0 -1px #ff96964d;
+}
+.points-mark {
+  position: relative;
+  width: 66%;
+  filter: brightness(0) invert(1) drop-shadow(0 1px 1px #64000e70);
+}
+.points-readout {
+  display: grid;
+  min-width: 0;
+  gap: .125rem;
+  font-size: 1.3125rem;
+  line-height: 1.1;
+  font-weight: 650;
+  letter-spacing: -.035em;
+  color: var(--color-ink);
+}
+.points-caption {
+  font-size: .75rem;
+  line-height: 1.2;
+  letter-spacing: 0;
+  font-weight: 500;
+  color: var(--color-secondary);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .points-reflection {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(115deg, transparent 32%, #fff5 48%, transparent 64%);
+    animation: points-glint 640ms ease-out both;
+  }
+}
+@keyframes points-glint {
+  from { transform: translateX(-105%); }
+  to { transform: translateX(105%); }
+}
+
+#checkin-wcode, #student-wcode { letter-spacing: .14em; font-variant-numeric: tabular-nums; }
+.points-welcome {
+  margin-top: 1rem;
+  padding: 1.25rem 1.25rem .75rem;
+  border: 1px solid #ffffff17;
+  border-radius: var(--radius-2xl);
+  background: radial-gradient(ellipse at 100% 0, #59101a, transparent 55%), #191919;
+}

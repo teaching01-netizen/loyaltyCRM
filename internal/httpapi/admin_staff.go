@@ -159,7 +159,8 @@ func (s *Server) handleAuditActions(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 type campaignAwardRequest struct {
-	StudentIDs []string `json:"student_ids"`
+	OperationID uuid.UUID `json:"operation_id,omitempty"`
+	StudentIDs  []string  `json:"student_ids"`
 }
 
 // handleCampaignAwards gives one campaign's points to a list of students. Each
@@ -198,7 +199,7 @@ func (s *Server) handleCampaignAwards(w http.ResponseWriter, r *http.Request) {
 			out.Add(raw, errs.FieldValidation("student_ids", "That student id is not valid."))
 			continue
 		}
-		_, err := s.Ledger.AwardCampaign(r.Context(), campaignID, id, user)
+		_, err := s.Ledger.AwardCampaign(r.Context(), campaignID, id, user, in.OperationID)
 		out.Add(raw, err)
 	}
 
@@ -277,6 +278,56 @@ func (s *Server) handleDeleteRole(w http.ResponseWriter, r *http.Request) {
 	}
 	user, _ := UserFrom(r.Context())
 	if err := s.AdminStaff.DeleteRole(r.Context(), id, user); err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- Administrator session control ---------------------------------------
+
+func (s *Server) handleStaffSessions(w http.ResponseWriter, r *http.Request) {
+	userID, err := uuid.Parse(paramOrNotFound(r, "userID"))
+	if err != nil {
+		writeProblem(w, r, errs.FieldValidation("userID", "That account id is not valid."))
+		return
+	}
+	sessions, err := s.AdminStaff.MySessions(r.Context(), userID)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toSessions(sessions, SessionIDFrom(r.Context())))
+}
+
+func (s *Server) handleAdminRevokeSession(w http.ResponseWriter, r *http.Request) {
+	userID, err := uuid.Parse(paramOrNotFound(r, "userID"))
+	if err != nil {
+		writeProblem(w, r, errs.FieldValidation("userID", "That account id is not valid."))
+		return
+	}
+	sessionID := paramOrNotFound(r, "sessionID")
+	actor, _ := UserFrom(r.Context())
+	revoked, err := s.AdminStaff.AdminRevokeSession(r.Context(), userID, sessionID, actor)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	if !revoked {
+		writeProblem(w, r, errs.NotFound("session"))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAdminRevokeAllSessions(w http.ResponseWriter, r *http.Request) {
+	userID, err := uuid.Parse(paramOrNotFound(r, "userID"))
+	if err != nil {
+		writeProblem(w, r, errs.FieldValidation("userID", "That account id is not valid."))
+		return
+	}
+	actor, _ := UserFrom(r.Context())
+	if err := s.AdminStaff.AdminRevokeAllSessions(r.Context(), userID, SessionIDFrom(r.Context()), actor); err != nil {
 		writeProblem(w, r, err)
 		return
 	}

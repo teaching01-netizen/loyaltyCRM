@@ -5,20 +5,24 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/warwick/checkin/internal/service"
 )
 
 // The temp-password generator is the only entropy source between a migrated
-// staff account and whoever holds the lake. The test pins its contract:
-// fixed length, alphabet-only, and never repeating in practice.
+// staff account and whoever holds the lake. It is the shared
+// service.GenerateTempPassword (SEC-011): 24 chars from a 64-symbol alphabet
+// drawn unbiased (& 63) = 144 bits, above the 128-bit floor. This test pins
+// its contract: fixed length, alphabet-only, and never repeating in practice.
 
 func TestTempPasswordShape(t *testing.T) {
 	for i := 0; i < 50; i++ {
-		pw, err := tempPassword()
+		pw, err := service.GenerateTempPassword()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(pw) != 18 {
-			t.Fatalf("length = %d, want 18: %q", len(pw), pw)
+		if len(pw) != 24 {
+			t.Fatalf("length = %d, want 24 (144 bits): %q", len(pw), pw)
 		}
 		for _, r := range pw {
 			ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
@@ -33,7 +37,7 @@ func TestTempPasswordShape(t *testing.T) {
 func TestTempPasswordDoesNotRepeat(t *testing.T) {
 	seen := map[string]bool{}
 	for i := 0; i < 200; i++ {
-		pw, err := tempPassword()
+		pw, err := service.GenerateTempPassword()
 		if err != nil {
 			t.Fatal(err)
 		}

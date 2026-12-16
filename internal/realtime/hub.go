@@ -46,6 +46,7 @@ type subscriber struct {
 
 type room struct {
 	mu     sync.Mutex
+	floor  int64
 	nextID int64
 	ring   []Event
 	subs   map[*subscriber]struct{}
@@ -55,33 +56,24 @@ type room struct {
 type Hub struct {
 	mu    sync.RWMutex
 	rooms map[int64]*room
-	// retired remembers the last issued event id of a room evicted for
-	// size (S08): a reconnect presenting an older id must resync, because
-	// its counter restarted and ids alone cannot prove continuity.
-	retired map[int64]int64
+	// New rooms start above all evicted IDs. A reconnect from an evicted
+	// room must resync, without keeping a tombstone per historical room.
+	evictedThrough int64
+	closed         bool
 }
 
 // maxHubRooms bounds retained room state (S08). Rooms are retained across
 // unsubscribe (below) so a reconnecting client replays from the ring
 // instead of meeting a restarted counter; beyond this many rooms the
-// idle ones are evicted to tombstones.
+// idle ones are evicted.
 const maxHubRooms = 1024
 
 // NewHub builds an empty hub.
 func NewHub() *Hub {
-	return &Hub{rooms: make(map[int64]*room), retired: make(map[int64]int64)}
+	return &Hub{rooms: make(map[int64]*room)}
 }
 
-// Lock order, everywhere: h.mu before room.mu. Subscribe and Publish hold
-// h.mu (write) across the room lock, the registration check, and the
-// retired-tombstone take, so evictIdleRooms (which also takes h.mu before
-// room.mu) can never delete a room between the lookup and the use of it --
-// the orphan-room race where a subscriber landed in a room no longer in
-// h.rooms and silently missed every later event, and the retired-map race
-// where Subscribe read h.retired under room.mu while eviction wrote it
-// under h.mu (S08). The sends made under these locks are non-blocking:
-// replay fits the ring-sized buffer (see Subscribe) and live fan-out uses
-// a select/default drop, so holding h.mu never waits on a client.
+// Always take h.mu before room.mu. Sends under these locks never block.
 
 // getOrCreateRoomLocked returns the registered room for id, creating it.
 // The caller must hold h.mu.
@@ -89,7 +81,7 @@ func (h *Hub) getOrCreateRoomLocked(id int64) *room {
 	if r, ok := h.rooms[id]; ok {
 		return r
 	}
-	r := &room{subs: make(map[*subscriber]struct{})}
+	r := &room{floor: h.evictedThrough, nextID: h.evictedThrough, subs: make(map[*subscriber]struct{})}
 	h.rooms[id] = r
 	return r
 }
@@ -103,40 +95,32 @@ func (h *Hub) Publish(sessionID int64, eventType string, payload any) {
 		return
 	}
 
-	// Holding h.mu across the room lock makes eviction impossible
-	// mid-publish (evictIdleRooms needs h.mu to delete); the registration
-	// re-check is then a proof, and the retry covers any future caller
-	// that mutates h.rooms without that discipline.
-	for {
-		h.mu.Lock()
-		r := h.getOrCreateRoomLocked(sessionID)
-		r.mu.Lock()
-		if h.rooms[sessionID] != r {
-			r.mu.Unlock()
-			h.mu.Unlock()
-			continue
-		}
-		r.nextID++
-		ev := Event{ID: r.nextID, Type: eventType, Data: data, At: time.Now()}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := h.getOrCreateRoomLocked(sessionID)
+	r.mu.Lock()
+	r.nextID++
+	ev := Event{ID: r.nextID, Type: eventType, Data: data, At: time.Now()}
 
-		r.ring = append(r.ring, ev)
-		if len(r.ring) > ringSize {
-			r.ring = r.ring[len(r.ring)-ringSize:]
-		}
+	r.ring = append(r.ring, ev)
+	if len(r.ring) > ringSize {
+		r.ring = r.ring[len(r.ring)-ringSize:]
+	}
 
-		for sub := range r.subs {
-			select {
-			case sub.ch <- ev:
-			default:
-				// Full buffer: this client is not keeping up. Drop it and let
-				// EventSource reconnect, which replays from the ring.
-				delete(r.subs, sub)
-				close(sub.ch)
-			}
+	for sub := range r.subs {
+		select {
+		case sub.ch <- ev:
+		default:
+			// Full buffer: this client is not keeping up. Drop it and let
+			// EventSource reconnect, which replays from the ring.
+			delete(r.subs, sub)
+			close(sub.ch)
 		}
-		r.mu.Unlock()
-		h.mu.Unlock()
-		return
+	}
+	idle := len(r.subs) == 0
+	r.mu.Unlock()
+	if idle {
+		h.evictIdleRoomsLocked()
 	}
 }
 
@@ -153,49 +137,32 @@ func (h *Hub) Publish(sessionID int64, eventType string, payload any) {
 func (h *Hub) Subscribe(sessionID int64, lastID int64) (<-chan Event, func()) {
 	sub := &subscriber{ch: make(chan Event, subscriberBuffer)}
 
-	// Register under h.mu (before room.mu), verifying the room is still
-	// the registered one before adding the subscriber: eviction needs
-	// h.mu to delete a room, so it cannot interleave here, and the
-	// re-check + retry covers any path that bypasses that discipline.
-	// The retired take happens under the same h.mu hold, never under
-	// room.mu alone (the S08 race). Retrying reuses sub untouched:
-	// the check precedes every send and the tombstone take, so a retry
-	// replays from scratch on the fresh room.
-	var r *room
-	for {
-		h.mu.Lock()
-		r = h.getOrCreateRoomLocked(sessionID)
-		r.mu.Lock()
-		if h.rooms[sessionID] != r {
-			r.mu.Unlock()
-			h.mu.Unlock()
-			continue
-		}
-		_, wasRetired := h.retired[sessionID]
-		if wasRetired {
-			delete(h.retired, sessionID)
-		}
-		if lastID > 0 && (wasRetired || resyncNeeded(r, lastID)) {
-			r.nextID = max(r.nextID, lastID) + 1
-			ev := Event{ID: r.nextID, Type: "resync", Data: json.RawMessage(`{"resync":true}`), At: time.Now()}
-			r.ring = append(r.ring, ev)
-			if len(r.ring) > ringSize {
-				r.ring = r.ring[len(r.ring)-ringSize:]
-			}
-			sub.ch <- ev
-		}
-		if lastID > 0 {
-			for _, ev := range r.ring {
-				if ev.ID > lastID && ev.Type != "resync" {
-					sub.ch <- ev
-				}
-			}
-		}
-		r.subs[sub] = struct{}{}
-		r.mu.Unlock()
+	h.mu.Lock()
+	if h.closed {
 		h.mu.Unlock()
-		break
+		close(sub.ch)
+		return sub.ch, func() {}
 	}
+	r := h.getOrCreateRoomLocked(sessionID)
+	r.mu.Lock()
+	if lastID > 0 && resyncNeeded(r, lastID) {
+		r.nextID = max(r.nextID, lastID) + 1
+		ev := Event{ID: r.nextID, Type: "resync", Data: json.RawMessage(`{"resync":true}`), At: time.Now()}
+		r.ring = append(r.ring, ev)
+		if len(r.ring) > ringSize {
+			r.ring = r.ring[len(r.ring)-ringSize:]
+		}
+		sub.ch <- ev
+	} else if lastID > 0 {
+		for _, ev := range r.ring {
+			if ev.ID > lastID && ev.Type != "resync" {
+				sub.ch <- ev
+			}
+		}
+	}
+	r.subs[sub] = struct{}{}
+	r.mu.Unlock()
+	h.mu.Unlock()
 
 	cancel := func() {
 		r.mu.Lock()
@@ -204,49 +171,28 @@ func (h *Hub) Subscribe(sessionID int64, lastID int64) (<-chan Event, func()) {
 			close(sub.ch)
 		}
 		r.mu.Unlock()
-		// S08: the room is RETAINED with its counter and ring. Deleting it
-		// on the last unsubscribe restarted ids at 1 on the next publish,
-		// so a client reconnecting with Last-Event-ID 1 saw neither the
-		// missed event nor a resync and stopped polling — silently
-		// missing check-ins. Retention is bounded by evictIdleRooms:
-		// evicted rooms leave a tombstone that forces a resync.
-		h.evictIdleRooms(sessionID)
+		h.mu.Lock()
+		h.evictIdleRoomsLocked()
+		h.mu.Unlock()
 	}
 	return sub.ch, cancel
 }
 
-// evictIdleRooms bounds retained rooms (S08): with no subscribers and
-// the map past maxHubRooms, idle rooms are evicted to tombstones. The
-// room just used is never evicted by its own unsubscribe.
-func (h *Hub) evictIdleRooms(keep int64) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+// Active subscriptions can exceed the retention budget. Evict only idle rooms.
+func (h *Hub) evictIdleRoomsLocked() {
 	if len(h.rooms) <= maxHubRooms {
 		return
 	}
-	if h.retired == nil {
-		h.retired = map[int64]int64{}
-	}
 	for id, rm := range h.rooms {
-		if len(h.rooms) <= maxHubRooms {
-			break
-		}
-		if id == keep {
-			continue
-		}
-		// h.mu is already held (lock order h.mu before room.mu), and
-		// Subscribe/Publish register only under h.mu, so no new
-		// subscriber or publisher can land on rm while it is checked
-		// and deleted here. The tombstone write and the map delete stay
-		// inside the room lock as well, so the idle verdict, the last
-		// issued id, and the eviction are one atomic step w.r.t. the
-		// room lock (cancel, which takes room.mu alone, serializes here).
 		rm.mu.Lock()
 		if len(rm.subs) == 0 {
-			h.retired[id] = rm.nextID
+			h.evictedThrough = max(h.evictedThrough, rm.nextID)
 			delete(h.rooms, id)
 		}
 		rm.mu.Unlock()
+		if len(h.rooms) <= maxHubRooms {
+			return
+		}
 	}
 }
 
@@ -265,7 +211,7 @@ func (h *Hub) evictIdleRooms(keep int64) {
 // the client mitigates it by refetching authoritative room state on
 // every reconnect (see markOpen in web/src/routes/room.tsx).
 func resyncNeeded(r *room, lastID int64) bool {
-	if lastID > r.nextID {
+	if len(r.ring) == 0 || lastID > r.nextID || lastID <= r.floor {
 		return true
 	}
 	return len(r.ring) > 0 && lastID < r.ring[0].ID-1
@@ -287,15 +233,11 @@ func (h *Hub) SubscriberCount(sessionID int64) int {
 	return len(r.subs)
 }
 
-// CloseAll ends every subscription, so EventSource reconnects against the new
-// instance during a deploy instead of holding a dead connection.
+// CloseAll drains the hub permanently, including subscriptions racing shutdown.
 func (h *Hub) CloseAll() {
-	// h.mu (read) before room.mu, held across the snapshot and the
-	// closes: Subscribe/Publish register only under h.mu (write) and
-	// eviction deletes only under h.mu (write), so no subscriber can be
-	// added to -- or room removed from -- the set being closed.
-	h.mu.RLock()
-	defer h.mu.RUnlock()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.closed = true
 	for _, r := range h.rooms {
 		r.mu.Lock()
 		for sub := range r.subs {

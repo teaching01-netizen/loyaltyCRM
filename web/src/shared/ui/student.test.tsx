@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { MotionConfig } from 'motion/react'
 import { describe, expect, it, vi, afterEach } from 'vitest'
-import { BalanceNumber, StudentShell, StudentTabs } from './student'
+import { BalanceNumber, StudentShell, StudentTabs, WarwickPoints } from './student'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -106,5 +106,15 @@ describe('chrome', () => {
     )
     expect(screen.getByRole('link', { name: /Classes/ })).toHaveClass('font-medium')
     expect(screen.getByRole('link', { name: /Rewards/ })).not.toHaveClass('font-medium')
+  })
+})
+describe('Warwick Points', () => {
+  it('shows the formatted balance and announces the whole value when it changes', () => {
+    const { rerender } = render(<WarwickPoints value={1080} />)
+    const balance = screen.getByText('Warwick Points').closest('[aria-live="polite"]')
+    expect(balance).toHaveAttribute('aria-atomic', 'true')
+    expect(balance).toHaveTextContent('1,080 Warwick Points')
+    rerender(<WarwickPoints value={0} />)
+    expect(balance).toHaveTextContent(/^0 Warwick Points$/)
   })
 })

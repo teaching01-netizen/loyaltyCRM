@@ -1,8 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { useNavigate } from 'react-router-dom'
-import { api, del, post } from './api/client'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { api, csrfToken, post, ProblemError } from './api/client'
 import {
+  beginStudentSession,
   expireStudentSession,
   fetchSeqFor,
   isStudent401,
@@ -25,6 +26,7 @@ import type {
   StudentReward,
 } from './api/types'
 import { snackbar } from './snackbar'
+import { resumeStudent, studentLogin } from './student-intent'
 import { studentProblemCopy } from './student-copy'
 
 // The Student pocket's data module, mounted once per pocket page by
@@ -93,6 +95,11 @@ type PendingOp = {
   gen: number
 }
 
+// A login in another tab changes the double-submit cookie without firing
+// this tab's login callback. Remember the binding across pocket unmounts;
+// never put the cookie in a query key, URL or persistent storage.
+const sessionBindings = new WeakMap<QueryClient, { generation: number; token: string }>()
+
 function useStudentPocketState(kind: PocketKind) {
   const signedIn = kind.type === 'login'
   const scanToken = kind.type === 'scan' ? kind.token : ''
@@ -100,12 +107,27 @@ function useStudentPocketState(kind: PocketKind) {
   const profilePath = signedIn ? '/student/bag' : `${base}/me`
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const location = useLocation()
 
   // Session generation, reactive: login/logout/expiry advance it and every
   // mounted provider re-keys immediately (and resets gen-tagged state by
   // derivation below, so no stale render can show the previous student).
   const [generation, setGeneration] = useState(studentSessionGeneration)
-  const generationRef = useRef(generation)
+  const [skipRestore, setSkipRestore] = useState(false)
+  // Pin the token that belongs to this view. A different tab may replace both cookies.
+  const cookie = csrfToken(base)
+  const remembered = sessionBindings.get(queryClient)
+  const binding = useRef(remembered?.generation === generation ? remembered.token : cookie)
+  const replaced = binding.current !== cookie
+  const [sessionChanged, setSessionChanged] = useState(false)
+  function submit<T>(path: string, method = 'POST', body?: unknown) {
+    const expected = student?.student_id ?? bag.data?.student.student_id ?? catalogue.data?.student_id
+    const current = csrfToken(base)
+    if (generation !== studentSessionGeneration() || (binding.current && binding.current !== current)) {
+      return Promise.reject(new ProblemError({ type: 'about:blank', title: 'Session changed', status: 401, code: 'UNAUTHENTICATED', detail: 'Check who is signed in again.' }))
+    }
+    return api<T>(path, { method, body: JSON.stringify(body), headers: { 'X-CSRF-Token': binding.current || current, 'X-Expected-Student': expected ?? '' } })
+  }
   // Instance-local expiry latch: once THIS provider instance has expired
   // the session, its signed-in queries stay disabled until a fresh login
   // ('begin') transition -- so a provider still mounted across the redirect
@@ -113,10 +135,38 @@ function useStudentPocketState(kind: PocketKind) {
   // pocket mount (the production shape) starts unlatched.
   const [expiredHere, setExpiredHere] = useState(false)
   useEffect(() => onStudentGenerationChange((reason) => {
-    generationRef.current = studentSessionGeneration()
+    const current = csrfToken(base)
+    setSessionChanged(reason === 'begin' && !!binding.current && binding.current !== current)
+    binding.current = current
+    sessionBindings.set(queryClient, { generation: studentSessionGeneration(), token: binding.current })
+    redeem.reset()
+    cancel.reset()
+    checkInMutation.reset()
+    identifyMutation.reset()
+    if (reason !== 'begin' && signedIn) setExpiredHere(true)
     setGeneration(studentSessionGeneration())
     if (reason === 'begin') setExpiredHere(false)
   }), [])
+
+  useEffect(() => {
+    function verifyBinding() {
+      if (generation !== studentSessionGeneration()) return
+      if (binding.current !== csrfToken(base)) {
+        beginStudentSession(queryClient)
+        return
+      }
+      sessionBindings.set(queryClient, { generation, token: binding.current })
+    }
+    verifyBinding()
+    window.addEventListener('focus', verifyBinding)
+    window.addEventListener('pageshow', verifyBinding)
+    document.addEventListener('visibilitychange', verifyBinding)
+    return () => {
+      window.removeEventListener('focus', verifyBinding)
+      window.removeEventListener('pageshow', verifyBinding)
+      document.removeEventListener('visibilitychange', verifyBinding)
+    }
+  }, [base, generation, queryClient, replaced])
 
   const catalogueKey = qk.studentCatalogue(base, generation)
   const bagKey = qk.studentBag(base, generation)
@@ -150,7 +200,6 @@ function useStudentPocketState(kind: PocketKind) {
   // a refetch already moved past — and an other-device spend is never
   // masked forever. Reads begun before it are discarded by the selector.
   const [settle, setSettle] = useState<{ value: number; at: number; gen: number; seq: number } | null>(null)
-  const [lastRedeemed, setLastRedeemed] = useState<{ rewardId: number; gen: number } | null>(null)
 
   // Per-op optimistic pending list over the confirmed snapshots. Each op
   // carries only its own delta; settling removes only that op (delta
@@ -180,34 +229,32 @@ function useStudentPocketState(kind: PocketKind) {
 
   const info = useQuery({
     queryKey: qk.checkin(scanToken),
+    staleTime: 0,
+    gcTime: 0,
     queryFn: () => api<CheckInInfo>(`/checkin/${encodeURIComponent(scanToken)}`),
     enabled: !signedIn && scanToken.length > 0,
+    networkMode: 'always',
     retry: false,
   })
 
-  const restored = useQuery({
-    queryKey: qk.studentSession(scanToken),
-    queryFn: () => api<{ student: StudentIdentity }>(`${base}/me`),
-    enabled: !signedIn && scanToken.length > 0,
-    retry: false,
-    staleTime: 5 * 60_000,
-  })
-
-  const identifiedStudent = identified && identified.gen === generation ? identified.student : null
-  const student: StudentIdentity | null = identifiedStudent ?? restored.data?.student ?? null
-  const proven = (signedIn || student !== null) && !expiredHere
-
-  const catalogue = useQuery({
-    queryKey: catalogueKey,
-    queryFn: tracked(catalogueKey, () => api<StudentCatalogue>(`${base}/rewards`)),
-    enabled: proven,
-    retry: false,
-  })
-
+  // One /me read both restores the scan and supplies its session preview.
+  // Never mix an old restore with a second request made under a new cookie.
   const bag = useQuery({
     queryKey: bagKey,
     queryFn: tracked(bagKey, () => api<StudentProfile>(profilePath)),
-    enabled: proven,
+    enabled: !expiredHere && (signedIn || (!!scanToken && !skipRestore)),
+    ...(!signedIn && { gcTime: 0, staleTime: 0, refetchOnWindowFocus: false }),
+    networkMode: 'always',
+    retry: false,
+  })
+  const identifiedStudent = identified?.gen === generation ? identified.student : null
+  const student = signedIn ? null : identifiedStudent ?? bag.data?.student ?? null
+  const catalogue = useQuery({
+    queryKey: catalogueKey,
+    queryFn: tracked(catalogueKey, () => api<StudentCatalogue>(`${base}/rewards`)),
+    enabled: !expiredHere && (signedIn || student !== null),
+    ...(!signedIn && { gcTime: 0 }),
+    networkMode: 'always',
     retry: false,
   })
 
@@ -215,6 +262,7 @@ function useStudentPocketState(kind: PocketKind) {
     queryKey: homeKey,
     queryFn: tracked(homeKey, () => api<StudentHome>('/student/me')),
     enabled: signedIn && homeWanted && !expiredHere,
+    networkMode: 'always',
     retry: false,
     // Visible-page polling only (the default pauses off-focus): one small
     // snapshot every 20s is the price of a class appearing on its own.
@@ -222,21 +270,18 @@ function useStudentPocketState(kind: PocketKind) {
     refetchOnWindowFocus: homeWanted ? true : undefined,
   })
 
-  // The one 401 expiry path (signed-in only): Home, Bag, Rewards catalogue,
-  // course detail and writes all funnel here. The first 401 of a generation
-  // clears the session once and replaces navigation to student login; any
-  // other failure (5xx, dropped connection) is not a sign-out — no bounce,
-  // the poll/gate retry carries on. Scan-kind 401s stay inline (the QR
-  // token page owns its errors) and never reach this path.
-  const expireSession = useCallback((generationAtError: number): boolean => {
-    if (!signedIn) return false
-    if (expireStudentSession(queryClient, generationAtError)) {
+  // Restore only the destination, never a write. Use the current location
+  // even when a request started on a tab the student has since left.
+  const latestLocation = useRef(location)
+  latestLocation.current = location
+  const expireSession = useCallback((gen: number, intent?: string) => {
+    if (expireStudentSession(queryClient, gen)) {
       setExpiredHere(true)
-      navigate('/student/login', { replace: true })
-      return true
+      navigate(intent ?? resumeStudent(latestLocation.current), {
+        replace: true, state: { studentExpired: true },
+      })
     }
-    return false
-  }, [signedIn, queryClient, navigate])
+  }, [queryClient, navigate])
 
   const catalogueError = catalogue.error
   const bagError = bag.error
@@ -306,37 +351,36 @@ function useStudentPocketState(kind: PocketKind) {
     void queryClient.invalidateQueries({ queryKey: catalogueKey })
     void queryClient.invalidateQueries({ queryKey: bagKey })
     if (signedIn) void queryClient.invalidateQueries({ queryKey: homeKey })
+    else invalidateLogin()
   }
 
+  type RedeemRequest = { rewardId: number; points: number; gen: number }
   type RedeemCtx = { op: PendingOp; gen: number }
   const redeem = useMutation({
+    networkMode: 'always',
     scope,
-    mutationFn: (rewardId: number) =>
-      post<{ balance: number }>(`${base}/redeem`, { reward_id: rewardId }),
-    onMutate: async (rewardId): Promise<RedeemCtx> => {
-      // Capture the generation synchronously, before any await: this is
-      // the session that issued the spend, whatever happens while the
-      // scoped mutationFn waits its turn or flies.
-      const gen = generationRef.current
+    mutationFn: ({ rewardId, points, gen }: RedeemRequest) => {
+      if (gen !== studentSessionGeneration()) throw new Error('Session changed')
+      return submit<{ balance: number; points?: number }>(`${base}/redeem`, 'POST', {
+        reward_id: rewardId, expected_points: points,
+      })
+    },
+    onMutate: async ({ rewardId, points, gen }): Promise<RedeemCtx> => {
       await queryClient.cancelQueries({ queryKey: catalogueKey })
       if (gen !== studentSessionGeneration()) {
         return { op: { opId: -1, kind: 'redeem', rewardId, points: 0, gen }, gen }
       }
-      const live = queryClient.getQueryData<StudentCatalogue>(catalogueKey)
-      const reward = live?.rewards.find((r) => r.reward_id === rewardId)
-      const points = reward?.points ?? 0
       const op = addOp({ kind: 'redeem', rewardId, points, gen })
       // Balance moves now; the row's redeemed flag flips only on success,
       // so the pending row stays put with its spinner meanwhile.
-      if (reward) shiftBalances(-points)
+      shiftBalances(-points)
       return { op, gen }
     },
-    onSuccess: (data, rewardId, ctx) => {
+    onSuccess: (data, { rewardId }, ctx) => {
       if (!ctx || ctx.gen !== studentSessionGeneration()) return
       const adjusted = data.balance + remainingDelta(ctx.op.opId, ctx.gen)
       setSettle({ value: adjusted, at: Date.now(), gen: ctx.gen, seq: studentFetchSeq() })
       applyBalance(adjusted)
-      setLastRedeemed({ rewardId, gen: ctx.gen })
       queryClient.setQueryData<StudentCatalogue>(catalogueKey, (old) =>
         old
           ? {
@@ -350,11 +394,11 @@ function useStudentPocketState(kind: PocketKind) {
       removeOp(ctx.op.opId)
       reconcileAfterDrain(ctx.op.opId, ctx.gen)
     },
-    onError: (err, _id, ctx) => {
+    onError: (err, { rewardId }, ctx) => {
       if (!ctx || ctx.gen !== studentSessionGeneration()) return
       removeOp(ctx.op.opId)
-      if (signedIn && isStudent401(err)) {
-        expireSession(ctx.gen)
+      if (isStudent401(err)) {
+        expireSession(ctx.gen, studentLogin('rewards', rewardId))
         return
       }
       // Remove only this op: refund its delta, leave every other op's
@@ -362,7 +406,8 @@ function useStudentPocketState(kind: PocketKind) {
       shiftBalances(ctx.op.points)
       reconcileAfterDrain(ctx.op.opId, ctx.gen)
     },
-    onSettled: (_data, _err, rewardId, ctx) => {
+    onSettled: (_data, _err, { rewardId }, ctx) => {
+      if (ctx?.gen !== studentSessionGeneration()) return
       inFlightRewards.current.delete(rewardId)
       if (ctx?.op) removeOp(ctx.op.opId)
     },
@@ -372,8 +417,8 @@ function useStudentPocketState(kind: PocketKind) {
   // for a reward already in flight. The in-flight set is a ref, not render
   // state: two taps in the same frame must still collapse to one spend.
   // The ledger remains the backstop (balance can't go below zero).
-  function redeemReward(rewardId: number, opts?: { fromUndo?: boolean }) {
-    if (inFlightRewards.current.has(rewardId)) return
+  function redeemReward(rewardId: number, opts?: { fromUndo?: boolean; confirmedCost?: number }) {
+    if (generation !== studentSessionGeneration() || inFlightRewards.current.has(rewardId)) return
     // Live cache, not the render closure: the snackbar's Undo action is
     // stored at cancel time, when this closure's catalogue still shows
     // the reward redeemed — reading it here would guard the undo away.
@@ -384,18 +429,20 @@ function useStudentPocketState(kind: PocketKind) {
     // server-side when the snackbar was shown, so the flag is stale by
     // construction (patch/refetch race) and must not swallow an
     // explicit Undo. The server re-validates on redeem regardless.
-    if (row?.redeemed && !opts?.fromUndo) return
+    if (!row || (row.redeemed && !opts?.fromUndo)) return
     inFlightRewards.current.add(rewardId)
-    redeem.mutate(rewardId)
+    redeem.mutate({ rewardId, points: opts?.confirmedCost ?? row.points, gen: generation })
   }
 
   type CancelCtx = { op: PendingOp; gen: number; rowIndex: number }
   const cancel = useMutation({
+    networkMode: 'always',
     scope,
-    mutationFn: (row: StudentBagRow) =>
-      del<{ balance: number }>(`${base}/redemptions/${row.redemption_id}`),
-    onMutate: async (row): Promise<CancelCtx> => {
-      const gen = generationRef.current
+    mutationFn: ({ row, gen }: { row: StudentBagRow; gen: number }) => {
+      if (gen !== studentSessionGeneration()) throw new Error('Session changed')
+      return submit<{ balance: number }>(`${base}/redemptions/${row.redemption_id}`, 'DELETE')
+    },
+    onMutate: async ({ row, gen }): Promise<CancelCtx> => {
       await queryClient.cancelQueries({ queryKey: bagKey })
       const live = queryClient.getQueryData<StudentProfile>(bagKey)
       const rowIndex = live ? live.bag.findIndex((r) => r.redemption_id === row.redemption_id) : -1
@@ -409,7 +456,7 @@ function useStudentPocketState(kind: PocketKind) {
       }
       return { op, gen, rowIndex }
     },
-    onSuccess: (data, row, ctx) => {
+    onSuccess: (data, { row }, ctx) => {
       if (!ctx || ctx.gen !== studentSessionGeneration()) return
       const adjusted = data.balance + remainingDelta(ctx.op.opId, ctx.gen)
       setSettle({ value: adjusted, at: Date.now(), gen: ctx.gen, seq: studentFetchSeq() })
@@ -428,16 +475,24 @@ function useStudentPocketState(kind: PocketKind) {
       )
       removeOp(ctx.op.opId)
       reconcileAfterDrain(ctx.op.opId, ctx.gen)
-      snackbar.show('Reservation cancelled · points refunded', {
+      snackbar.show('Cancelled · ' + row.points + ' points refunded', {
         label: 'Undo',
-        onAction: () => redeemReward(row.reward.reward_id, { fromUndo: true }),
+        onAction: () => {
+          if (ctx.gen !== studentSessionGeneration()) return
+          const reward = queryClient.getQueryData<StudentCatalogue>(catalogueKey)?.rewards.find(r => r.reward_id === row.reward.reward_id)
+          if (reward?.points !== row.points) {
+            snackbar.show('Check the current cost in Rewards before redeeming again.')
+            return
+          }
+          redeemReward(row.reward.reward_id, { fromUndo: true })
+        },
       })
     },
-    onError: (err, row, ctx) => {
+    onError: (err, { row }, ctx) => {
       if (!ctx || ctx.gen !== studentSessionGeneration()) return
       removeOp(ctx.op.opId)
-      if (signedIn && isStudent401(err)) {
-        expireSession(ctx.gen)
+      if (isStudent401(err)) {
+        expireSession(ctx.gen, studentLogin('bag'))
         return
       }
       // Reinsert only this op's row (where it was) and refund only its
@@ -458,24 +513,42 @@ function useStudentPocketState(kind: PocketKind) {
   })
 
   function cancelRedemption(row: StudentBagRow) {
-    cancel.mutate(row)
+    if (generation !== studentSessionGeneration() || pendingOpsRef.current.some(op => op.redemptionId === row.redemption_id)) return
+    cancel.mutate({ row, gen: generation })
   }
 
-  const identifyCallGen = useRef(0)
+  function invalidateLogin() {
+    for (const queryKey of [homeKey, qk.studentCatalogue('/student', generation), qk.studentBag('/student', generation), ['student', generation, 'course']]) {
+      // A return to Classes should not flash "Scan" after a successful check-in.
+      queryClient.removeQueries({ queryKey, type: 'inactive' })
+      void queryClient.invalidateQueries({ queryKey })
+    }
+  }
+
+  function resetScan() {
+    setSkipRestore(true)
+    identifyMutation.reset()
+    checkInMutation.reset()
+    expireStudentSession(queryClient, generation)
+  }
+
   const identifyMutation = useMutation({
-    mutationFn: (wcode: string) => {
-      identifyCallGen.current = generationRef.current
-      return post<StudentIdentity>(`${base}/identify`, { wcode })
-    },
+    networkMode: 'always',
+    mutationFn: (wcode: string) => post<StudentIdentity>(`${base}/identify`, { wcode }),
     onSuccess: (data) => {
-      if (identifyCallGen.current !== studentSessionGeneration()) return
+      if (generation !== studentSessionGeneration()) return
+      beginStudentSession(queryClient)
+      setSkipRestore(false)
       setIdentifyErrorState(null)
+      binding.current = csrfToken(base)
       setIdentified({ student: data, gen: studentSessionGeneration() })
     },
     onError: (err) => {
-      if (identifyCallGen.current !== studentSessionGeneration()) return
+      if (generation !== studentSessionGeneration()) return
       setIdentifyErrorState({
-        msg: studentProblemCopy(err, 'Could not continue. Ask your teacher for help'),
+        msg: err instanceof ProblemError && err.code === 'VALIDATION'
+          ? 'Check the six digits on your student card and try again.'
+          : studentProblemCopy(err, 'Couldn’t verify your number. Check your connection and try again.'),
         gen: studentSessionGeneration(),
       })
     },
@@ -485,14 +558,12 @@ function useStudentPocketState(kind: PocketKind) {
     identifyMutation.mutate(wcode.trim().toUpperCase())
   }
 
-  const checkInCallGen = useRef(0)
   const checkInMutation = useMutation({
-    mutationFn: () => {
-      checkInCallGen.current = generationRef.current
-      return post<PublicCheckIn>(`${base}/scan`)
-    },
+    networkMode: 'always',
+    mutationFn: () => submit<PublicCheckIn>(`${base}/scan`),
     onSuccess: (data) => {
-      if (checkInCallGen.current !== studentSessionGeneration()) return
+      if (generation !== studentSessionGeneration()) return
+      invalidateLogin()
       setCheckInErrorState(null)
       setLastResultState({ data, gen: studentSessionGeneration() })
       if (data.points) {
@@ -502,9 +573,9 @@ function useStudentPocketState(kind: PocketKind) {
       void queryClient.invalidateQueries({ queryKey: catalogueKey })
     },
     onError: (err) => {
-      if (checkInCallGen.current !== studentSessionGeneration()) return
+      if (generation !== studentSessionGeneration()) return
       setCheckInErrorState({
-        msg: studentProblemCopy(err, 'Could not continue. Try again'),
+        msg: studentProblemCopy(err, 'Couldn’t confirm attendance. Check your connection. It’s safe to try again.'),
         gen: studentSessionGeneration(),
       })
     },
@@ -581,19 +652,26 @@ function useStudentPocketState(kind: PocketKind) {
     return best
   })()
 
-  const you = bag.data?.you
+  const profile = bag.data
+  const you = profile?.you
   const lastResult = lastResultState && lastResultState.gen === generation ? lastResultState.data : null
   const scan = {
     info,
     student,
+    you,
+    reset: resetScan,
+    restoring: !skipRestore && bag.isPending,
+    failureCode: [identifyMutation.error, checkInMutation.error].find(e => e instanceof ProblemError)?.code,
     checkedIn: lastResult !== null || you?.checked_in === true,
-    earned: lastResult?.points?.awarded ?? you?.points_earned ?? 0,
-    already: (lastResult?.already ?? false) || (you?.checked_in ?? false),
+    earned: lastResult && !lastResult.already ? lastResult.points?.awarded ?? 0 : you?.points_earned ?? 0,
+    already: lastResult?.already ?? !!you?.checked_in,
     lastResult,
     identify: identifyStudent,
     identifyPending: identifyMutation.isPending,
     identifyError: identifyErrorState && identifyErrorState.gen === generation ? identifyErrorState.msg : null,
-    checkIn: () => checkInMutation.mutate(),
+    checkIn: () => {
+      if (generation === studentSessionGeneration() && !checkInMutation.isPending) checkInMutation.mutate()
+    },
     checkInPending: checkInMutation.isPending,
     checkInError: checkInErrorState && checkInErrorState.gen === generation ? checkInErrorState.msg : null,
   }
@@ -602,7 +680,17 @@ function useStudentPocketState(kind: PocketKind) {
   // so Home can say "2 classes to X" and segment progress by class.
   const perClassPoints = catalogue.data?.per_class_points ?? 0
 
+  const identity = student ?? bag.data?.student ?? home.data?.student
+  const mismatch = !!identity && [bag.data?.student.student_id, catalogue.data?.student_id, home.data?.student.student_id]
+    .some(id => id && id !== identity.student_id)
+  useEffect(() => {
+    if (mismatch && !replaced) expireSession(generation)
+  }, [mismatch, replaced, expireSession, generation])
+
   return {
+    mismatch: mismatch || replaced,
+    sessionChanged,
+    identity,
     catalogue,
     bag,
     home,
@@ -615,8 +703,8 @@ function useStudentPocketState(kind: PocketKind) {
     cancelRedemption,
     pendingRedeemIds,
     pendingCancelIds,
-    lastRedeemedRewardId: lastRedeemed && lastRedeemed.gen === generation ? lastRedeemed.rewardId : undefined,
     signedIn,
+    fullLogin: signedIn || profile?.signed_in === true,
     scan,
     registerHome,
     unregisterHome,
@@ -632,6 +720,7 @@ const PocketContext = createContext<StudentPocket | null>(null)
 // it consumes the same instance through useStudentPocket.
 export function StudentPocketProvider({ kind, children }: { kind: PocketKind; children: ReactNode }) {
   const value = useStudentPocketState(kind)
+  if (value.mismatch) return <p role="status">Checking student session…</p>
   return <PocketContext.Provider value={value}>{children}</PocketContext.Provider>
 }
 
@@ -659,6 +748,7 @@ export function useStudentHomeInterest() {
 // Generation-scoped like every signed-in read, and a 401 here takes the
 // same unified expiry path as Home/Bag/Rewards (deep links included).
 export function useStudentCourseDetail(courseId: number) {
+  const location = useLocation()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [generation, setGeneration] = useState(studentSessionGeneration)
@@ -672,15 +762,16 @@ export function useStudentCourseDetail(courseId: number) {
     queryKey,
     queryFn: () => trackedStudentFetch(queryKey, () => api<StudentCourseDetail>(`/student/courses/${courseId}`)),
     enabled: courseId > 0 && !expiredHere,
+    networkMode: 'always',
     retry: false,
   })
   const detailError = detail.error
   useEffect(() => {
     if (isStudent401(detailError) && expireStudentSession(queryClient, generation)) {
       setExpiredHere(true)
-      navigate('/student/login', { replace: true })
+      navigate(resumeStudent(location), { replace: true, state: { studentExpired: true } })
     }
-  }, [detailError, generation, queryClient, navigate])
+  }, [detailError, generation, queryClient, navigate, location])
   return detail
 }
 

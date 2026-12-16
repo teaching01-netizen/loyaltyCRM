@@ -47,6 +47,7 @@ type attendanceRepo interface {
 	InsertRotation(ctx context.Context, sessionID int64, rotation int16, expiresAt time.Time, actorID uuid.UUID) error
 	// Transactional session transitions (finding 08): the room locks the
 	// session row, then stamps status/rotations inside the same tx.
+	ShareSession(ctx context.Context, q store.Querier, sessionID int64) (store.SessionLock, error)
 	LockSession(ctx context.Context, q store.Querier, sessionID int64) (store.SessionLock, error)
 	SetSessionStatusQ(ctx context.Context, q store.Querier, id int64, status domain.SessionStatus, actorID any) error
 	CurrentRotationQ(ctx context.Context, q store.Querier, sessionID int64) (int16, error)

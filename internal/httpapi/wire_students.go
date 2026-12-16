@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/warwick/checkin/internal/domain"
+	"github.com/warwick/checkin/internal/service"
 )
 
 // --- Students -------------------------------------------------------------
@@ -19,9 +20,10 @@ type studentResponse struct {
 	Nickname    string    `json:"nickname,omitempty"`
 	School      string    `json:"school,omitempty"`
 	AvatarURL   string    `json:"avatar_url,omitempty"`
-	// Phones ride the admin shape because the edit form round-trips them:
-	// a field the form sends back blank is a field the update erases, and
-	// the phone is half of the student's login.
+	// Phones are masked at rest-display (SEC-002): even PermStudent
+	// consumers see only the last four digits. The admin edit form leaves
+	// the field blank to keep the current number; a typed number replaces
+	// it (and revokes the student's sessions server-side).
 	Phone       string     `json:"phone,omitempty"`
 	ParentPhone string     `json:"parent_phone,omitempty"`
 	IsActive    bool       `json:"is_active"`
@@ -29,7 +31,17 @@ type studentResponse struct {
 	Balance     int32      `json:"balance"`
 }
 
-func toStudent(s domain.Student) studentResponse {
+// toStudentRedacted is the field-level gate (SEC-001): the same row with
+// the login-credential phones stripped. The full shape stays for
+// PermStudent editors, whose form round-trips the phones.
+func toStudentRedacted(s domain.Student) studentResponse {
+	out := toStudent(s, nil)
+	out.Phone = ""
+	out.ParentPhone = ""
+	return out
+}
+
+func toStudent(s domain.Student, crypto *service.PhoneCrypto) studentResponse {
 	return studentResponse{
 		StudentID:   s.ID,
 		WCode:       s.WCode,
@@ -39,8 +51,8 @@ func toStudent(s domain.Student) studentResponse {
 		Nickname:    s.Nickname,
 		School:      s.School,
 		AvatarURL:   s.AvatarURL,
-		Phone:       s.Phone,
-		ParentPhone: s.ParentPhone,
+		Phone:       crypto.Mask(s.PhoneEnc),
+		ParentPhone: crypto.Mask(s.ParentPhoneEnc),
 		IsActive:    s.IsActive,
 		ExpiresAt:   s.ExpiresAt,
 		Balance:     s.Balance,

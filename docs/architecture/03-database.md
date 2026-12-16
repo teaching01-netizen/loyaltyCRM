@@ -14,15 +14,15 @@ PostgreSQL 16+. Read [README.md](README.md) first, then [02-backend.md](02-backe
 ## 2. Entity map
 
 ```
-users ──< sessions (auth)
+users ──< auth_sessions
   │
   ├──< audit_log
   │
   └── actor on ──< points_ledger >── students
                                     │
-courses ──< sessions(attendance) ───┤
+courses ──< attendance_sessions ────┤
    │            │                   │
-   │            ├──< qr_tokens      │
+   │            ├──< qr_rotations   │
    │            └──< checkins >─────┘
    │
    ├──< enrollments >── students
@@ -30,7 +30,8 @@ courses ──< sessions(attendance) ───┤
 
 students ──< point_balances (1:1)
          └──< redemptions >── rewards
-         └──< absence_notes >── sessions
+         └──< absence_notes >── attendance_sessions
+roles ──< users
 ```
 
 Note the naming collision to avoid: Warwick calls a class meeting a "campaign" (`dCampaingID`) and the admin also calls a class an "attendance". Here, **`attendance_sessions`** is the class meeting, and **`campaigns`** is a point rule. The two are linked by `attendance_sessions.campaign_id`. One name, one meaning, everywhere.
@@ -42,17 +43,26 @@ Note the naming collision to avoid: Warwick calls a class meeting a "campaign" (
 ```sql
 create extension if not exists pgcrypto;
 
+create table roles (
+  id          bigserial primary key,
+  name        text not null unique,
+  permissions text[] not null default '{}',
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+
 create table users (
   id             uuid primary key default gen_random_uuid(),
   email          citext not null unique,
   full_name      text   not null,
   password_hash  text   not null,                 -- argon2id PHC string
-  role           text   not null check (role in ('admin','teacher','tester')),
+  role_id        bigint not null references roles(id),
   is_active      boolean not null default true,
   created_at     timestamptz not null default now(),
   created_by     uuid references users(id),
   updated_at     timestamptz not null default now(),
-  updated_by     uuid references users(id)
+  updated_by     uuid references users(id),
+  must_change_password boolean not null default false
 );
 
 create table auth_sessions (
@@ -89,8 +99,13 @@ create table students (
   nickname       text,
   full_name      text generated always as (first_name_en || ' ' || last_name_en) stored,
   school         text,
-  phone          text check (phone is null or phone ~ '^[0-9]{10}$'),
-  parent_phone   text check (parent_phone is null or parent_phone ~ '^[0-9]{10}$'),
+  -- Phone material at rest (migrations 0023/0024): plaintext columns are
+  -- dropped. Keyed hashes verify a login by recomputation; encrypted copies
+  -- exist for admin masking and bundle export.
+  phone_hash        text,
+  parent_phone_hash text,
+  phone_enc         text,
+  parent_phone_enc  text,
   avatar_url     text,
   is_active      boolean not null default true,
   terminated_at  timestamptz,
@@ -185,13 +200,17 @@ create table checkins (
   session_id bigint not null references attendance_sessions(id) on delete cascade,
   student_id uuid   not null references students(id),
   checked_in_at timestamptz not null default now(),
-  source     text not null default 'qr' check (source in ('qr','manual','import')),
-  qr_rotation smallint,                            -- which rotation the token carried
+  source     text not null default 'qr' check (source in ('qr','manual','import','login')),
+  qr_rotation smallint,                            -- which rotation the token carried; null for login
   actor_id   uuid references users(id),            -- set for manual corrections only
   note       text,                                 -- required for manual
   unique (session_id, student_id)
 );
 create index on checkins (student_id);
+
+-- A manual entry names its author and its reason:
+-- manual_checkin_needs_note: source <> 'manual' or length(btrim(note)) >= 3
+-- manual_checkin_needs_actor: source <> 'manual' or actor_id is not null
 ```
 
 The unique constraint is the idempotency guarantee for check-in. `ON CONFLICT DO NOTHING` in the service turns a duplicate scan into a no-op instead of an error.
@@ -218,7 +237,7 @@ create table qr_rotations (
 );
 ```
 
-The token itself is stateless (HMAC), so this table exists for two reasons: to know which rotation is current, and to make a superseded token rejectable even inside its own TTL. Rows older than a day are deleted by a maintenance command.
+The token itself is stateless (HMAC), so this table exists for two reasons: to know which rotation is current, and to make a superseded token rejectable even inside its own TTL. Rows are tiny (one per rotation per class) and are replaced on reopen/restart; no scheduled prune exists yet (listed in the review follow-ups: prune rows of non-live sessions older than a day).
 
 ### 3.7 Points
 
@@ -232,6 +251,8 @@ create table points_ledger (
   course_id     bigint references courses(id),
   session_id    bigint references attendance_sessions(id),
   reward_id     bigint,                            -- FK added after rewards
+  redemption_id bigint references redemptions(id), -- the redemption a spend/refund backs (migration 0008)
+  campaign_limit integer check (campaign_limit is null or campaign_limit > 0), -- limit in force (0006)
   description   text not null,
   corrects_entry_id bigint references points_ledger(id),
   actor_id      uuid references users(id),
@@ -244,9 +265,10 @@ create table points_ledger (
   ),
   check (corrects_entry_id is null or corrects_entry_id <> id)
 );
-create index on points_ledger (student_id, created_at desc);
+create index on points_ledger (student_id, created_at desc, id desc);
 create index on points_ledger (session_id) where session_id is not null;
 create index on points_ledger (corrects_entry_id) where corrects_entry_id is not null;
+create index on points_ledger (created_at desc, id desc); -- global movement page
 
 create table point_balances (
   student_id uuid primary key references students(id) on delete cascade,
@@ -258,14 +280,15 @@ create table point_balances (
 Append-only, enforced:
 
 ```sql
-create or replace function forbid_mutation() returns trigger language plpgsql as $$
+create or replace function forbid_ledger_mutation() returns trigger language plpgsql as $$
 begin
-  raise exception 'points_ledger is append-only; use a correction row';
+  raise exception 'points_ledger is append-only; write a correction row instead'
+    using errcode = 'restrict_violation';
 end $$;
 
 create trigger points_ledger_immutable
   before update or delete on points_ledger
-  for each row execute function forbid_mutation();
+  for each row execute function forbid_ledger_mutation();
 ```
 
 The `balance >= 0` check is the database refusing to let a bug spend points that are not there. The service also checks it, and the constraint is what makes the service's check trustworthy.
@@ -273,12 +296,12 @@ The `balance >= 0` check is the database refusing to let a bug spend points that
 The partial uniqueness that prevents a double award from a campaign limit of one:
 
 ```sql
-create unique index one_award_per_campaign_once
+create unique index points_ledger_one_per_campaign
   on points_ledger (student_id, campaign_id)
-  where origin = 'campaign' and corrects_entry_id is null;
+  where origin = 'campaign' and corrects_entry_id is null and campaign_limit = 1;
 ```
 
-When `limit_per_student = 1`, the service relies on this index; a concurrent double award fails the second insert instead of racing a `SELECT COUNT`. For limits greater than one, the row lock in the service is the guard, because a partial index cannot count.
+When `limit_per_student = 1`, the service relies on this index (each campaign award carries the limit that was in force on its row); a concurrent double award fails the second insert instead of racing a `SELECT COUNT`. For limits greater than one, the row lock in the service is the guard, because a partial index cannot count.
 
 ### 3.8 Rewards and redemption
 
@@ -355,44 +378,23 @@ create index on audit_log (actor_id, at desc);
 
 ### 4.1 The roster, in one round trip
 
-This is the screen. One query, no N+1, no client-side joining.
+This is the screen. One query, no N+1, no client-side joining. It returns each enrolled active student with their balance, check-in row and the two eligibility counts (class-origin points in this session, automatic campaign awards in this session), all filtered the way the award path counts them (`corrects_entry_id is null`).
+
+There is deliberately **no `can_award` column in SQL**: an earlier draft computed one here, and it drifted from the award path. The query answers what happened, and `service.Eligibility` (over `domain.EvaluateAward`) turns it into `CanAward` with the same rule the write path enforces — session status, the two caps, whether the student checked in (required for a closed class), and whether the student's account is active and unexpired. `TestRosterAndAwardAgreeOnEligibility` pins the agreement across the full matrix.
 
 ```sql
--- name: Roster :many
-select
-  s.id                                            as student_id,
-  s.wcode,
-  s.full_name,
-  s.nickname,
-  s.school,
-  s.avatar_url,
-  (c.id is not null)                              as checked_in,
-  c.source                                        as checkin_source,
-  coalesce(p.awarded, 0)                          as points_awarded,
-  coalesce(cam.points, 0)                         as campaign_points,
-  case
-    when c.id is not null and (
-      course.limit_participation_points is null
-      or coalesce(p.awarded, 0) < course.limit_participation_points
-    ) then true
-    else false
-  end                                             as can_award
-from enrollments e
-join students s        on s.id = e.student_id
-join attendance_sessions sess on sess.id = $1
-join courses course    on course.id = sess.course_id
-left join checkins c   on c.session_id = sess.id and c.student_id = s.id
-left join campaigns cam on cam.id = sess.campaign_id
-left join lateral (
-  select sum(l.points)::int as awarded
-  from points_ledger l
-  where l.student_id = s.id and l.session_id = sess.id and l.origin = 'class'
-) p on true
-where e.course_id = sess.course_id
-order by s.full_name;
-```
+-- The counts both surfaces share (roster lateral joins):
+select coalesce(sum(l.points), 0)::int
+from points_ledger l
+where l.student_id = s.id and l.session_id = sess.id and l.origin = 'class'
+  and l.corrects_entry_id is null;          -- corrected awards still count
 
-`can_award` is computed by the database because it is the same rule the service enforces. Two implementations of a rule is a bug waiting; here the SQL is the display and `AssertAwardAllowed` is the enforcement, and they read the same columns.
+select count(*)::int
+from points_ledger l
+where l.student_id = s.id and l.campaign_id = sess.campaign_id
+  and l.session_id = sess.id and l.actor_id is null
+  and l.corrects_entry_id is null;          -- the scan's automatic award
+```
 
 ### 4.2 The ledger, month-scoped
 
@@ -435,7 +437,7 @@ This query must return zero rows. It is the assertion that the cache equals the 
 | `checkins (session_id, student_id)` unique | Idempotent check-in, and the roster's left join |
 | `points_ledger (student_id, created_at desc)` | The ledger screen |
 | `points_ledger (session_id)` partial | The roster's lateral sum |
-| `one_award_per_campaign_once` partial unique | The limit-of-one rule, enforced by the database |
+| `points_ledger_one_per_campaign` partial unique | The limit-of-one rule, enforced by the database |
 | `redemptions (status, created_at)` | The queue, oldest first |
 
 No index on `students.full_name` with a btree: it would only serve an exact match nobody performs.
@@ -445,7 +447,7 @@ No index on `students.full_name` with a btree: it would only serve an exact matc
 - `golang-migrate`, files embedded in the binary, numbered `0001_init.up.sql` upward. Every migration has a real `down`.
 - Migrations run in the release step: `cmd/migrate up`. Never on boot.
 - A migration that adds a column does it in two steps across two releases (nullable, backfill, then `NOT NULL`) so a rolling deploy never sees a missing value.
-- `cmd/seed` imports a Warwick export through one adapter interface. It is idempotent by W-code and by `(course, seq)`, so it can be re-run. It writes no points; a migrated balance is a single `adjustment` ledger row with a description naming the import.
+- `cmd/seed` creates the staff bootstrap accounts (with generated must-change passwords when none are configured) and, in dev only, a demo term with demo students, courses and campaigns. It is idempotent by email and by the demo term's keys. It writes no points.
 
 ## 7. Backup and recovery
 

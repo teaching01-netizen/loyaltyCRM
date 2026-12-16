@@ -105,7 +105,9 @@ func newRaceFixture(t *testing.T, pool *pgxpool.Pool, campaignLimit *int32) race
 		courseID:   courseID,
 		campaignID: campaignID,
 		studentID:  studentID,
-		actor:      domain.User{ID: actorID, FullName: "Race Teacher", IsActive: true},
+		// Administrator-role actor (SEC-001): classroom services require
+		// class_attendance, which this role grants.
+		actor: domain.User{ID: actorID, FullName: "Race Teacher", IsActive: true, Role: domain.Role{Name: "Administrator", Permissions: domain.AllPermissions}},
 	}
 }
 
@@ -115,7 +117,7 @@ func newRaceAttendance(pool *pgxpool.Pool) *Attendance {
 	gen := qr.New([]byte("test-secret-test-secret-test-secret"), 45*time.Second)
 	hub := realtime.NewHub()
 	capability := NewCapability(db.Students(), db.StudentSessions(), db.Courses(), gen, db.Attendance(),
-		30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, time.Now)
+		30*time.Minute, 30*24*time.Hour, 365*24*time.Hour, time.Hour, time.Now, TestPhoneCrypto())
 	return NewAttendance(db, db.Courses(), db.Students(), db.Attendance(), testEligibility(db), hub, HubPublisher(hub), gen, 5, 480, testLedger(db, HubPublisher(hub)), capability)
 }
 

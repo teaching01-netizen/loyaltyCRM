@@ -87,6 +87,17 @@ func TestHandleBulkAdjustImport(t *testing.T) {
 	}
 }
 
+func TestPreviewDoesNotAdjust(t *testing.T) {
+	fake := &filterPointsSvc{}
+	req := bulkImportRequest(t, [][]string{{"W-code"}, {"W000001"}})
+	req.URL.RawQuery = "preview=1"
+	rec := httptest.NewRecorder()
+	filterTestServer(t, fake).handleBulkAdjustImport(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "W000001") || !strings.Contains(rec.Body.String(), `"digest"`) || fake.bulkPresetID != 0 {
+		t.Fatal(rec.Body.String())
+	}
+}
+
 func TestHandleBulkAdjustImportEmptyFile(t *testing.T) {
 	srv := filterTestServer(t, &filterPointsSvc{})
 	rec := httptest.NewRecorder()
@@ -113,5 +124,31 @@ func TestHandleAdjustmentImportTemplate(t *testing.T) {
 	}
 	if len(rows) != 1 || len(rows[0]) != 1 || rows[0][0] != "W-code" {
 		t.Fatalf("template rows = %v, want [[W-code]]", rows)
+	}
+}
+
+func TestPreviewRequiresTemplateBeforeWriting(t *testing.T) {
+	for _, tc := range []struct {
+		header []string
+		status int
+		text   string
+	}{
+		{[]string{"wcode"}, 422, "first_name, last_name"},
+		{[]string{"WCode", "First name", "Last Name"}, 200, "W000001"},
+	} {
+		req := bulkImportRequest(t, [][]string{tc.header, {"W000001", "Ada", "Test"}})
+		req.URL.RawQuery = "preview=1"
+		rec := httptest.NewRecorder()
+		(&Server{}).handleImportStudents(rec, req)
+		if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.text) {
+			t.Fatal(rec.Code, rec.Body.String())
+		}
+	}
+	req := bulkImportRequest(t, [][]string{{"W-code"}})
+	req.URL.RawQuery = "preview=1"
+	rec := httptest.NewRecorder()
+	(&Server{}).handleBulkAdjustImport(rec, req)
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "No student codes") {
+		t.Fatal(rec.Code, rec.Body.String())
 	}
 }

@@ -4,7 +4,9 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"net/url"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +20,7 @@ type Config struct {
 	Addr            string
 	DatabaseURL     string `json:"-"`
 	QRSecret        []byte `json:"-"`
+	CheckInOrigin   string
 	QRTTL           time.Duration
 	QRRotations     int
 	TrustProxy      bool
@@ -50,6 +53,11 @@ type Config struct {
 	MediaWorkers   int
 	CacheTTLHours  int
 	MediaBaseURL   string
+	// MediaScanCmd is the antivirus scanner command for uploads (SEC-006
+	// cycle / V5.4.3): invoked with the temp file path as its final
+	// argument, exit 0 = clean, exit 1 = infected. Required outside dev
+	// (fail-closed boot), optional in dev where uploads skip scanning.
+	MediaScanCmd string
 	// FullSyncTargetDatabaseURL is the empty database a full-sync rebuild
 	// loads into. Never serialized (json:"-"), never logged: it carries
 	// credentials. Empty disables the rebuild (503).
@@ -92,9 +100,18 @@ func Load() (*Config, error) {
 		OldSitePassword:           os.Getenv("OLD_SITE_PASSWORD"),
 		DataDir:                   getEnv("DATA_DIR", "./migration-lake"),
 		MediaBaseURL:              strings.TrimRight(getEnv("MIGRATION_MEDIA_BASE_URL", "https://warwick-content.humantix.cloud/Images/"), "/") + "/",
+		MediaScanCmd:              strings.TrimSpace(os.Getenv("MEDIA_SCAN_CMD")),
 		FullSyncTargetDatabaseURL: strings.TrimSpace(os.Getenv("FULL_SYNC_TARGET_DATABASE_URL")),
 	}
 
+	c.CheckInOrigin = strings.TrimRight(strings.TrimSpace(os.Getenv("CHECKIN_PUBLIC_ORIGIN")), "/")
+	if c.CheckInOrigin != "" {
+		u, err := url.Parse(c.CheckInOrigin)
+		if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Scheme != "https" && !(env == "dev" && u.Scheme == "http")) {
+			return nil, fmt.Errorf("config: CHECKIN_PUBLIC_ORIGIN must be an HTTPS origin without a path")
+		}
+		c.CheckInOrigin = u.Scheme + "://" + u.Host
+	}
 	if c.DatabaseURL == "" {
 		return nil, fmt.Errorf("config: DATABASE_URL is required")
 	}
@@ -111,8 +128,11 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if ttlSeconds < 10 || ttlSeconds > 600 {
-		return nil, fmt.Errorf("config: QR_TTL_SECONDS must be between 10 and 600, got %d", ttlSeconds)
+	// Ceiling is a security bound, not a tuning range (SEC-009): with
+	// current-or-previous rotation acceptance the replay window is
+	// ~2xTTL+10s grace, so 120s caps it near four minutes.
+	if ttlSeconds < 10 || ttlSeconds > 120 {
+		return nil, fmt.Errorf("config: QR_TTL_SECONDS must be between 10 and 120, got %d", ttlSeconds)
 	}
 	c.QRTTL = time.Duration(ttlSeconds) * time.Second
 
@@ -144,6 +164,38 @@ func Load() (*Config, error) {
 	}
 	if c.CacheTTLHours, err = rangedInt("MIGRATION_CACHE_TTL_HOURS", 24, 1, 720); err != nil {
 		return nil, err
+	}
+
+	// SEC-010: legacy bases carry credentials and fetch code, so outside dev
+	// they must be HTTPS (mirrors CHECKIN_PUBLIC_ORIGIN strictness). An
+	// empty OldSiteBaseURL disables sync and stays allowed.
+	for _, base := range []struct{ name, value string }{
+		{"OLD_SITE_BASE_URL", c.OldSiteBaseURL},
+		{"MIGRATION_MEDIA_BASE_URL", c.MediaBaseURL},
+	} {
+		if base.value == "" || env == envDev {
+			continue
+		}
+		u, perr := url.Parse(base.value)
+		if perr != nil || u.Scheme != "https" || u.Hostname() == "" {
+			return nil, fmt.Errorf("config: %s must be an HTTPS URL outside dev, got %q", base.name, base.value)
+		}
+	}
+
+	// SEC-006/V5.4.3: uploads are scanned before storage. Outside dev the
+	// scanner command is required at boot (fail-closed): shipping without
+	// one would silently disable the control. Dev may omit it.
+	if env != envDev {
+		if c.MediaScanCmd == "" {
+			return nil, fmt.Errorf("config: MEDIA_SCAN_CMD is required outside dev (antivirus scanner for uploads, e.g. clamdscan); install clamav and set MEDIA_SCAN_CMD=clamdscan")
+		}
+		parts := strings.Fields(c.MediaScanCmd)
+		if len(parts) == 0 {
+			return nil, fmt.Errorf("config: MEDIA_SCAN_CMD is empty")
+		}
+		if _, perr := exec.LookPath(parts[0]); perr != nil {
+			return nil, fmt.Errorf("config: MEDIA_SCAN_CMD binary %q not found: %w", parts[0], perr)
+		}
 	}
 
 	c.BangkokLocation, err = time.LoadLocation("Asia/Bangkok")

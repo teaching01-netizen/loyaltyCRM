@@ -6,9 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,6 +23,45 @@ import (
 	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
 )
+
+// mediaScannerFromCmd builds the upload antivirus scanner (SEC-006/
+// V5.4.3) from MEDIA_SCAN_CMD: the command (e.g. clamdscan) receives a
+// 0600 temp file path as its final argument; exit 0 = clean, exit 1 =
+// infected, anything else is a scanner failure (fail-closed upstream).
+// An empty command returns nil (dev only — config requires it outside dev).
+func mediaScannerFromCmd(cmdline string) service.MediaScanner {
+	parts := strings.Fields(strings.TrimSpace(cmdline))
+	if len(parts) == 0 {
+		return nil
+	}
+	return func(ctx context.Context, data []byte) (bool, error) {
+		f, err := os.CreateTemp("", "checkin-upload-*")
+		if err != nil {
+			return false, err
+		}
+		path := f.Name()
+		defer os.Remove(path)
+		if _, err := f.Write(data); err != nil {
+			f.Close()
+			return false, err
+		}
+		if err := f.Close(); err != nil {
+			return false, err
+		}
+		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, parts[0], append(parts[1:], path)...)
+		err = cmd.Run()
+		if err == nil {
+			return false, nil
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return true, nil
+		}
+		return false, fmt.Errorf("media scan: %w", err)
+	}
+}
 
 func main() {
 	if err := run(); err != nil {
@@ -102,13 +142,17 @@ func run() error {
 	ledger := service.NewLedger(db, db.Points(), db.Attendance(), db.Courses(), db.Rewards(), db.Admin(), db.Students(), db.Attendance(), eligibility, service.HubPublisher(hub))
 	// One Capability module for the whole process: every student door proves
 	// identity through it, so resolution, renewal and revocation cannot drift
-	// between routes. A scan is a fixed 30-minute capability. A login is
-	// remembered on the phone: 180 days of idle time, renewed on use once an
-	// hour at most, capped at five years.
+	// between routes. A scan is a fixed 30-minute capability, never sliding.
+	// A login is remembered on the phone (owner-approved SEC-002 posture,
+	// recorded in README): 30 days idle, 365 days absolute, at most five
+	// concurrent devices (evict-oldest). Phone verification recomputes a
+	// keyed hash; the reversible copy exists only for admin masking and
+	// bundle export, both from the same crypto instance.
+	phones := service.NewPhoneCrypto(cfg.QRSecret)
 	capability := service.NewCapability(db.Students(), db.StudentSessions(), db.Courses(), gen, db.Attendance(),
-		30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, time.Now)
+		30*time.Minute, 30*24*time.Hour, 365*24*time.Hour, time.Hour, time.Now, phones)
 	attend := service.NewAttendance(db, db.Courses(), db.Students(), db.Attendance(), eligibility, hub, service.HubPublisher(hub), gen, cfg.QRRotations, 480, ledger, capability)
-	adminSvc := service.NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), ledger)
+	adminSvc := service.NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), ledger, phones)
 
 	pointsSvc := service.NewPoints(db, db.Points(), db.Presets(), db.Students(), cfg.BangkokLocation, ledger)
 
@@ -117,7 +161,7 @@ func run() error {
 		Log:           log,
 		DB:            db,
 		Started:       started,
-		Auth:          service.NewAuth(db.Users(), cfg.SessionIdleTTL, cfg.SessionMaxTTL),
+		Auth:          service.NewAuth(db.Users(), db, cfg.SessionIdleTTL, cfg.SessionMaxTTL),
 		Room:          attend.Room,
 		CheckIn:       attend.CheckIn,
 		Absences:      attend.Absences,
@@ -132,7 +176,7 @@ func run() error {
 		Capability:    capability,
 		Ledger:        ledger,
 		Audit:         service.NewAudit(db.Audit()),
-		Media:         service.NewMediaService(db.MediaStore()),
+		Media:         service.NewMediaService(db.MediaStore(), mediaScannerFromCmd(cfg.MediaScanCmd)),
 		Importer:      service.NewImporter(db, db.Students(), db.Imports(), adminSvc, ledger),
 		Migration: legacy.New(db, service.MigrationConfig{
 			OldSiteBaseURL: cfg.OldSiteBaseURL, OldSiteUsername: cfg.OldSiteUsername,
@@ -140,8 +184,9 @@ func run() error {
 			HarvestWorkers: cfg.HarvestWorkers, HarvestRPS: cfg.HarvestRPS,
 			MediaWorkers: cfg.MediaWorkers, CacheTTLHours: cfg.CacheTTLHours,
 			MediaBaseURL: cfg.MediaBaseURL, FullSyncTargetDatabaseURL: cfg.FullSyncTargetDatabaseURL,
-		}, slog.Default()),
-		Hub: hub,
+		}, slog.Default(), phones),
+		Hub:         hub,
+		PhoneCrypto: phones,
 	}
 
 	httpServer := &http.Server{
@@ -159,11 +204,10 @@ func run() error {
 		// ctx-bounded at 30s by their route deadline, so this only
 		// bounds slow uploads.
 		ReadTimeout: 150 * time.Second,
-		// A room screen holds an SSE stream open, so the write timeout must not
-		// cut it. Handlers that need one set it themselves.
-		WriteTimeout: 0,
+		// Streams renew this deadline on each write. Keep request contexts
+		// independent of the shutdown signal so in-flight work can drain.
+		WriteTimeout: 150 * time.Second,
 		IdleTimeout:  120 * time.Second,
-		BaseContext:  func(net.Listener) context.Context { return ctx },
 	}
 
 	errCh := make(chan error, 1)
@@ -220,6 +264,7 @@ func run() error {
 	defer cancel()
 
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		_ = httpServer.Close() // Cancel remaining requests before closing the pool.
 		return fmt.Errorf("shutdown: %w", err)
 	}
 	log.Info("stopped")

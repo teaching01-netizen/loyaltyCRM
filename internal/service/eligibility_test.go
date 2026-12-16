@@ -42,7 +42,7 @@ func TestRosterManualAwardIgnoresCampaignLimit(t *testing.T) {
 		t.Fatalf("a student with no campaign award must be eligible: %+v", row)
 	}
 
-	if _, err := raceLedger(pool).AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor); err != nil {
+	if _, err := raceLedger(pool).AwardScan(ctx, fx.sessionID, fx.studentID); err != nil {
 		t.Fatalf("first award: %v", err)
 	}
 
@@ -127,7 +127,7 @@ func TestEligibilityModuleAgreesWithRoster(t *testing.T) {
 		if err != nil {
 			t.Fatalf("counts: %v", err)
 		}
-		decision := elig.DecideManualClassAward(session, thisSession, fromCampaign, 1)
+		decision := elig.DecideManualClassAward(session, thisSession, fromCampaign, 1, false, false)
 		room, err := svc.Room.State(ctx, fx.sessionID)
 		if err != nil {
 			t.Fatalf("room: %v", err)
@@ -162,7 +162,7 @@ func TestCampaignLimitIsPerSession(t *testing.T) {
 	ctx := context.Background()
 	elig := testEligibility(store.New(pool))
 
-	if _, err := raceLedger(pool).AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor); err != nil {
+	if _, err := raceLedger(pool).AwardScan(ctx, fx.sessionID, fx.studentID); err != nil {
 		t.Fatalf("first award: %v", err)
 	}
 
@@ -182,7 +182,7 @@ func TestCampaignLimitIsPerSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("counts A: %v", err)
 	}
-	if d := elig.DecideClassAward(sessA, thisA, fromA, 10); d.Allowed || d.Code != "ALREADY_AWARDED" {
+	if d := elig.DecideClassAward(sessA, thisA, fromA, 10, false); d.Allowed || d.Code != "ALREADY_AWARDED" {
 		t.Fatalf("scan decision in exhausted session A: got %+v, want ALREADY_AWARDED", d)
 	}
 
@@ -194,7 +194,7 @@ func TestCampaignLimitIsPerSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("counts B: %v", err)
 	}
-	if d := elig.DecideClassAward(sessB, thisB, fromB, 10); !d.Allowed {
+	if d := elig.DecideClassAward(sessB, thisB, fromB, 10, false); !d.Allowed {
 		t.Fatalf("scan decision in fresh session B: got %+v, want allowed (limit resets per session)", d)
 	}
 }
@@ -210,7 +210,7 @@ func TestCorrectionDoesNotReopenEligibility(t *testing.T) {
 	ledger := testLedger(db, nil)
 	elig := testEligibility(db)
 
-	res, err := ledger.AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor)
+	res, err := ledger.AwardScan(ctx, fx.sessionID, fx.studentID)
 	if err != nil {
 		t.Fatalf("award: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestCorrectionDoesNotReopenEligibility(t *testing.T) {
 	if fromCampaign != 1 {
 		t.Fatalf("campaign count after correction: got %d, want 1", fromCampaign)
 	}
-	if decision := elig.DecideClassAward(session, thisSession, fromCampaign, 10); decision.Allowed || decision.Code != "ALREADY_AWARDED" {
+	if decision := elig.DecideClassAward(session, thisSession, fromCampaign, 10, false); decision.Allowed || decision.Code != "ALREADY_AWARDED" {
 		t.Fatalf("decision after correction: got %+v, want ALREADY_AWARDED", decision)
 	}
 

@@ -1,17 +1,14 @@
-// The teacher's QR carries the raw check-in token; a printed or shared code
-// may instead carry the full check-in page URL. Both land on the same token —
+// Current classroom codes carry a check-in URL. Older codes carry a raw token. Both land on the same token —
 // extraction is the one place that knows the difference.
 export function tokenFromQrText(text: string): string | null {
   const trimmed = text.trim()
   if (!trimmed) return null
-  const marker = '/checkin/'
-  const at = trimmed.indexOf(marker)
-  if (at >= 0) {
-    const token = trimmed.slice(at + marker.length).split(/[/?#]/)[0]
-    return token || null
-  }
-  // Raw token: one unbroken string — the issued tokens never contain
-  // whitespace or a slash (raw base64url). Anything else is not our code.
-  if (/[\s/]/.test(trimmed)) return null
-  return trimmed
+  const match = trimmed.match(/^(?:https?:\/\/[^/?#\s]+)?\/checkin\/([A-Za-z0-9_-]+)\/?(?:[?#].*)?$/i)
+  if (match) return match[1]!
+  // Current raw tokens are 42 bytes, encoded as 56 base64url characters.
+  // Keep short mixed legacy codes; reject words, links and numeric barcodes.
+  // Only the server can verify the signature, expiry and classroom.
+  if (/^[A-Za-z0-9_-]{56}$/.test(trimmed)) return trimmed
+  return /^[A-Za-z0-9_-]{7,55}$/.test(trimmed) && /[A-Za-z]/.test(trimmed) && /[0-9]/.test(trimmed)
+    ? trimmed : null
 }

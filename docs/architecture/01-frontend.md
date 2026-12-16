@@ -99,7 +99,8 @@ Optimistic updates are used in exactly two places, both because a classroom is s
 One `EventSource` per signed-in tab, opened by a provider and shared through context. Not one per screen: the room screen mounts and unmounts, and reconnecting on every mount would churn.
 
 ```ts
-// shared/realtime/useRoomStream.ts
+// as built: useRoomStream lives in web/src/routes/room.tsx and is used by
+// the room route only (the rest of the app refetches through TanStack Query)
 export function useRoomStream(sessionId: number | null) {
   const qc = useQueryClient()
   useEffect(() => {
@@ -209,18 +210,9 @@ export function PresenceMark({ state }: { state: Presence }) {
 - `prefers-reduced-motion` is handled at the token level, so no component opts out individually.
 - Every Radix primitive is used with its label props filled in. No `aria-label` invented where Radix already expects one.
 
-## 9. i18n
+## 9. Copy and formatting (as built)
 
-Typed dictionaries, not a runtime library. Two locales, `en` and `th`, in `shared/i18n/{en,th}.ts`, with the type derived from the English file so a missing Thai key is a compile error.
-
-```ts
-export const en = { room: { notYetIn: 'not yet in', award: 'Award {points} points' } } as const
-export type Dict = typeof en
-```
-
-A `t()` helper does the interpolation. Locale is a route-level decision: staff routes render `en` primary with `th` available, the student route renders `th` primary with `en` beneath. No `Intl` message compiler, no plural rules beyond one and other, because Thai has no plural forms.
-
-Dates and numbers go through `shared/lib/format`, which owns the Gregorian/Buddhist-era split and the tabular-number rendering. One module, tested.
+The original plan here was a typed `en`/`th` dictionary; the product direction changed (PRODUCT.md, docs/design/06): all surfaces are English-primary, with school data keeping whatever language the school typed. There is no i18n runtime in the tree. Server problem details carry the user-facing sentence (shown inline via `ProblemError`); the student surface maps stable error codes to its own copy in `shared/student-copy.ts`. Dates and numbers go through `shared/format.ts`, which owns the Gregorian/Buddhist-era split and tabular-number rendering.
 
 ## 10. Testing
 

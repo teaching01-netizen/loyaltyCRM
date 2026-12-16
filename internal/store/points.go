@@ -2,7 +2,12 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/google/uuid"
 
@@ -41,7 +46,6 @@ func (r *Points) AddToBalance(ctx context.Context, q Querier, studentID uuid.UUI
 	return balance, err
 }
 
-// Balance reads a student's balance.
 // EntryByID loads one ledger row, used by the correction flow.
 func (r *Points) EntryByID(ctx context.Context, q Querier, id int64) (domain.LedgerEntry, error) {
 	var e domain.LedgerEntry
@@ -108,8 +112,11 @@ func (r *Points) LedgerMonth(ctx context.Context, studentID uuid.UUID, from, to 
 		       l.reward_id, coalesce(rw.name, ''),
 		       l.description, l.corrects_entry_id,
 		       l.actor_id, coalesce(u.full_name, ''),
-		       l.created_at
-		from points_ledger l
+         l.created_at, original.created_at,
+         (select coalesce(sum(prev.points),0) from points_ledger prev where prev.student_id=$1 and prev.created_at < $2)
+           + sum(l.points) over (order by l.created_at,l.id)
+  from points_ledger l
+  left join points_ledger original on original.id = l.corrects_entry_id and original.student_id = l.student_id
 		left join campaigns cam on cam.id = l.campaign_id
 		left join courses co on co.id = l.course_id
 		left join rewards rw on rw.id = l.reward_id
@@ -124,6 +131,7 @@ func (r *Points) LedgerMonth(ctx context.Context, studentID uuid.UUID, from, to 
 
 	out := make([]domain.LedgerEntry, 0, 32)
 	for rows.Next() {
+		var originalAt *time.Time
 		var e domain.LedgerEntry
 		var origin string
 		err := rows.Scan(&e.ID, &e.StudentID, &e.Points, &origin,
@@ -133,9 +141,12 @@ func (r *Points) LedgerMonth(ctx context.Context, studentID uuid.UUID, from, to 
 			&e.RewardID, &e.RewardName,
 			&e.Description, &e.CorrectsEntryID,
 			&e.ActorID, &e.ActorName,
-			&e.CreatedAt)
+			&e.CreatedAt, &originalAt, &e.BalanceAfter)
 		if err != nil {
 			return nil, err
+		}
+		if originalAt != nil {
+			e.CorrectsMonth = originalAt.In(from.Location()).Format("2006-01")
 		}
 		e.Origin = domain.LedgerOrigin(origin)
 		out = append(out, e)
@@ -169,21 +180,92 @@ func (r *Points) AwardsInSessionFor(ctx context.Context, q Querier, sessionID in
 	return sum, count, err
 }
 
-// SessionsClosedSince is used by the maintenance command to clean rotation rows.
-
 // RebalanceAll recomputes every cached balance from the ledger, which is the
 // truth. It exists because the balance is a cache: when the two disagree, the
 // ledger wins and the cache is rebuilt, never the other way round.
+//
+// A student whose ledger sums below zero cannot be represented: the
+// point_balances check refuses a negative balance. Those students are left
+// untouched (repairing them is a human decision on the ledger itself) and
+// named in a *NegativeLedgerError after every representable balance has been
+// rebuilt, so one impossible row neither blocks the rest of the repair nor
+// hides behind a raw constraint violation.
 func (r *Points) RebalanceAll(ctx context.Context) (int, error) {
-	tag, err := r.db.Exec(ctx, `
-		update point_balances b
-		set balance = coalesce((select sum(l.points) from points_ledger l where l.student_id = b.student_id), 0),
-		    updated_at = now()
-		where b.balance <> coalesce((select sum(l.points) from points_ledger l where l.student_id = b.student_id), 0)`)
+	pool, ok := r.db.(interface {
+		Begin(context.Context) (pgx.Tx, error)
+	})
+	if !ok {
+		return 0, errors.New("balance repair requires a transaction-capable pool")
+	}
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `select student_id from point_balances order by student_id for update`); err != nil {
+		return 0, err
+	}
+
+	rows, err := tx.Query(ctx, `
+		select s.wcode
+		from point_balances b
+		join students s on s.id = b.student_id
+		join points_ledger l on l.student_id = b.student_id
+		group by s.wcode, b.student_id
+		having sum(l.points) < 0
+		order by s.wcode`)
+	if err != nil {
+		return 0, err
+	}
+	var negative []string
+	for rows.Next() {
+		var wcode string
+		if err := rows.Scan(&wcode); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		negative = append(negative, wcode)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	tag, err := tx.Exec(ctx, `
+        update point_balances b
+		set balance = coalesce((select sum(l.points) from points_ledger l where l.student_id = b.student_id), 0),
+		    updated_at = now()
+		where b.balance <> coalesce((select sum(l.points) from points_ledger l where l.student_id = b.student_id), 0)
+		  and coalesce((select sum(l.points) from points_ledger l where l.student_id = b.student_id), 0) >= 0`)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	if len(negative) > 0 {
+		return int(tag.RowsAffected()), &NegativeLedgerError{WCodes: negative}
+	}
 	return int(tag.RowsAffected()), nil
+}
+
+// NegativeLedgerError reports students whose ledger entries sum below zero:
+// the cache cannot hold a negative balance, so reconcile -fix rebuilt every
+// other balance and stopped short of inventing one for these.
+type NegativeLedgerError struct {
+	WCodes []string
+}
+
+func (e *NegativeLedgerError) Error() string {
+	const shown = 10
+	names := e.WCodes
+	suffix := ""
+	if len(names) > shown {
+		names = names[:shown]
+		suffix = fmt.Sprintf(" (and %d more)", len(e.WCodes)-shown)
+	}
+	return fmt.Sprintf("%d student(s) have a ledger sum below zero and need a correction before their balance can be rebuilt: %s%s",
+		len(e.WCodes), strings.Join(names, ", "), suffix)
 }
 
 // DriftRows lists the students whose balance disagrees with the ledger, so the
@@ -299,7 +381,9 @@ func (r *Points) Movement(ctx context.Context, f MovementFilter) ([]MovementRow,
 		  and ($7::timestamptz is null or (l.created_at, l.id) < ($7::timestamptz, $8::bigint))
 		order by l.created_at desc, l.id desc
 		limit $9`,
-		f.StudentQuery, f.CampaignID, f.CourseID, f.From, f.To, f.Adjusted, cursorCreatedAt, cursorID, f.Limit)
+		// Plan against the actual filters. A generic plan can scan every
+		// student's history even for the unfiltered first 100 movements.
+		pgx.QueryExecModeExec, f.StudentQuery, f.CampaignID, f.CourseID, f.From, f.To, f.Adjusted, cursorCreatedAt, cursorID, f.Limit)
 	if err != nil {
 		return nil, err
 	}

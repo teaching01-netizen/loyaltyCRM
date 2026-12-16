@@ -13,6 +13,7 @@ import (
 // --- Audit ----------------------------------------------------------------
 
 type auditRow struct {
+	WCode     string     `json:"wcode,omitempty"`
 	EntryID   int64      `json:"entry_id"`
 	ActorID   *uuid.UUID `json:"actor_id"`
 	ActorName string     `json:"actor_name"`
@@ -38,10 +39,10 @@ func toAudit(entries []service.AuditEntryView) auditListResponse {
 			ActorName: e.ActorName,
 			Action:    e.Action,
 			Entity:    e.Entity,
-			EntityID:  e.EntityID,
-			Before:    jsonOrNil(e.Before),
-			After:     jsonOrNil(e.After),
-			At:        e.At,
+			EntityID:  e.EntityID, WCode: e.WCode,
+			Before: jsonOrNil(e.Before),
+			After:  jsonOrNil(e.After),
+			At:     e.At,
 		})
 	}
 	if len(out) == 0 {

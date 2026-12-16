@@ -1,25 +1,99 @@
 import { useEffect, useRef, useState } from 'react'
-import { NavLink, Navigate, Outlet, ScrollRestoration, useLocation, useNavigationType } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
-import { ProblemError } from '../shared/api/client'
+import { NavLink, Navigate, Outlet, ScrollRestoration, useBlocker, useLocation, useNavigationType } from 'react-router-dom'
+import { hasDraft } from '../shared/drafts'
+import { staffDestination } from '../routes/login'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { problemDetail, ProblemError } from '../shared/api/client'
+import { BottomDialog, ConfirmDialog } from '../shared/ui/dialog'
 import { meQuery, signOutStaff } from '../shared/api/ops/session'
 import { queryGate } from '../shared/ui/async'
 import type { Permission } from '../shared/api/types'
 import { WarwickLogo, WarwickMark } from '../shared/ui/student'
 import { Button } from '../shared/ui/button'
 import { TextLink } from '../shared/ui/link'
+import { DocumentTitle } from './document-title'
 
-// The staff shell, dressed like the source Warwick admin: a charcoal
-// icon rail (70px, expands to 220px from the top-bar toggle) and a white
-// top bar with the institute mark. Content is the white page itself —
-// panels are defined by their borders, not by shadows on grey.
+// The rail appears in landscape and on larger screens. Keep its preference across rotation.
+function initialRail() {
+  try {
+    const saved = localStorage.getItem('warwick.staff.rail')
+    if (saved) return saved === 'expanded'
+  } catch { /* Storage can be unavailable in a private window. */ }
+  return true
+}
+
 export function AppShell() {
   const me = useQuery(meQuery)
   const can = (p: Permission) => me.data?.permissions.includes(p) ?? false
   const location = useLocation()
   const navigationType = useNavigationType()
+  const target = location.pathname + location.search + location.hash
+  const next = /^\/account\/password$/.test(location.pathname)
+    ? new URLSearchParams(location.search).get('next') ?? target : target
+  const required = staffPermission(location.pathname)
+  const client = useQueryClient()
+  const [expired, setExpired] = useState(false)
+  useEffect(() => {
+    const onExpiry = () => setExpired(true)
+    window.addEventListener('staff-session-ended', onExpiry)
+    return () => window.removeEventListener('staff-session-ended', onExpiry)
+  }, [])
+  const resume = useMutation({
+    mutationFn: async () => {
+      const session = await meQuery.queryFn()
+      if (!session.user_id || session.user_id !== me.data?.user_id)
+        throw new Error('Sign in with the same account to resume this draft.')
+      if (session.must_change_password)
+        throw new Error('Complete sign-in in the other tab first.')
+      return session
+    },
+    onSuccess: session => {
+      client.setQueryData(meQuery.queryKey, session)
+      setExpired(false)
+    },
+  })
+  const blocker = useBlocker(({currentLocation, nextLocation}) => {
+    if (currentLocation.pathname !== nextLocation.pathname ||
+        (currentLocation.pathname === '/points' && currentLocation.hash !== nextLocation.hash)) return hasDraft()
+    return currentLocation.search !== nextLocation.search &&
+      document.querySelector('[data-discard-on-filter="true"]') !== null
+  })
+  useEffect(() => {
+    const protect = (event: BeforeUnloadEvent) => {
+      if (!hasDraft()) return
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', protect)
+    return () => window.removeEventListener('beforeunload', protect)
+  }, [])
   const mainRef = useRef<HTMLElement>(null)
-  const [expanded, setExpanded] = useState(false)
+  const area = location.pathname.startsWith('/admin/') ? 'Administration'
+    : /^\/(courses|rooms)/.test(location.pathname) ? 'Attendance'
+    : /^\/(rewards|points)/.test(location.pathname) ? 'Points & rewards'
+    : location.pathname.startsWith('/students/') ? 'Students' : 'Staff workspace'
+  useEffect(() => {
+    function focusSearch(event: KeyboardEvent) {
+      if (event.key !== '/' || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey ||
+          event.isComposing || document.querySelector('[role="dialog"]') ||
+          document.activeElement?.closest('input,textarea,select,[contenteditable]')) return
+      const field = mainRef.current?.querySelector<HTMLInputElement>('input[type="search"]:enabled')
+      if (field?.getClientRects().length) {
+        event.preventDefault()
+        field.focus()
+        field.select()
+      }
+    }
+    document.addEventListener('keydown', focusSearch)
+    return () => document.removeEventListener('keydown', focusSearch)
+  }, [])
+  const [expanded, setExpanded] = useState(initialRail)
+  function toggleRail() {
+    setExpanded(!expanded)
+    try {
+      localStorage.setItem('warwick.staff.rail', expanded ? 'compact' : 'expanded')
+    } catch { /* Keep the in-memory preference. */ }
+  }
 
   // Push navigations land focus on the page heading, matching the student
   // shell: keyboard and screen-reader users start at the new page, not at
@@ -39,29 +113,35 @@ export function AppShell() {
   // connection is a failed load, not an ended session, and bounces a
   // signed-in teacher to the login door for a server hiccup. Other errors
   // fall through to the shell with the retry gate in the main area.
-  if (me.isError && me.error instanceof ProblemError && me.error.problem.status === 401) {
-    return <Navigate to="/login" replace />
+  if (!me.data && me.isError && me.error instanceof ProblemError && me.error.problem.status === 401) {
+    return <Navigate to={'/login?next=' + encodeURIComponent(next)} replace />
   }
 
+  if (me.data?.must_change_password) {
+    const step = staffDestination(me.data, next)
+    if (!step.startsWith(location.pathname + '?')) return <Navigate to={step} replace />
+  }
   return (
-    <div className="flex min-h-[100dvh] bg-canvas">
+    <div className="staff-ui flex min-h-[100dvh] bg-surface">
+      <DocumentTitle />
+      <a href="#staff-content" onClick={event => {
+        event.preventDefault()
+        mainRef.current?.focus()
+      }} className="sr-only focus:not-sr-only focus:fixed focus:z-50 focus:bg-surface focus:p-3">Skip to content</a>
       <ScrollRestoration />
+      {blocker.state === 'blocked' && <ConfirmDialog open title="Discard unsaved changes?"
+        description="Leaving this page will discard your unsaved changes."
+        confirmLabel="Discard and leave" onClose={blocker.reset} onConfirm={blocker.proceed} />}
       <aside
         className={[
-          'sticky top-0 hidden h-[100dvh] shrink-0 flex-col bg-rail text-white transition-[width] duration-[260ms] ease-spring md:flex',
-          expanded ? 'w-[220px]' : 'w-[70px]',
+          'sticky top-0 hidden h-[100dvh] shrink-0 flex-col overflow-hidden border-r border-line bg-canvas transition-[width] duration-150 motion-reduce:transition-none lg:flex',
+          expanded ? 'w-52 xl:w-60' : 'w-[68px]',
         ].join(' ')}
       >
-        {expanded ? (
-          <div className="px-5 pb-2 pt-4">
-            <WarwickLogo className="h-6 w-auto [filter:brightness(0)_invert(1)]" />
-          </div>
-        ) : null}
-
-        {/* Order follows the source Warwick admin: Class Attendance,
-            Courses, Campaigns, Students, Rewards, Points, Security.
-            Sign out stays last in the top bar identity block. */}
-        <nav aria-label="Main" className="mt-1 flex flex-1 flex-col overflow-y-auto">
+        <div className="flex h-16 shrink-0 items-center justify-center">
+          {expanded ? <WarwickLogo className="w-32" /> : <WarwickMark className="w-7" />}
+        </div>
+        <nav id="staff-navigation" aria-label="Main" className="flex flex-1 flex-col overflow-y-auto px-3 py-4">
           <RailItem to="/courses" expanded={expanded} label="Class Attendance" icon={<GridIcon />} />
 
           {can('course') || can('campaign') || can('student') ? (
@@ -78,92 +158,74 @@ export function AppShell() {
             </RailGroup>
           ) : null}
 
-          {can('reward') || can('redemption') ? (
-            <RailGroup label="Rewards" expanded={expanded}>
-              {can('reward') ? (
-                <RailItem to="/rewards" end expanded={expanded} label="Rewards" icon={<GiftIcon />} />
-              ) : null}
-              {can('redemption') ? (
-                <RailItem to="/rewards/redemptions" expanded={expanded} label="Redemptions" icon={<InboxIcon />} />
-              ) : null}
-            </RailGroup>
-          ) : null}
-
-          {can('point') ? (
-            <RailGroup label="Points" expanded={expanded}>
-              <RailItem to="/points" expanded={expanded} label="Movement" icon={<RuleIcon />} />
-            </RailGroup>
-          ) : null}
-
-          {can('administrator') ? (
-            <RailGroup label="Data" expanded={expanded}>
-              <RailItem to="/admin/migration" expanded={expanded} label="Migration & sync" icon={<RuleIcon />} />
+          {can('reward') || can('redemption') || can('point') ? (
+            <RailGroup label="Points & rewards" expanded={expanded}>
+              {can('reward') && <RailItem to="/rewards" end expanded={expanded} label="Rewards" icon={<GiftIcon />} />}
+              {can('redemption') && <RailItem to="/rewards/redemptions" expanded={expanded} label="Redemptions" icon={<InboxIcon />} />}
+              {can('point') && <RailItem to="/points" expanded={expanded} label="Points" icon={<LineIcon path="M3 7h18l-4-4M21 17H3l4 4" />} />}
             </RailGroup>
           ) : null}
 
           {can('role_permission') || can('administrator') ? (
-            <RailGroup label="Security" expanded={expanded}>
-              {can('role_permission') ? (
-                <RailItem to="/admin/roles" expanded={expanded} label="Roles" icon={<ShieldIcon />} />
-              ) : null}
-              {can('administrator') ? (
-                <RailItem to="/admin/audit" expanded={expanded} label="Audit" icon={<RuleIcon />} />
-              ) : null}
-              {can('administrator') ? (
-                <RailItem to="/admin/staff" expanded={expanded} label="Staff" icon={<ShieldIcon />} />
-              ) : null}
+            <RailGroup label="System" expanded={expanded}>
+              {can('administrator') && <RailItem to="/admin/staff" expanded={expanded} label="Staff" icon={<LineIcon path="M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2" />} />}
+              {can('role_permission') && <RailItem to="/admin/roles" expanded={expanded} label="Roles" icon={<ShieldIcon />} />}
+              {can('administrator') && <RailItem to="/admin/audit" expanded={expanded} label="Audit" icon={<LineIcon path="M4 4v6h6M4 10a8.5 8.5 0 1 1 .6 6M12 8v5l3 2" />} />}
+              {can('administrator') && <RailItem to="/admin/migration" expanded={expanded} label="Migration & sync" icon={<LineIcon path="M3 10a9 9 0 0 1 16-4l2 3m0-6v6h-6M21 14a9 9 0 0 1-16 4l-2-3m0 6v-6h6" />} />}
             </RailGroup>
           ) : null}
         </nav>
 
-        <p className={['py-3 text-[11px] text-white/40', expanded ? 'px-5' : 'text-center'].join(' ')}>
-          V 1.0.0
-        </p>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
         <MobileBar can={can} signedIn={me.data !== undefined} />
 
-        <header className="sticky top-0 z-header hidden h-[54px] items-center gap-4 border-b border-line bg-surface px-5 md:flex">
+        <header className="sticky top-0 z-header hidden h-16 items-center gap-4 border-b border-line bg-surface px-5 lg:flex">
           <button
             type="button"
             aria-expanded={expanded}
             aria-label={expanded ? 'Collapse navigation' : 'Expand navigation'}
-            onClick={() => setExpanded((v) => !v)}
-            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-sm border border-line text-muted hover:border-muted transition-[color,background-color,border-color,opacity,transform] hover:text-ink"
+            aria-controls="staff-navigation"
+            onClick={toggleRail}
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-secondary hover:bg-subtle transition-[color,background-color,border-color,opacity,transform] hover:text-ink"
           >
             <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
               <path d="M2 4h14M2 9h14M2 14h14" />
             </svg>
           </button>
-          <WarwickLogo className="h-6 w-auto" />
+          <span className="text-base font-medium text-secondary">{area}</span>
           <div className="flex-1" />
+          <span className="hidden text-sub text-secondary xl:block" aria-hidden="true">
+            <kbd className="rounded-sm border border-line bg-canvas px-1.5 py-0.5">/</kbd> Focus search
+          </span>
           {me.data ? (
             <div className="flex items-center gap-4">
               <div className="hidden text-right lg:block">
                 <p className="text-sub font-medium leading-tight text-ink">{me.data.full_name}</p>
-                <p className="text-xs leading-tight text-secondary">{me.data.role}</p>
+                <p className="text-sub leading-tight text-secondary">{me.data.role}</p>
               </div>
-              <TextLink to="/account">Sessions</TextLink>
-              <form
-                action="/api/v1/auth/logout"
-                method="post"
-                onSubmit={submitSignOut}
-              >
-                <Button type="submit" variant="secondary" size="xs">
-                  Sign out
-                </Button>
-              </form>
+              <TextLink to="/account">Account</TextLink>
+              <SignOut />
             </div>
           ) : null}
         </header>
 
-        <main ref={mainRef} className="min-w-0 flex-1 bg-surface px-6 pb-24 pt-6 md:px-10 md:pt-8">
+        <main id="staff-content" tabIndex={-1} ref={mainRef} className="min-w-0 flex-1 bg-surface px-5 pb-20 pt-7 md:px-6 xl:px-12 xl:pt-10">
           <div className="mx-auto max-w-content">
             {/* While the session loads (or fails non-401) the main area
                 says so once, instead of rendering pages that read every
                 permission-gated section as absent. */}
-            {me.isPending || me.isError ? queryGate(me, 'your session') : <Outlet />}
+            {(expired || (me.data && me.error instanceof ProblemError && me.error.problem.status === 401)) &&
+              <BottomDialog open dismissible={false} title="Your session ended" description="Your work is still here. Sign in with the same account in a new tab, then return to this tab." onOpenChange={() => {}}>
+                <p className="mt-4">First, <a className="underline" target="_blank" rel="noopener noreferrer" href={'/login?next=' + encodeURIComponent(next)}>sign in again</a>.</p>
+                {resume.error && <p role="alert">{resume.error.message}</p>}
+                <Button pending={resume.isPending} pendingLabel="Checking session" onClick={() => resume.mutate()}>Resume work</Button>
+                <a className="ml-3 underline" href={'/login?next=' + encodeURIComponent(next)}>Leave this page</a>
+              </BottomDialog>}
+            {!me.data ? queryGate(me, 'your session') : required && !can(required)
+              ? <p role="alert">You don’t have access to this page. Ask an administrator to review your role.</p>
+              : <>{me.isError && queryGate(me, 'your session')}<Outlet key={location.pathname} /></>}
           </div>
         </main>
       </div>
@@ -171,10 +233,10 @@ export function AppShell() {
   )
 }
 
-// RailItem is one destination in the charcoal rail. Collapsed it is the
-// source's icon-only row (52px, white icon, label in the tooltip and the
-// accessible name); expanded it gains its label. Active is the source's
-// white wash with a white left bar.
+function LineIcon({ path }: { path: string }) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={path} /></svg>
+}
+
 function RailItem({
   to,
   end,
@@ -196,18 +258,18 @@ function RailItem({
       title={label}
       className={({ isActive }) =>
         [
-          'flex h-[52px] shrink-0 items-center gap-3 border-l-4 text-white transition-[color,background-color,border-color,opacity,transform] duration-140',
-          expanded ? 'justify-start pl-4 pr-3' : 'justify-center px-0',
+          'flex h-10 shrink-0 items-center gap-3 rounded-md transition-[color,background-color,border-color,opacity,transform] duration-140',
+          expanded ? 'justify-start px-3' : 'justify-center px-0',
           isActive
-            ? 'border-white/80 bg-railactive font-semibold'
-            : 'border-transparent text-railtxt hover:bg-white/10 hover:text-white active:bg-white/20',
+            ? 'bg-tealsoft font-semibold text-tealdeep'
+            : 'font-medium text-secondary hover:bg-subtle hover:text-ink',
         ].join(' ')
       }
     >
       <span aria-hidden="true" className="flex shrink-0 items-center [&>svg]:h-5 [&>svg]:w-5">
         {icon}
       </span>
-      {expanded ? <span className="truncate text-[13px] font-semibold animate-fade-in">{label}</span> : null}
+      {expanded ? <span className="truncate text-base">{label}</span> : null}
     </NavLink>
   )
 }
@@ -222,29 +284,53 @@ function RailGroup({
   children: React.ReactNode
 }) {
   return (
-    <div className="mt-2">
+    <div className="mt-4 border-t border-line pt-3">
       {expanded ? (
-        <p className="px-5 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wide text-white/40 animate-fade-in">{label}</p>
+        <p className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-secondary">{label}</p>
       ) : null}
       {children}
     </div>
   )
 }
 
-// The one sign-out submit, desktop header and mobile menu alike: post
-// the logout, then go to the staff door. A failed post rejects silently
-// (the pre-existing desktop behaviour, mirrored unchanged) and the
-// person stays where they are.
-function submitSignOut(event: React.FormEvent<HTMLFormElement>) {
-  event.preventDefault()
-  void signOutStaff().then(() => window.location.assign('/login'))
+const permissions: Record<string, Permission> = {
+  '/rooms': 'class_attendance', '/rewards/redemptions': 'redemption', '/rewards': 'reward',
+  '/students': 'point', '/points': 'point', '/admin/students': 'student', '/admin/courses': 'course',
+  '/admin/campaigns': 'campaign', '/admin/roles': 'role_permission', '/admin/staff': 'administrator',
+  '/admin/audit': 'administrator', '/admin/migration': 'administrator',
+}
+export function staffPermission(path: string) {
+  const key = Object.keys(permissions).find(prefix => (path.toLowerCase() + '/').startsWith(prefix + '/'))
+  return key ? permissions[key] : undefined
+}
+
+function SignOut() {
+  const [review, setReview] = useState(false)
+  const logout = useMutation({
+    mutationFn: signOutStaff,
+    onSuccess: () => {
+      // The user already confirmed discard. Avoid a second unload prompt.
+      document.querySelectorAll('[data-staff-dirty="true"]').forEach(node => node.removeAttribute('data-staff-dirty'))
+      window.location.assign('/login')
+    },
+  })
+  const error = logout.isError ? problemDetail(logout.error, 'Could not sign out. Try again.') : null
+  return <div>
+    <Button aria-label="Sign out" size="sm" variant="secondary" pending={logout.isPending} pendingLabel="Signing out…"
+      onClick={() => hasDraft() ? setReview(true) : logout.mutate()}>Sign out</Button>
+    <ConfirmDialog open={review} title="Sign out and discard changes?"
+      description="Your unsaved changes will be lost." confirmLabel="Discard and sign out"
+      busy={logout.isPending} error={error} onConfirm={() => logout.mutate()}
+      onClose={() => { setReview(false); logout.reset() }} />
+    {!review && error && <p role="alert">{error}</p>}
+  </div>
 }
 
 // MobileBar is the same destinations as the rail, where a 70px rail would
 // leave nothing for content: the institute mark (not a second link —
 // Class Attendance below is the bar's one /courses entry), that entry,
 // and a Menu disclosure holding every remaining rail destination plus
-// Sessions and Sign out, grouped and permission-gated exactly as the
+// Account and Sign out, grouped and permission-gated exactly as the
 // rail is. A native button + links, so the whole bar is keyboard-operable;
 // Escape closes and returns focus to the button, and a navigation closes
 // it too.
@@ -259,7 +345,7 @@ function MobileBar({ can, signedIn }: { can: (p: Permission) => boolean; signedI
 
   return (
     <header
-      className="sticky top-0 z-header w-full border-b border-line bg-surface md:hidden"
+      className="sticky top-0 z-header w-full border-b border-line bg-surface lg:hidden"
       onKeyDown={(event) => {
         if (event.key === 'Escape' && open) {
           setOpen(false)
@@ -291,9 +377,9 @@ function MobileBar({ can, signedIn }: { can: (p: Permission) => boolean; signedI
         </button>
       </div>
       {open ? (
-        <div id="mobile-nav-menu" className="border-t border-line px-3 pb-4">
+        <div id="mobile-nav-menu" className="max-h-[calc(100dvh-3rem)] overflow-y-auto overscroll-contain border-t border-line px-3 pb-4">
           <nav
-            aria-label="All destinations"
+            aria-label="All destinations" className="md:grid md:grid-cols-3 md:gap-x-4"
             onClick={(event) => {
               if ((event.target as HTMLElement).closest('a')) setOpen(false)
             }}
@@ -318,69 +404,31 @@ function MobileBar({ can, signedIn }: { can: (p: Permission) => boolean; signedI
               </MobileGroup>
             ) : null}
 
-            {can('reward') || can('redemption') ? (
-              <MobileGroup label="Rewards">
-                {can('reward') ? (
-                  <Item to="/rewards" end compact>
-                    Rewards
-                  </Item>
-                ) : null}
-                {can('redemption') ? (
-                  <Item to="/rewards/redemptions" compact>
-                    Redemptions
-                  </Item>
-                ) : null}
-              </MobileGroup>
-            ) : null}
-
-            {can('point') ? (
-              <MobileGroup label="Points">
-                <Item to="/points" compact>
-                  Movement
-                </Item>
-              </MobileGroup>
-            ) : null}
-
-            {can('administrator') ? (
-              <MobileGroup label="Data">
-                <Item to="/admin/migration" compact>
-                  Migration & sync
-                </Item>
+            {can('reward') || can('redemption') || can('point') ? (
+              <MobileGroup label="Points & rewards">
+                {can('reward') && <Item to="/rewards" end compact>Rewards</Item>}
+                {can('redemption') && <Item to="/rewards/redemptions" compact>Redemptions</Item>}
+                {can('point') && <Item to="/points" compact>Points</Item>}
               </MobileGroup>
             ) : null}
 
             {can('role_permission') || can('administrator') ? (
-              <MobileGroup label="Security">
-                {can('role_permission') ? (
-                  <Item to="/admin/roles" compact>
-                    Roles
-                  </Item>
-                ) : null}
-                {can('administrator') ? (
-                  <Item to="/admin/audit" compact>
-                    Audit
-                  </Item>
-                ) : null}
-                {can('administrator') ? (
-                  <Item to="/admin/staff" compact>
-                    Staff
-                  </Item>
-                ) : null}
+              <MobileGroup label="System">
+                {can('administrator') && <Item to="/admin/staff" compact>Staff</Item>}
+                {can('role_permission') && <Item to="/admin/roles" compact>Roles</Item>}
+                {can('administrator') && <Item to="/admin/audit" compact>Audit</Item>}
+                {can('administrator') && <Item to="/admin/migration" compact>Migration & sync</Item>}
               </MobileGroup>
             ) : null}
 
             {signedIn ? (
-              <div className="mt-4 border-t border-line pt-3">
+              <div className="mt-4 border-t border-line pt-3 md:col-span-3 md:flex md:items-center md:justify-between">
                 <ul className="list-none [&>li]:list-none">
                   <Item to="/account" compact>
-                    Sessions
+                    Account
                   </Item>
                 </ul>
-                <form action="/api/v1/auth/logout" method="post" onSubmit={submitSignOut} className="px-3 pt-2">
-                  <Button type="submit" variant="secondary" size="sm" className="w-full">
-                    Sign out
-                  </Button>
-                </form>
+                <SignOut />
               </div>
             ) : null}
           </nav>

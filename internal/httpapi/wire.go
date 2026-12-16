@@ -40,17 +40,21 @@ type meResponse struct {
 	Role        string              `json:"role"`
 	CSRFToken   string              `json:"csrf_token"`
 	Permissions []domain.Permission `json:"permissions"`
+	// MustChangePassword is set while an initial credential is still in
+	// place (SEC-004); omitted when false so existing clients see no change.
+	MustChangePassword bool `json:"must_change_password,omitempty"`
 }
 
 // toMe reads the account out of the session. Login and the me route both send
 // this body, so they are one constructor rather than two copies of six lines.
 func toMe(user domain.User, csrfToken string) meResponse {
 	return meResponse{
-		UserID:      user.ID,
-		Email:       user.Email,
-		FullName:    user.FullName,
-		Role:        user.Role.Name,
-		CSRFToken:   csrfToken,
-		Permissions: user.Role.Permissions,
+		UserID:             user.ID,
+		Email:              user.Email,
+		FullName:           user.FullName,
+		Role:               user.Role.Name,
+		CSRFToken:          csrfToken,
+		Permissions:        user.Role.Permissions,
+		MustChangePassword: user.MustChangePassword,
 	}
 }

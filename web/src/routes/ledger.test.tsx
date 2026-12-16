@@ -188,3 +188,44 @@ it('staff probe back while editing',async()=>{
  await act(async()=>{await new Promise(r=>setTimeout(r,25))})
  expect(calls.filter(c=>c.method==='POST')).toEqual([])
 })
+
+it('exports the month actually loaded and shows the actor and running balance',async()=>{
+ stubFetch(()=>({status:200,body:ledgerBody('2026-11',[Object.assign({},novEntry,{actor_name:'Teacher Ada',balance_after:72})],50)}))
+ renderLedger()
+ expect(await screen.findByText('Export CSV')).toHaveAttribute('href','/api/v1/students/stu-1/ledger.csv?month=2026-11')
+ expect(screen.getByText(/Teacher Ada/)).toHaveTextContent('Balance 72')
+ expect(screen.getByText(/Opening balance 22/)).toBeVisible()
+})
+
+it('opens the original month beyond recent pills and focuses the loaded entry', async () => {
+  stubFetch(path => {
+    if (path.includes('month=2025-11')) return {status:200,body:ledgerBody('2025-11',[entry(9,'Original award',10,'2025-10-31T18:00:00Z')],10)}
+    const correction = {...novEntry, corrects_entry_id:9, corrects_month:'2025-11'}
+    return {status:200,body:ledgerBody('2026-11',[correction],-10)}
+  })
+  renderLedger()
+  const link = await screen.findByRole('link',{name:/corrects entry 9/})
+  expect(link).toHaveAttribute('href','/students/stu-1?month=2025-11#entry-9')
+  fireEvent.click(link)
+  expect((await screen.findByText('Original award')).closest('li')).toHaveFocus()
+  expect(screen.getByRole('button',{name:'Nov 2025'})).toHaveAttribute('aria-pressed','true')
+})
+
+it('keeps manual text on declined preset replacement and failed month fetch',async()=>{
+ stubFetch(path=>{
+   if(path.includes('month=2026-10')) return problem(500,'Month unavailable.')
+   if(path==='/points/presets')return {status:200,body:{presets:[{preset_id:1,points:3,reason:'Bonus'}]}}
+   return {status:200,body:ledgerBody('2026-11',[novEntry],50)}
+ })
+ renderLedger()
+ fireEvent.click(await screen.findByText('Adjust'))
+ const reason=screen.getByLabelText('Reason')
+ fireEvent.change(reason,{target:{value:'Manual correction'}})
+ fireEvent.change(await screen.findByLabelText('Preset'),{target:{value:'1'}})
+ fireEvent.keyDown(await screen.findByText('Discard changes'),{key:'Escape'})
+ expect(reason).toHaveValue('Manual correction')
+ fireEvent.click(screen.getByRole('button',{name:'Oct 2026'}))
+ expect(await screen.findByText('Month unavailable.')).toBeVisible()
+ expect(screen.getByLabelText('Reason')).toHaveValue('Manual correction')
+ expect(screen.queryByText('November award')).toBeNull()
+})

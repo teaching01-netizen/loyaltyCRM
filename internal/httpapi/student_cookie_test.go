@@ -19,7 +19,7 @@ func TestStudentCookieAttributes(t *testing.T) {
 		t.Fatalf("cookies: got %d, want 1", len(cookies))
 	}
 	c := cookies[0]
-	if c.Name != studentCookie || c.Value != "token" || c.Path != "/" {
+	if c.Name != cookieName(studentCookie, true) || c.Value != "token" || c.Path != "/" {
 		t.Fatalf("cookie identity: %+v", c)
 	}
 	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode {
@@ -27,6 +27,20 @@ func TestStudentCookieAttributes(t *testing.T) {
 	}
 	if c.MaxAge <= 0 {
 		t.Fatalf("MaxAge: got %d, want a persistent cookie", c.MaxAge)
+	}
+}
+
+// SEC-015: without Secure (dev plain HTTP) the name stays unprefixed;
+// browsers reject __Host- there. With Secure it is __Host-student_sid.
+func TestStudentCookieNameBySecure(t *testing.T) {
+	rec := httptest.NewRecorder()
+	setStudentCookie(rec, "token", time.Now().Add(time.Hour), false)
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != studentCookie || cookies[0].Secure {
+		t.Fatalf("dev student cookie: %+v, want plain %q insecure", cookies, studentCookie)
+	}
+	if got := cookieName(studentCookie, true); got != "__Host-student_sid" {
+		t.Fatalf("secure student cookie name: got %q", got)
 	}
 }
 

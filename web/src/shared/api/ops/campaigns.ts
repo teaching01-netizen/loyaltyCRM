@@ -40,8 +40,9 @@ export function listCampaignRecipients(campaignId: number, after?: number, limit
   return api<CampaignRecipientsPage>(`/campaigns/${campaignId}/recipients${qs ? '?' + qs : ''}`)
 }
 
-export function awardCampaignPoints(campaignId: number, studentIds: string[]) {
+export function awardCampaignPoints(campaignId: number, studentIds: string[], operationID: string) {
   return post<{ awarded: string[]; failed: BulkFailure[] }>(`/campaigns/${campaignId}/awards`, {
     student_ids: studentIds,
+    operation_id: operationID,
   })
 }

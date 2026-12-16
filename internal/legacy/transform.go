@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	gopath "path/filepath"
@@ -404,7 +403,7 @@ func loadMovements(path string, bkk *time.Location) ([]movement, error) {
 			return nil, err
 		}
 		defer rc.Close()
-		return io.ReadAll(rc)
+		return ReadBounded(rc, maxArchiveEntryBytes)
 	}
 	var shared []string
 	if raw, err := read("xl/sharedStrings.xml"); err == nil {
@@ -1756,7 +1755,7 @@ func validUUID(s string) bool {
 // stageDerivedDir converts one derived folder into bundle-shaped rows,
 // validates them with the bundle validators (invalid rows become quarantine
 // notes, never staged), and stages the rest under uploadID.
-func stageDerivedDir(ctx context.Context, db *store.Store, uploadID uuid.UUID, derivedDir string) ([]service.QuarantineNote, error) {
+func stageDerivedDir(ctx context.Context, db *store.Store, uploadID uuid.UUID, derivedDir string, phones *service.PhoneCrypto) ([]service.QuarantineNote, error) {
 	read := func(file string) (map[string]int, [][]string) {
 		f, err := os.Open(gopath.Join(derivedDir, file))
 		if err != nil {
@@ -1871,7 +1870,7 @@ func stageDerivedDir(ctx context.Context, db *store.Store, uploadID uuid.UUID, d
 	// them (it does not today); the overrides above only fire for columns the
 	// derived header lacks, because project() falls back to "" for missing
 	// columns anyway. Ledger rows from transform never carry them.
-	if err := db.StageBundleRows(ctx, uploadID, files); err != nil {
+	if err := db.StageBundleRows(ctx, uploadID, files, phones, service.SanitizeRichText); err != nil {
 		return nil, err
 	}
 	return notes, nil

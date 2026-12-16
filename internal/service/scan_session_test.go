@@ -33,6 +33,9 @@ func TestScanCloseCloseCommitsFirstRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin close tx: %v", err)
 	}
+	// A failed assertion below skips the commit; the rollback keeps the
+	// session lock from outliving the test and wedging pool.Close in cleanup.
+	defer tx.Rollback(ctx)
 	var lockedID int64
 	if err := tx.QueryRow(ctx,
 		"select id from attendance_sessions where id = $1 for update", fx.sessionID).Scan(&lockedID); err != nil {
@@ -124,7 +127,7 @@ func TestScanCloseScanCommitsFirstCloseWaits(t *testing.T) {
 		<-release
 	}
 	capability := NewCapability(db.Students(), db.StudentSessions(), db.Courses(), gen, db.Attendance(),
-		30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, time.Now)
+		30*time.Minute, 30*24*time.Hour, 365*24*time.Hour, time.Hour, time.Now, TestPhoneCrypto())
 	attend := NewAttendance(db, db.Courses(), db.Students(), db.Attendance(), testEligibility(db), hub, pub, gen, 5, 480, ledger, capability)
 
 	var wcode string
@@ -202,5 +205,27 @@ func TestScanCloseScanCommitsFirstCloseWaits(t *testing.T) {
 	}
 	if status != "closed" {
 		t.Fatalf("status after close: got %q, want closed", status)
+	}
+}
+
+// A second scan may read the same live room while another reader holds it.
+// The close-first and scan-first tests above cover the incompatible writer.
+func TestScanSharesSessionWithReader(t *testing.T) {
+	pool := testdb.OpenWithMaxConns(t, 4)
+	one := int32(1)
+	fx := newRaceFixture(t, pool, &one)
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "select id from attendance_sessions where id=$1 for share", fx.sessionID); err != nil {
+		t.Fatal(err)
+	}
+	scanCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if _, err := testLedger(store.New(pool), nil).RecordScan(scanCtx, recordScanCmd(fx)); err != nil {
+		t.Fatal(err)
 	}
 }

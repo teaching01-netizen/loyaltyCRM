@@ -8,6 +8,7 @@ import (
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/service"
+	"github.com/warwick/checkin/internal/store"
 )
 
 const studentCookie = "student_sid"
@@ -29,7 +30,7 @@ func setStudentCookie(w http.ResponseWriter, token string, expires time.Time, se
 		maxAge = 0
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name:     studentCookie,
+		Name:     cookieName(studentCookie, secure),
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
@@ -44,7 +45,7 @@ func setStudentCookie(w http.ResponseWriter, token string, expires time.Time, se
 // with. A deletion that omits Secure or SameSite can leave the old cookie alive.
 func clearStudentCookie(w http.ResponseWriter, secure bool) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     studentCookie,
+		Name:     cookieName(studentCookie, secure),
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
@@ -63,7 +64,7 @@ func clearStudentCookie(w http.ResponseWriter, secure bool) {
 // every authenticated student request.
 func setStudentCSRFCookie(w http.ResponseWriter, token string, expires time.Time, secure bool) {
 	c := &http.Cookie{
-		Name:     studentCSRFCookie,
+		Name:     cookieName(studentCSRFCookie, secure),
 		Value:    token,
 		Path:     "/",
 		Secure:   secure,
@@ -81,7 +82,7 @@ func setStudentCSRFCookie(w http.ResponseWriter, token string, expires time.Time
 
 func clearStudentCSRFCookie(w http.ResponseWriter, secure bool) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     studentCSRFCookie,
+		Name:     cookieName(studentCSRFCookie, secure),
 		Value:    "",
 		Path:     "/",
 		Secure:   secure,
@@ -95,13 +96,16 @@ func clearStudentCSRFCookie(w http.ResponseWriter, secure bool) {
 // a staff session reaches no student route.
 func (s *Server) requireStudent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cookie, err := r.Cookie(studentCookie)
+		cookie, err := r.Cookie(cookieName(studentCookie, s.Config.Env != "dev"))
 		if err != nil || cookie.Value == "" {
 			writeProblem(w, r, errs.Unauthenticated())
 			return
 		}
 
-		resolved, err := s.Capability.Resolve(r.Context(), cookie.Value)
+		// Group middleware runs before the handler deadline, including for SSE.
+		authCtx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		resolved, err := s.Capability.Resolve(authCtx, cookie.Value)
+		cancel()
 		if err != nil {
 			writeProblem(w, r, err)
 			return
@@ -119,6 +123,10 @@ func (s *Server) requireStudent(next http.Handler) http.Handler {
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
 		default:
+			if expected := r.Header.Get("X-Expected-Student"); expected != "" && expected != resolved.Student.ID.String() {
+				writeProblem(w, r, errs.Conflict("The student changed. Reload before continuing."))
+				return
+			}
 			if !service.CheckCSRF(resolved.CSRFToken, r.Header.Get("X-CSRF-Token")) {
 				writeProblem(w, r, errs.Forbidden("That request was missing its security token. Reload the page and try again."))
 				return
@@ -134,7 +142,22 @@ func (s *Server) requireStudent(next http.Handler) http.Handler {
 		}
 
 		ctx := context.WithValue(r.Context(), ctxKeyStudent("student"), resolved.Student)
+		ctx = context.WithValue(ctx, ctxKeyStudent("login"), resolved.Kind == store.SessionLogin)
 		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func fullLogin(r *http.Request) bool {
+	return r.Context().Value(ctxKeyStudent("login")) == true
+}
+
+func requireStudentLogin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !fullLogin(r) {
+			writeProblem(w, r, errs.Unauthenticated())
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -157,7 +180,7 @@ func (s *Server) handleIdentify(w http.ResponseWriter, r *http.Request) {
 	// it belongs to the same student, so a scan never shortens a login and never
 	// leaves an orphan 30-minute row behind.
 	reuse := ""
-	if cookie, err := r.Cookie(studentCookie); err == nil {
+	if cookie, err := r.Cookie(cookieName(studentCookie, s.Config.Env != "dev")); err == nil {
 		reuse = cookie.Value
 	}
 
@@ -192,11 +215,14 @@ func (s *Server) handleStudentRewards(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toCatalogue(catalogue))
+	out := toCatalogue(catalogue)
+	out.StudentID = student.ID.String()
+	writeJSON(w, http.StatusOK, out)
 }
 
 type studentRedeemRequest struct {
-	RewardID int64 `json:"reward_id"`
+	RewardID       int64  `json:"reward_id"`
+	ExpectedPoints *int32 `json:"expected_points,omitempty"`
 }
 
 func (s *Server) handleStudentRedeem(w http.ResponseWriter, r *http.Request) {
@@ -216,7 +242,7 @@ func (s *Server) handleStudentRedeem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out, err := s.Ledger.Redeem(r.Context(), student.ID, in.RewardID)
+	out, err := s.Ledger.Redeem(r.Context(), student.ID, in.RewardID, in.ExpectedPoints)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -259,13 +285,24 @@ func (s *Server) handleStudentMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	session := s.Capability.ScanSession(r.Context(), paramOrNotFound(r, "token"))
+	if !fullLogin(r) {
+		you, err := s.Students.ScanState(r.Context(), student, session)
+		if err != nil {
+			writeProblem(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, toProfile(service.Profile{Student: student, You: you, Months: []string{}}, "", ""))
+		return
+	}
 	profile, err := s.Students.Me(r.Context(), student, r.URL.Query().Get("month"), session)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toProfile(profile, s.Config.CollectionPlace, s.Config.CollectionHours))
+	out := toProfile(profile, s.Config.CollectionPlace, s.Config.CollectionHours)
+	out.SignedIn = true
+	writeJSON(w, http.StatusOK, out)
 }
 
 // handleStudentBag is the same profile without a class token: the bag and the
@@ -283,7 +320,59 @@ func (s *Server) handleStudentBag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toProfile(profile, s.Config.CollectionPlace, s.Config.CollectionHours))
+	out := toProfile(profile, s.Config.CollectionPlace, s.Config.CollectionHours)
+	out.SignedIn = true
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleStudentDevices lists the student's own login devices (SEC-002).
+// This group already requires a full login session (requireStudentLogin),
+// so a scan capability can neither list nor revoke devices.
+func (s *Server) handleStudentDevices(w http.ResponseWriter, r *http.Request) {
+	student, ok := StudentFrom(r.Context())
+	if !ok {
+		writeProblem(w, r, errs.Unauthenticated())
+		return
+	}
+	rows, err := s.Capability.LoginSessions(r.Context(), student.ID)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toStudentDevices(rows, s.currentStudentHash(r)))
+}
+
+func (s *Server) handleStudentRevokeDevice(w http.ResponseWriter, r *http.Request) {
+	student, ok := StudentFrom(r.Context())
+	if !ok {
+		writeProblem(w, r, errs.Unauthenticated())
+		return
+	}
+	target := paramOrNotFound(r, "sessionID")
+	if target == s.currentStudentHash(r) {
+		writeProblem(w, r, errs.Validation("That is this session. Sign out instead."))
+		return
+	}
+	ok, err := s.Capability.RevokeLoginSession(r.Context(), student.ID, target)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	if !ok {
+		writeProblem(w, r, errs.NotFound("session"))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// currentStudentHash is the stored hash behind this request's cookie,
+// so handlers can recognise (and protect) the current session.
+func (s *Server) currentStudentHash(r *http.Request) string {
+	cookie, err := r.Cookie(cookieName(studentCookie, s.Config.Env != "dev"))
+	if err != nil {
+		return ""
+	}
+	return store.HashToken(cookie.Value)
 }
 
 // handleStudentCatalogue is the rewards list from the student's own home, where
@@ -302,15 +391,19 @@ func (s *Server) handleStudentCatalogue(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toCatalogue(catalogue))
+	out := toCatalogue(catalogue)
+	out.StudentID = student.ID.String()
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleStudentSignOut(w http.ResponseWriter, r *http.Request) {
-	if cookie, err := r.Cookie(studentCookie); err == nil {
+	if cookie, err := r.Cookie(cookieName(studentCookie, s.Config.Env != "dev")); err == nil {
 		_ = s.Capability.SignOut(r.Context(), cookie.Value)
 	}
 	clearStudentCookie(w, s.Config.Env != "dev")
 	clearStudentCSRFCookie(w, s.Config.Env != "dev")
+	// SEC-003: shared-device sign-out also drops site storage.
+	w.Header().Set("Clear-Site-Data", `"cookies", "storage"`)
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -36,9 +36,11 @@ func migSeed(t *testing.T, pool *pgxpool.Pool) migFixture {
 	var studentID uuid.UUID
 	for attempt := 0; attempt < 10; attempt++ {
 		wcode := fmt.Sprintf("W%06d", uuid.New().ID()%1000000)
+		ph0812 := service.TestPhoneCrypto().Hash("0812345678")
+		pe0812, _ := service.TestPhoneCrypto().Encrypt("0812345678")
 		err := pool.QueryRow(ctx, `
-			insert into students (wcode, first_name_en, last_name_en, phone)
-			values ($1, 'Mig', 'Test', '0812345678') returning id`, wcode).Scan(&studentID)
+			insert into students (wcode, first_name_en, last_name_en, phone_hash, phone_enc)
+			values ($1, 'Mig', 'Test', $2, $3) returning id`, wcode, ph0812, pe0812).Scan(&studentID)
 		if err == nil {
 			break
 		}
@@ -119,7 +121,7 @@ func TestMigrationBundleRoundtripAndConflict(t *testing.T) {
 
 	db := store.New(pool)
 	loc, _ := time.LoadLocation("Asia/Bangkok")
-	mig := legacy.New(db, service.MigrationConfig{Bangkok: loc}, nil)
+	mig := legacy.New(db, service.MigrationConfig{Bangkok: loc}, nil, service.TestPhoneCrypto())
 	actor := domain.User{ID: fx.actorID}
 
 	nowBKK := time.Now().In(loc)
@@ -174,7 +176,9 @@ func TestMigrationBundleRoundtripAndConflict(t *testing.T) {
 	if err := db.SetWatermark(ctx, time.Now().Add(-time.Hour), "test"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `update students set phone = '0899999999', updated_at = now() where id = $1`, fx.studentID); err != nil {
+	conflictHash := service.TestPhoneCrypto().Hash("0899999999")
+	conflictEnc, _ := service.TestPhoneCrypto().Encrypt("0899999999")
+	if _, err := pool.Exec(ctx, `update students set phone_hash = $2, phone_enc = $3, updated_at = now() where id = $1`, fx.studentID, conflictHash, conflictEnc); err != nil {
 		t.Fatal(err)
 	}
 	report2, err := mig.StageBundle(ctx, zipBytes, actor)
@@ -194,11 +198,11 @@ func TestMigrationBundleRoundtripAndConflict(t *testing.T) {
 	if _, err := mig.ApplyBundle(ctx, upload2, actor); err != nil {
 		t.Fatalf("apply2: %v", err)
 	}
-	var phone string
-	if err := pool.QueryRow(ctx, `select phone from students where id = $1`, fx.studentID).Scan(&phone); err != nil {
+	var phoneHash string
+	if err := pool.QueryRow(ctx, `select phone_hash from students where id = $1`, fx.studentID).Scan(&phoneHash); err != nil {
 		t.Fatal(err)
 	}
-	if phone != "0899999999" {
-		t.Fatalf("phone after conflict apply = %q, want the local edit preserved (INV-1)", phone)
+	if phoneHash != service.TestPhoneCrypto().Hash("0899999999") {
+		t.Fatalf("phone hash after conflict apply = %q, want the local edit preserved (INV-1)", phoneHash)
 	}
 }

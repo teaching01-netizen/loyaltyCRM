@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/xlsx"
@@ -127,9 +128,16 @@ func (s *Server) handleBalances(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, err)
 		return
 	}
+	// SEC-001: balances is PermPoint, but the phones are PermStudent data.
+	user, _ := UserFrom(r.Context())
+	includePhones := user.Can(domain.PermStudent)
 	out := make([]studentResponse, 0, len(rows))
 	for _, st := range rows {
-		out = append(out, toStudent(st))
+		if includePhones {
+			out = append(out, toStudent(st, s.PhoneCrypto))
+		} else {
+			out = append(out, toStudentRedacted(st))
+		}
 	}
 	writeJSON(w, http.StatusOK, studentListResponse{Students: out})
 }
@@ -256,6 +264,10 @@ func (s *Server) handleBulkAdjustImport(w http.ResponseWriter, r *http.Request) 
 	if len(wcodes) == 0 {
 		writeProblem(w, r, errs.FieldValidation("file",
 			"No student codes were found in that file. Put one W-code per row in column A."))
+		return
+	}
+	if r.URL.Query().Get("preview") == "1" {
+		writePreview(w, data, rows)
 		return
 	}
 	// S04: a bulk preset import is one deliberate action with a durable

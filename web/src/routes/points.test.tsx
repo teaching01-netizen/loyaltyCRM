@@ -45,6 +45,7 @@ function stubPoints(presets: unknown[] = []) {
       const inJanuary = params.get('from') === '2026-01-01' && params.get('to') === '2026-01-31'
       return { status: 200, body: { entries: inJanuary ? [JANUARY] : [MARCH, JANUARY] } }
     }
+    if (method === 'POST' && path.endsWith('?preview=1')) return { status: 200, body: {digest:'sheet-digest',rows:[['W240001']]} }
     if (method === 'POST' && /^\/points\/presets\/\d+\/adjustments\/import(\?.*)?$/.test(path)) {
       return {
         status: 200,
@@ -64,11 +65,11 @@ function stubPoints(presets: unknown[] = []) {
   })
 }
 
-function renderPoints() {
+function renderPoints(hash = '') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={['/points']}>
+      <MemoryRouter initialEntries={['/points' + hash]}>
         <PointsRoute />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -88,7 +89,8 @@ describe('Points balances', () => {
     expect(mina.closest('li')).toHaveTextContent('—')
 
     // Balance-descending order comes from the server and is not re-sorted here.
-    const names = screen.getAllByRole('link').map((a) => a.textContent).filter((n) => n !== 'Export CSV')
+    const names = Array.from(payton.closest('ul')!.querySelectorAll('a')).filter(a => a.getAttribute('href')?.startsWith('/students/')).map(a => a.textContent)
+    expect(screen.queryByText('January award')).toBeNull()
     expect(names).toEqual(['Payton Rodboon', 'Mina Chai'])
   })
 
@@ -114,7 +116,7 @@ describe('Points balances', () => {
 describe('Points movement date range', () => {
   it('sends from/to to the movement endpoint, narrows the rows, and carries the range into the CSV export', async () => {
     const { calls } = stubPoints()
-    renderPoints()
+    renderPoints('#movement')
 
     expect(await screen.findByText('March award')).toBeInTheDocument()
 
@@ -144,7 +146,7 @@ describe('Points preset bulk import', () => {
     const { calls } = stubPoints([
       { preset_id: 7, reason: 'Late attendance', points: -10, is_active: true, created_at: '2026-01-01' },
     ])
-    const { container } = renderPoints()
+    const { container } = renderPoints('#presets')
 
     expect(await screen.findByText('Late attendance')).toBeInTheDocument()
 
@@ -157,11 +159,14 @@ describe('Points preset bulk import', () => {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     })
     fireEvent.change(input as HTMLInputElement, { target: { files: [file] } })
+    expect(await screen.findByText('Apply import')).toBeVisible()
+    expect(calls.filter(c => c.method === 'POST').at(-1)?.path).toContain('?preview=1')
+    fireEvent.click(screen.getByText('Apply import'))
 
     expect(await screen.findByText(/Applied 2/)).toBeInTheDocument()
     expect(screen.getByText(/W999999 — Unknown student code/)).toBeInTheDocument()
 
-    const post = calls.find((c) => c.method === 'POST' && c.path.startsWith('/points/presets/7/adjustments/import'))
+    const post = calls.find((c) => c.method === 'POST' && c.path.startsWith('/points/presets/7/adjustments/import?operation_id='))
     expect(post).toBeDefined()
     expect(post?.path).toContain('operation_id=')
     expect(post?.body).toEqual({ file: '[form-data]' })
@@ -171,7 +176,8 @@ describe('Points preset bulk import', () => {
     window.sessionStorage.clear()
     let posts = 0
     const { calls } = stubFetch((path, method) => {
-      if (method === 'POST' && path.startsWith('/points/presets/7/adjustments/import')) {
+      if (method === 'POST' && path.endsWith('?preview=1')) return { status: 200, body: {digest:'sheet-digest',rows:[['W240001']]} }
+    if (method === 'POST' && path.startsWith('/points/presets/7/adjustments/import')) {
         posts += 1
         if (posts === 1) return problem(503, 'response lost')
         return { status: 200, body: { applied: 1, skipped: [] } }
@@ -190,7 +196,7 @@ describe('Points preset bulk import', () => {
     })
     const operationIds = () =>
       calls
-        .filter((c) => c.method === 'POST' && c.path.startsWith('/points/presets/7/adjustments/import'))
+        .filter((c) => c.method === 'POST' && c.path.startsWith('/points/presets/7/adjustments/import?operation_id='))
         .map((c) => new URLSearchParams(c.path.split('?')[1] ?? '').get('operation_id'))
     const storedKeys = () =>
       Object.keys(window.sessionStorage).filter((k) => k.startsWith('points-preset-import:'))
@@ -199,11 +205,14 @@ describe('Points preset bulk import', () => {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     })
 
-    const first = renderPoints()
+    const first = renderPoints('#presets')
     expect(await screen.findByText('Late attendance')).toBeInTheDocument()
     fireEvent.change(first.container.querySelector('input[type="file"]') as HTMLInputElement, {
       target: { files: [file] },
     })
+    expect(await screen.findByText('Apply import')).toBeVisible()
+    expect(calls.filter(c => c.method === 'POST').at(-1)?.path).toContain('?preview=1')
+    fireEvent.click(screen.getByText('Apply import'))
     expect(await screen.findByText(/response lost/)).toBeInTheDocument()
     const firstId = operationIds()[0]
     expect(firstId).toBeTruthy()
@@ -211,11 +220,14 @@ describe('Points preset bulk import', () => {
     expect(storedKeys().length).toBe(1)
     first.unmount()
 
-    const second = renderPoints()
+    const second = renderPoints('#presets')
     expect(await screen.findByText('Late attendance')).toBeInTheDocument()
     fireEvent.change(second.container.querySelector('input[type="file"]') as HTMLInputElement, {
       target: { files: [file] },
     })
+    expect(await screen.findByText('Apply import')).toBeVisible()
+    expect(calls.filter(c => c.method === 'POST').at(-1)?.path).toContain('?preview=1')
+    fireEvent.click(screen.getByText('Apply import'))
     expect(await screen.findByText(/Applied 1/)).toBeInTheDocument()
     expect(operationIds()[1]).toBe(firstId)
     // Cleared on confirmed success.
@@ -225,9 +237,43 @@ describe('Points preset bulk import', () => {
     fireEvent.change(second.container.querySelector('input[type="file"]') as HTMLInputElement, {
       target: { files: [file] },
     })
+    expect(await screen.findByText('Apply import')).toBeVisible()
+    expect(calls.filter(c => c.method === 'POST').at(-1)?.path).toContain('?preview=1')
+    fireEvent.click(screen.getByText('Apply import'))
     await waitFor(() => expect(operationIds().length).toBe(3))
     expect(operationIds()[2]).not.toBe(firstId)
     second.unmount()
     window.sessionStorage.clear()
   })
+})
+
+it('uses a probe row for Movement, with reversible paging and an unpaged export', async () => {
+  stubFetch(path => {
+    if (path.startsWith('/points/movement')) {
+      const after = Number(new URLSearchParams(path.split('?')[1]).get('after') || 52)
+      return {status:200, body:{entries:Array.from({length:after-1},(_,i)=>({...JANUARY,entry_id:after-i-1,description:'Award '+(after-i-1)}))}}
+    }
+    return {status:200,body:{students:[],courses:[],permissions:[],presets:[]}}
+  })
+  renderPoints('#movement')
+  fireEvent.click(await screen.findByText('Older entries'))
+  expect(await screen.findByText('Award 1')).toBeVisible()
+  expect(screen.queryByText('Older entries')).toBeNull()
+  expect(document.querySelector('a[href*="movement.csv"]')).toHaveAttribute('href','/api/v1/points/movement.csv')
+  fireEvent.click(screen.getByText('Newer entries'))
+  expect(await screen.findByText('Award 51')).toBeVisible()
+})
+
+it('loads the next balances and identifies incomplete course choices',async()=>{
+ const students=Array.from({length:101},(_,i)=>({student_id:String(i),full_name:'Student '+i,wcode:'W1000'+i,balance:0}))
+ stubFetch(()=>({status:200,body:{students,courses:[],total:205,truncated:true,entries:[],presets:[],permissions:[]}}))
+ renderPoints()
+ const more = await screen.findByText('Load more balances')
+ expect(screen.queryByText('Student 100')).toBeNull()
+ fireEvent.click(more)
+ expect(await screen.findByText('Student 100')).toBeVisible()
+ expect(screen.queryByText('Load more balances')).toBeNull()
+ fireEvent.click(screen.getByRole('link',{name:'Movement'}))
+ expect(screen.queryByText('Student 0')).toBeNull()
+ expect(await screen.findByText(/of 205 courses/)).toHaveTextContent('All courses')
 })

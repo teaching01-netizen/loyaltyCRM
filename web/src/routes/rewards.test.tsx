@@ -174,3 +174,28 @@ describe('Rewards dialogs', () => {
     })
   })
 })
+
+it('confirms hiding a reward before saving',async()=>{
+ const {calls}=stubRewards()
+ renderRewards()
+ const row=(await screen.findByText('Alpha')).closest('li')!
+ fireEvent.click(within(row).getByText('Edit'))
+ fireEvent.click(screen.getByLabelText('Active'))
+ fireEvent.click(screen.getByText('Save reward'))
+ expect(await screen.findByText('Deactivate reward')).toBeVisible()
+ expect(calls.some(c=>c.method==='PUT')).toBe(false)
+})
+
+it('discloses capped results and protects reward edits on Cancel',async()=>{
+ const rewards=Array.from({length:100},(_,i)=>({...ALPHA,reward_id:i+1}))
+ stubFetch(()=>({status:200,body:{rewards,permissions:['reward']}}))
+ renderRewards()
+ expect(await screen.findByText(/up to 100 rewards/)).toBeVisible()
+ fireEvent.click(screen.getByText('New reward'))
+ const field=await screen.findByLabelText('Name')
+ fireEvent.change(field,{target:{value:'Book'}})
+ fireEvent.click(screen.getByText('Cancel'))
+ const prompt=await screen.findByRole('dialog',{name:'Discard unsaved changes?'})
+ fireEvent.click(within(prompt).getByText('Cancel'))
+ expect(field).toHaveValue('Book')
+})

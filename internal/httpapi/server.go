@@ -18,9 +18,15 @@ import (
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/realtime"
 	"github.com/warwick/checkin/internal/service"
+	"github.com/warwick/checkin/internal/store"
 	"github.com/warwick/checkin/webui"
 )
 
+// Cookie base names. The wire name is cookieName(base, secure): __Host-
+// prefixed whenever the cookie is Secure (every non-dev deployment), plain
+// in dev where Secure is off and browsers would reject the prefix over
+// plain HTTP (SEC-015). The web client mirrors this by trying the prefixed
+// name first and falling back to the plain one.
 const (
 	sessionCookie = "sid"
 	csrfCookie    = "csrf"
@@ -30,6 +36,15 @@ const (
 	// staff reload healed it via requireSession's refresh).
 	studentCSRFCookie = "student_csrf"
 )
+
+// cookieName is the SEC-015 prefix rule: __Host- exactly when Secure is set
+// (which also guarantees Path=/ and no Domain at every issuance site).
+func cookieName(base string, secure bool) string {
+	if secure {
+		return "__Host-" + base
+	}
+	return base
+}
 
 // dbPinger is the one store capability the HTTP layer needs directly
 // (the health check). Depending on this interface instead of the concrete
@@ -62,9 +77,11 @@ type authSvc interface {
 	SignIn(ctx context.Context, email, password, ip, userAgent string) (service.Session, error)
 	SignOut(ctx context.Context, sessionID string) error
 	Authenticate(ctx context.Context, sessionID string) (domain.User, string, string, error)
+	ChangePassword(ctx context.Context, userID uuid.UUID, keepStoredID, current, newPassword string) error
 }
 
 type roomSvc interface {
+	Pause(ctx context.Context, sessionID int64, actor domain.User) error
 	State(ctx context.Context, sessionID int64) (service.RoomView, error)
 	Open(ctx context.Context, sessionID int64, actor domain.User) (service.RoomView, error)
 	Close(ctx context.Context, sessionID int64, actor domain.User) error
@@ -93,7 +110,7 @@ type pointsSvc interface {
 	Presets(ctx context.Context) ([]service.PresetView, error)
 	CreatePreset(ctx context.Context, reason string, points int32, actor domain.User) (service.PresetView, error)
 	DeletePreset(ctx context.Context, id int64, actor domain.User) error
-	AdjustByPreset(ctx context.Context, studentID uuid.UUID, presetID int64, actor domain.User) (int32, error)
+	AdjustByPreset(ctx context.Context, studentID uuid.UUID, presetID int64, actor domain.User, operationID uuid.UUID) (int32, error)
 	StudentLedger(ctx context.Context, studentID uuid.UUID, month string) (service.LedgerView, error)
 }
 
@@ -113,6 +130,7 @@ type catalogSvc interface {
 }
 
 type studentPocketSvc interface {
+	ScanState(context.Context, domain.Student, *domain.Session) (*service.SessionState, error)
 	Home(ctx context.Context, student domain.Student) (service.Home, error)
 	CourseDetail(ctx context.Context, student domain.Student, courseID int64) (service.CourseDetail, error)
 	Rewards(ctx context.Context, student domain.Student, sessionID int64) (service.Catalogue, error)
@@ -126,14 +144,16 @@ type capabilitySvc interface {
 	Resolve(ctx context.Context, token string) (service.Resolved, error)
 	ScanSession(ctx context.Context, token string) *domain.Session
 	SignOut(ctx context.Context, token string) error
+	LoginSessions(ctx context.Context, studentID uuid.UUID) ([]store.LoginSessionRow, error)
+	RevokeLoginSession(ctx context.Context, studentID uuid.UUID, hash string) (bool, error)
 }
 
 type ledgerWriter interface {
-	AwardClass(ctx context.Context, sessionID int64, studentID uuid.UUID, pts int32, actor domain.User) (service.Result, error)
-	AwardCampaign(ctx context.Context, campaignID int64, studentID uuid.UUID, actor domain.User) (service.Result, error)
+	AwardClassWithOperation(ctx context.Context, sessionID int64, studentID uuid.UUID, pts int32, actor domain.User, operationID uuid.UUID) (service.Result, error)
+	AwardCampaign(ctx context.Context, campaignID int64, studentID uuid.UUID, actor domain.User, operation ...uuid.UUID) (service.Result, error)
 	Correct(ctx context.Context, entryID int64, reason string, actor domain.User) (service.Result, error)
-	Adjust(ctx context.Context, studentID uuid.UUID, pts int32, reason string, actor domain.User) (service.Result, error)
-	Redeem(ctx context.Context, studentID uuid.UUID, rewardID int64) (service.Redeemed, error)
+	AdjustWithOperation(ctx context.Context, studentID uuid.UUID, pts int32, reason string, actor domain.User, operationID uuid.UUID) (service.Result, error)
+	Redeem(ctx context.Context, studentID uuid.UUID, rewardID int64, expectedPoints *int32) (service.Redeemed, error)
 }
 
 type adminCoursesSvc interface {
@@ -172,6 +192,8 @@ type adminStaffSvc interface {
 	CreateRole(ctx context.Context, name string, permissions []domain.Permission, actor domain.User) (domain.Role, error)
 	DeleteRole(ctx context.Context, id int64, actor domain.User) error
 	ResetStaffPassword(ctx context.Context, id uuid.UUID, password string, actor domain.User) error
+	AdminRevokeSession(ctx context.Context, userID uuid.UUID, sessionID string, actor domain.User) (bool, error)
+	AdminRevokeAllSessions(ctx context.Context, userID uuid.UUID, keepStoredID string, actor domain.User) error
 	MySessions(ctx context.Context, userID uuid.UUID) ([]service.SessionView, error)
 	RevokeSession(ctx context.Context, userID uuid.UUID, sessionID string) (bool, error)
 }
@@ -244,6 +266,9 @@ type Server struct {
 	Importer      importerSvc
 	Migration     MigrationService
 	Hub           hubSvc
+	// PhoneCrypto masks student phones in admin DTOs (SEC-002); nil masks
+	// to empty (fail-closed).
+	PhoneCrypto *service.PhoneCrypto
 }
 
 // Router assembles the middleware chain and mounts the route tables.
@@ -262,6 +287,7 @@ func (s *Server) Router() http.Handler {
 	r.Use(requestID)
 	r.Use(chimw.Recoverer)
 	r.Use(requestLogger(s.Log))
+	r.Use(securityHeaders(s.Config))
 	r.Use(chimw.Compress(5))
 
 	// Health, unauthenticated and outside the timeout.
@@ -291,7 +317,7 @@ func (s *Server) Router() http.Handler {
 		r.Route("/student", func(r chi.Router) {
 			mount(r, s.studentLoginRoutes())
 			r.Group(func(r chi.Router) {
-				r.Use(s.requireStudent)
+				r.Use(s.requireStudent, requireStudentLogin)
 				mount(r, s.studentRoutes())
 			})
 		})

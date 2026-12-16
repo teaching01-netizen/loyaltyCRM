@@ -32,12 +32,18 @@ type mediaRepo interface {
 	ByID(ctx context.Context, id uuid.UUID) (store.Media, error)
 }
 
+// MediaScanner reports whether data is infected. A nil scanner means
+// scanning is not configured (dev only — config requires it outside dev).
+// When configured it is fail-closed: scanner errors refuse the upload.
+type MediaScanner func(ctx context.Context, data []byte) (infected bool, err error)
+
 type MediaService struct {
 	media mediaRepo
+	scan  MediaScanner
 }
 
-func NewMediaService(media mediaRepo) *MediaService {
-	return &MediaService{media: media}
+func NewMediaService(media mediaRepo, scan MediaScanner) *MediaService {
+	return &MediaService{media: media, scan: scan}
 }
 
 // MediaView is one uploaded image as the upload and serving doors use it.
@@ -74,6 +80,18 @@ func (s *MediaService) Upload(ctx context.Context, data []byte, filename string,
 	contentType, err := sniffImage(data)
 	if err != nil {
 		return MediaView{}, err
+	}
+	// SEC-006/V5.4.3: antivirus verdict before storage when configured.
+	// Infected uploads are refused with the field named; a scanner failure
+	// is fail-closed (nothing stores unchecked).
+	if s.scan != nil {
+		infected, serr := s.scan(ctx, data)
+		if serr != nil {
+			return MediaView{}, errs.ServiceUnavailable("Image virus check unavailable. Try again later.")
+		}
+		if infected {
+			return MediaView{}, errs.FieldValidation("file", "That file failed the virus check.")
+		}
 	}
 	name := path.Base(strings.TrimSpace(filename))
 	if len(name) > 120 {

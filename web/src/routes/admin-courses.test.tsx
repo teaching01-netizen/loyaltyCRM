@@ -1,12 +1,14 @@
+import { meQuery } from '../shared/api/ops/session'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
 import { stubFetch, problem } from '../test/fetch-stub'
-import { AdminCoursesRoute } from './admin-courses'
+import { AdminCoursesRoute, EnrolRoute } from './admin-courses'
 
 function renderAdminCourses() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(meQuery.queryKey, {permissions:['course','campaign','class_attendance']})
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/admin/courses']}>
@@ -156,6 +158,7 @@ describe('AdminCourses rows', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'New course' }))
     const dialog = await screen.findByRole('dialog', { name: /New course/ })
 
+    await within(dialog).findByLabelText('Attendance campaign')
     const expected = [
       'Active',
       'Name',
@@ -300,6 +303,7 @@ function staffProbe(fail:boolean) {
  return {status:200,body:{teachers:[]}}
  })
  const client=new QueryClient({defaultOptions:{queries:{retry:false,staleTime:30000}}})
+  client.setQueryData(meQuery.queryKey, {permissions:['course','campaign','class_attendance']})
  render(<QueryClientProvider client={client}><MemoryRouter><AdminCoursesRoute/></MemoryRouter></QueryClientProvider>)
  return {client,calls}
 }
@@ -308,6 +312,13 @@ it('staff probe failed lookup',async()=>{
  fireEvent.click(await screen.findByRole('button',{name:'Edit'}))
  const save=await screen.findByRole('button',{name:/Save course/})
  await waitFor(()=>expect(client.getQueryState(['course-campaigns',7])?.status).toBe('error'))
+ const name = screen.getByLabelText('Name')
+ fireEvent.change(name,{target:{value:'Retain this course'}})
+ fireEvent.click(screen.getByText('Cancel'))
+ const prompt = await screen.findByRole('dialog',{name:'Discard unsaved changes?'})
+ fireEvent.click(within(prompt).getByText('Cancel'))
+ expect(name).toHaveValue('Retain this course')
+ expect(save).toBeDisabled()
  fireEvent.click(save)
  await new Promise(resolve=>setTimeout(resolve,60))
  expect(calls.filter(c=>c.method==='PUT').map(c=>c.body)).toEqual([])
@@ -372,6 +383,7 @@ it('staff probe dirty refetch does not advance loaded revision (S03)', async () 
     return { status: 200, body: { teachers: [] } }
   })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(meQuery.queryKey, {permissions:['course','campaign','class_attendance']})
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
@@ -406,4 +418,33 @@ it('staff probe dirty refetch does not advance loaded revision (S03)', async () 
     expected_link_revision: 'a:11|e:21|o:31',
   })
   expect(putBody).not.toHaveProperty('enrollment_campaign_id')
+})
+
+it('explains the student lookup cap on enrolment',async()=>{
+ const students=Array.from({length:20},(_,i)=>({student_id:String(i),full_name:'Student '+i,wcode:'W'+(100000+i)}))
+ stubFetch(path=>({status:200,body:{permissions:['course'],students:path.startsWith('/students')?students:[]}}))
+ render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/admin/courses/7/enrol?query=Stu']}>
+   <Routes><Route path="/admin/courses/:courseId/enrol" element={<EnrolRoute/>}/></Routes>
+ </MemoryRouter></QueryClientProvider>)
+ expect(await screen.findByText(/first 20 matches/)).toBeVisible()
+})
+
+// Regression: a non-numeric course id disabled the enrolments query, which
+// left the status gate on "Loading enrolments" forever instead of saying the
+// address is invalid like the other detail routes do.
+it('rejects a malformed course address on enrolment instead of loading forever', async () => {
+  const { calls } = stubFetch((path) => problem(404, 'not stubbed: ' + path))
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={['/admin/courses/not-a-number/enrol']}>
+        <Routes>
+          <Route path="/admin/courses/:courseId/enrol" element={<EnrolRoute />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  expect(await screen.findByText('That course address is not valid.')).toBeVisible()
+  expect(screen.queryByText(/Loading enrolments/)).toBeNull()
+  expect(screen.getByRole('link', { name: /Back to Courses/ })).toHaveAttribute('href', '/admin/courses')
+  expect(calls.filter((c) => c.path.includes('/courses/'))).toEqual([])
 })

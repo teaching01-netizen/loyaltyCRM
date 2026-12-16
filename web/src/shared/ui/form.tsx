@@ -2,7 +2,8 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import { useMutation } from '@tanstack/react-query'
 import { ProblemError } from '../api/client'
 import { Button } from './button'
-import { BottomDialog } from './dialog'
+import { ConfirmDialog, DialogClose } from './dialog'
+export { ConfirmDialog } from './dialog'
 import { Search as SearchIcon, Xmark } from './icons'
 import { useDebouncedValue } from '../use-debounced'
 
@@ -23,6 +24,14 @@ export function Field({
 }) {
   const id = useId()
   const invalid = Boolean(error)
+  useEffect(() => {
+    const control = document.getElementById(id)
+    if (!control) return
+    if (invalid) control.setAttribute('aria-invalid', 'true')
+    else control.removeAttribute('aria-invalid')
+    if (error || helper) control.setAttribute('aria-describedby', id + '-hint')
+    else control.removeAttribute('aria-describedby')
+  }, [id, invalid, error, helper])
 
   return (
     <div>
@@ -31,11 +40,11 @@ export function Field({
       </label>
       <div className="mt-1.5">{children(id, invalid)}</div>
       {error ? (
-        <p role="alert" className="mt-1.5 text-sub text-red">
+        <p id={id + '-hint'} role="alert" className="mt-1.5 text-sub text-red">
           {error}
         </p>
       ) : helper ? (
-        <p className="mt-1.5 text-sub text-secondary">{helper}</p>
+        <p id={id + '-hint'} className="mt-1.5 text-sub text-secondary">{helper}</p>
       ) : null}
     </div>
   )
@@ -125,11 +134,11 @@ export function SearchField({
   const emitted = useRef(value)
 
   useEffect(() => {
-    if (debounced !== emitted.current) {
+    if (debounced === text && debounced !== emitted.current) {
       emitted.current = debounced
       onQueryChange(debounced)
     }
-  }, [debounced, onQueryChange])
+  }, [debounced, onQueryChange, text])
 
   useEffect(() => {
     if (value !== emitted.current) {
@@ -251,12 +260,10 @@ export function Checkbox({
 export function FormActions({
   submitLabel,
   busy,
-  onCancel,
   disabled,
 }: {
   submitLabel: string
   busy?: boolean
-  onCancel: () => void
   disabled?: boolean
 }) {
   return (
@@ -264,71 +271,8 @@ export function FormActions({
       <Button type="submit" pending={busy} pendingLabel="Saving" disabled={disabled}>
         {submitLabel}
       </Button>
-      <Button variant="quiet" onClick={onCancel}>
-        Cancel
-      </Button>
+      <DialogClose asChild><Button variant="quiet" disabled={busy}>Cancel</Button></DialogClose>
     </div>
-  )
-}
-
-// ConfirmDialog is the one confirmation shape for destructive staff
-// actions (terminate, archive, remove, deactivate, end class): the
-// consequence in words first, one red commit, Cancel beside it. The
-// optional error keeps the dialog open on failure so the person reads
-// why nothing happened instead of a vanished click.
-export function ConfirmDialog({
-  open,
-  title,
-  description,
-  confirmLabel = 'Confirm',
-  busy = false,
-  error = null,
-  onConfirm,
-  onClose,
-}: {
-  open: boolean
-  title: string
-  description: ReactNode
-  confirmLabel?: string
-  busy?: boolean
-  error?: string | null
-  onConfirm: () => void
-  onClose: () => void
-}) {
-  const cancelRef = useRef<HTMLButtonElement>(null)
-  return (
-    <BottomDialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next && !busy) {
-          onClose()
-        }
-      }}
-      title={title}
-      description={description}
-      descriptionTone="body"
-      width="confirm"
-      // Focus lands on Cancel, not the destructive commit: an Enter
-      // pressed a beat too soon must never be the confirmation.
-      onOpenAutoFocus={(event) => {
-        event.preventDefault()
-        cancelRef.current?.focus()
-      }}
-    >
-      {error ? (
-        <p role="alert" className="mt-4 text-sub text-red">
-          {error}
-        </p>
-      ) : null}
-      <div className="mt-6 flex items-center gap-3">
-        <Button variant="danger" className="flex-1" pending={busy} pendingLabel="Working…" onClick={onConfirm}>
-          {confirmLabel}
-        </Button>
-        <Button ref={cancelRef} variant="quiet" disabled={busy} onClick={onClose}>
-          Cancel
-        </Button>
-      </div>
-    </BottomDialog>
   )
 }
 
@@ -340,15 +284,27 @@ export function ConfirmDialog({
 // the error behaviour — including wiring ConfirmDialog-style failures —
 // stops being re-copied per form.
 export function useEntityForm<T>(opts: {
+  deactivate?: { label: string; consequence: string } | false
   submit: () => Promise<T>
   fallback: string
   onSuccess: (result: T) => void
 }) {
   const [error, setError] = useState<string | null>(null)
   const [fields, setFields] = useState<Record<string, string>>({})
+  const [review, setReview] = useState(false)
+  const form = useRef<Element | null>(null)
+  useEffect(() => {
+    if (error) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
+  }, [error, fields])
   const mutation = useMutation({
     mutationFn: opts.submit,
-    onSuccess: opts.onSuccess,
+    onSuccess: result => {
+      // A create can navigate before React commits the sheet's unmount.
+      const sheet = form.current?.closest<HTMLElement>('[role="dialog"]')
+      if (sheet) delete sheet.dataset.staffDirty
+      form.current?.removeAttribute('data-staff-dirty')
+      opts.onSuccess(result)
+    },
     onError: (err) => {
       if (err instanceof ProblemError) {
         setFields(err.fields)
@@ -360,11 +316,17 @@ export function useEntityForm<T>(opts: {
   })
   function submit(event: FormEvent) {
     event.preventDefault()
+    form.current = event.currentTarget
     setError(null)
     setFields({})
-    mutation.mutate()
+    if (opts.deactivate) setReview(true)
+    else mutation.mutate()
   }
-  return { error, fields, submit, pending: mutation.isPending }
+  const confirmation = opts.deactivate && <ConfirmDialog open={review}
+    title={opts.deactivate.label + '?'} description={opts.deactivate.consequence}
+    confirmLabel={opts.deactivate.label} onClose={() => setReview(false)}
+    onConfirm={() => { setReview(false); mutation.mutate() }} />
+  return { error, fields, submit, pending: mutation.isPending, confirmation }
 }
 
 // FormError is the one place a whole-form failure appears, above the actions.

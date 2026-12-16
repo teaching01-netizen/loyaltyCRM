@@ -1,8 +1,12 @@
+import { newOperationId } from '../shared/operation-id'
+import { snackbar } from '../shared/snackbar'
+import { meQuery } from '../shared/api/ops/session'
+import { useFilter, useListContext } from '../shared/use-filter'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as Dialog from '@radix-ui/react-dialog'
-import { problemDetail } from '../shared/api/client'
+import { post, problemDetail } from '../shared/api/client'
 import { awardRoomPoints, closeRoom, getRoom, manualRoomCheckIn, openRoom, removeRoomCheckIn, restartRoomQR, rotateRoomQR } from '../shared/api/ops/room'
 import { qk } from '../shared/api/keys'
 import type { Room, RosterEntry } from '../shared/api/types'
@@ -14,7 +18,9 @@ import { ConfirmDialog } from '../shared/ui/form'
 
 // The room screen. This is the product: one loud object (the code), one loud
 // number (the counter), and a roster where the exception carries the ink.
+type RoomEdit = { kind: 'award' | 'manual'; entry: RosterEntry }
 export function RoomRoute() {
+  const { source, linkState } = useListContext()
   const params = useParams()
   const sessionId = Number(params.sessionId)
 
@@ -36,11 +42,22 @@ export function RoomRoute() {
   })
 
   const queryClient = useQueryClient()
+  const [edit, setEdit] = useState<RoomEdit>()
   const [ending, setEnding] = useState(false)
+  const pause = useMutation({
+    mutationFn: (paused: boolean) => paused ? restartRoomQR(sessionId) : post(`/sessions/${sessionId}/qr/pause`),
+    onSuccess: (_, paused) => {
+      if (!paused) queryClient.setQueryData<Room>(qk.room(sessionId), old =>
+        old && {...old, qr: {...old.qr, paused: true, svg: '', token: ''}})
+    },
+    onSettled: () => queryClient.invalidateQueries({queryKey:qk.room(sessionId)}),
+  })
   const endRoom = useMutation({
     mutationFn: () => closeRoom(sessionId),
     onSuccess: () => {
       setEnding(false)
+      void queryClient.invalidateQueries({queryKey:qk.coursesPrefix()})
+      void queryClient.invalidateQueries({queryKey:['course']})
       void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
     },
   })
@@ -49,7 +66,7 @@ export function RoomRoute() {
     return <p className="text-base text-ink">That class address is not valid.</p>
   }
 
-  if (room.isPending || room.isError) {
+  if (!room.data) {
     return queryGate(room, 'the room', {
       pending: <RoomSkeleton />,
       action: (
@@ -61,19 +78,32 @@ export function RoomRoute() {
   }
 
   const { session, qr, roster } = room.data
+  // Keep the editor outside filtered rows. Live roster updates and room
+  // closure must never unmount a teacher's unfinished note or award.
+  const current = edit && roster.find(row => row.student_id === edit.entry.student_id)
+  const editable = session.status === 'live' || session.status === 'closed'
+  const editor = edit && (edit.kind === 'award' ?
+    <AwardSheet key={`award-${sessionId}-${edit.entry.student_id}`} open entry={current ?? edit.entry} sessionId={sessionId}
+      blocked={!editable || !current?.can_award} sessionLimit={session.limit_participation_points}
+      onOpenChange={() => setEdit(undefined)} /> :
+    <ManualSheet key="manual" open entry={current ?? edit.entry} sessionId={sessionId}
+      blocked={!editable || !current || current.checked_in} onOpenChange={() => setEdit(undefined)} />)
   const notIn = roster.filter((entry) => !entry.checked_in)
 
   // A class that is not open gets no code. The room says which state it is in
   // and offers the one action that changes it, because a projected code that
   // nobody can use is the worst thing this screen can show.
+  if (session.status === 'cancelled') return <section>{editor}<h1>This class is cancelled</h1><TextLink state={{staffList:source}} to={`/courses/${session.course_id}`}>Class list</TextLink></section>
   if (session.status !== 'live') {
     return (
       <section>
+        {editor}
+        {room.isError && queryGate(room, 'the room')}
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h1 className="text-lg">{session.campaign.name}</h1>
-          <p className="text-sub text-secondary">{session.name}</p>
+          <h1 className="text-lg">{session.name}</h1>
+          <p className="text-sub text-secondary">{session.campaign.name}</p>
           <div className="flex-1" />
-          <TextLink to={`/courses/${session.course_id}`}>Class list</TextLink>
+          <TextLink state={{staffList:source}} to={`/courses/${session.course_id}`}>Class list</TextLink>
         </div>
 
         <div className="mt-8 max-w-[32rem] rounded-xl border border-line bg-surface p-6">
@@ -85,44 +115,58 @@ export function RoomRoute() {
               ? 'The roster is kept. Open the class again to show a QR code for check-in.'
               : 'Open the class to show a QR code and take check-ins.'}
           </p>
+          {session.status === 'closed' && <TextLink state={linkState} to={`/rooms/${sessionId}/absences`}>Absences</TextLink>}
           <OpenRoomButton sessionId={sessionId} label={session.status === 'closed' ? 'Open QR code to check in again' : 'Open QR code to check in'} />
         </div>
 
-        <Roster roster={roster} sessionId={sessionId} closed={session.status === 'closed'} sessionLimit={session.limit_participation_points} />
+        <Roster roster={roster} sessionId={sessionId} readOnly={session.status !== 'closed'} onEdit={setEdit} />
       </section>
     )
   }
 
   return (
     <section>
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h1 className="text-lg">{session.campaign.name}</h1>
-        <p className="text-sub text-secondary">
-          {session.name} · {session.campaign.points} points per student
-          {session.campaign.limit_per_student ? ` · max ${session.campaign.limit_per_student}` : ''}
-        </p>
-        <div className="flex-1" />
-        <ConnectionState streamOpen={streamOpen} />
-        <Link
-          to={`/rooms/${sessionId}/absences`}
-          className={buttonClass({ variant: 'secondary', size: 'xs' })}
-        >
-          Absences
-        </Link>
-        <Button variant="dangerQuiet" size="xs" onClick={() => setEnding(true)}>
-          End class
-        </Button>
-        <TextLink to={`/courses/${session.course_id}`}>Class list</TextLink>
+      {editor}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-lg">{session.name}</h1>
+          <p className="break-words text-sub text-secondary">
+            {session.campaign.name} · {session.campaign.points} points per student
+            {session.campaign.limit_per_student
+              ? `, max ${session.campaign.limit_per_student === 1 ? 'once' : `${session.campaign.limit_per_student} times`}`
+              : ''}
+          </p>
+          <ConnectionState streamOpen={streamOpen} />
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <Link
+            state={linkState} to={`/rooms/${sessionId}/absences`}
+            className={buttonClass({ variant: 'secondary', size: 'xs' })}
+          >
+            Absences
+          </Link>
+          <Button variant="dangerQuiet" size="xs" onClick={() => setEnding(true)}>
+            End class
+          </Button>
+          <TextLink state={{staffList:source}} to={`/courses/${session.course_id}`}>Class list</TextLink>
+        </div>
       </div>
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-[5fr_4fr]">
-        <QrPanel
-          svg={qr.svg}
-          rotation={qr.rotation}
-          expiresAt={qr.expires_at}
-          exhausted={qr.cycle_exhausted}
-          sessionId={sessionId}
-        />
+      {room.isError && queryGate(room, 'the room')}
+      <div className="live-class mt-6 grid gap-6">
+        <div className="space-y-3">
+          <Button size="sm" variant="secondary" pending={pause.isPending} pendingLabel="Updating…"
+            onClick={() => pause.mutate(Boolean(qr.paused))}>{qr.paused ? 'Resume QR' : 'Pause QR'}</Button>
+          {pause.isError && <p role="alert">{problemDetail(pause.error,'Could not change QR check-in. Try again.')}</p>}
+          {qr.paused ? <p role="status">QR check-in is paused. Resume to issue a new code.</p> : <QrPanel
+            issuedAt={qr.issued_at}
+            svg={qr.svg}
+            rotation={qr.rotation}
+            expiresAt={qr.expires_at}
+            exhausted={qr.cycle_exhausted}
+            sessionId={sessionId}
+          />}
+        </div>
 
         <div>
           <p className="num text-display leading-none tracking-tight text-ink">
@@ -138,7 +182,7 @@ export function RoomRoute() {
             <p className="mt-1 text-sub text-secondary">Everyone is in</p>
           )}
 
-          <Roster roster={roster} sessionId={sessionId} sessionLimit={session.limit_participation_points} />
+          <Roster roster={roster} sessionId={sessionId} onEdit={setEdit} />
         </div>
       </div>
 
@@ -163,23 +207,28 @@ export function RoomRoute() {
 // StudentRow. The ring and the check carry presence, never a colour: it survives
 // a projector, a monochrome screenshot and a colour-blind teacher.
 function StudentRow({
+  ledgerState,
   entry,
   sessionId,
   readOnly = false,
-  closed = false,
-  sessionLimit,
+  onEdit,
 }: {
+  ledgerState?: { staffList: string }
   entry: RosterEntry
   sessionId: number
   readOnly?: boolean
-  // closed: the class has ended. Manual check-in and undo stay hidden,
-  // but a checked-in student can still be given participation points.
-  closed?: boolean
-  sessionLimit?: number
+  onEdit: (edit: RoomEdit) => void
 }) {
   const queryClient = useQueryClient()
-  const [open, setOpen] = useState(false)
-  const [manualOpen, setManualOpen] = useState(false)
+  const [correction, setCorrection] = useState<NonNullable<RosterEntry['correctable_awards']>[number]>()
+  const reverse = useMutation({
+    mutationFn: (id: number) => post(`/awards/${id}/correct`, { reason: 'Incorrect classroom award' }),
+    onSuccess: () => {
+      snackbar.show('Award reversed.')
+      setCorrection(undefined)
+      void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
+    },
+  })
   const [undoConfirmOpen, setUndoConfirmOpen] = useState(false)
   const [undoError, setUndoError] = useState<string | null>(null)
   const checkedIn = entry.checked_in
@@ -188,6 +237,7 @@ function StudentRow({
     mutationFn: () =>
       removeRoomCheckIn(sessionId, entry.student_id),
     onSuccess: () => {
+      snackbar.show('Manual check-in removed.')
       setUndoError(null)
       setUndoConfirmOpen(false)
       void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
@@ -201,7 +251,7 @@ function StudentRow({
 
   return (
     <>
-      <li className="flex items-center gap-3 border-b border-line py-2.5">
+      <li className="flex flex-wrap items-center gap-3 border-b border-line py-2.5">
         <span aria-hidden="true" className="shrink-0">
           {checkedIn ? (
             <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
@@ -223,34 +273,33 @@ function StudentRow({
 
         <span
           className={[
-            'min-w-0 flex-1 truncate text-base',
+            'min-w-24 flex-1 break-words text-base',
             checkedIn ? 'text-muted' : 'font-medium text-ink',
           ].join(' ')}
         >
-          {entry.full_name}
+          {ledgerState ? <Link className="underline underline-offset-2" state={ledgerState}
+            to={`/students/${entry.student_id}`}>{entry.full_name}</Link> : entry.full_name}
           <span className="sr-only">{checkedIn ? ', checked in' : ', not checked in'}</span>
+          <span className="num block text-sub text-secondary">
+            <span className="whitespace-nowrap">{entry.wcode}</span>
+            {entry.points_awarded > 0 && <span className="ml-2">+{entry.points_awarded}</span>}
+          </span>
         </span>
 
-        <span className="num shrink-0 text-sub text-secondary">{entry.wcode}</span>
-
-        {entry.points_awarded > 0 ? (
-          <span className="num shrink-0 text-sub text-secondary">+{entry.points_awarded}</span>
-        ) : null}
-
-        <span className="flex shrink-0 items-center gap-2">
-          {!checkedIn && !readOnly && !closed ? (
+        <span className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
+          {!checkedIn && !readOnly ? (
             <Button
               variant="secondary"
               size="xs"
               className="shrink-0"
-              onClick={() => setManualOpen(true)}
+              onClick={() => onEdit({kind: 'manual', entry})}
               aria-label={`Mark ${entry.full_name} present manually`}
             >
               Mark present
             </Button>
           ) : null}
 
-          {checkedIn && entry.checkin_source === 'manual' && !readOnly && !closed ? (
+          {checkedIn && entry.checkin_source === 'manual' && !readOnly ? (
             <Button
               variant="secondary"
               size="xs"
@@ -264,33 +313,30 @@ function StudentRow({
             </Button>
           ) : null}
 
+          {!readOnly && entry.correctable_awards?.map((award, index) => (
+            <Button key={award.entry_id} size="xs" variant="quiet"
+              aria-label={`Correct ${award.points} points for ${entry.full_name}, award ${index + 1}`}
+              onClick={() => { reverse.reset(); setCorrection(award) }}>Correct +{award.points}</Button>
+          ))}
+          {correction && <ConfirmDialog open title={`Reverse award for ${entry.full_name}?`}
+            description={<><span className="font-mono">{entry.wcode}</span> · {new Date(correction.created_at).toLocaleString()} · Subtract {correction.points} points. The original award stays in the ledger.</>}
+            confirmLabel={`Reverse ${correction.points} points`} busy={reverse.isPending}
+            error={reverse.isError ? problemDetail(reverse.error, 'Could not reverse the award. Try again.') : null}
+            onConfirm={() => reverse.mutate(correction.entry_id)} onClose={() => setCorrection(undefined)} />}
           {entry.can_award && !readOnly ? (
             <button
               type="button"
-              onClick={() => setOpen(true)}
+              onClick={() => onEdit({kind: 'award', entry})}
               aria-label={`Award points to ${entry.full_name}`}
-              className="flex h-11 w-11 md:h-8 md:w-8 shrink-0 items-center justify-center rounded-sm border border-line text-md text-ink transition-transform duration-140 ease-spring"
+              className={buttonClass({ variant: 'secondary', size: 'xs' })}
             >
-              +
+              + Points
             </button>
           ) : (
             <span className="w-11 md:w-8 shrink-0" />
           )}
         </span>
 
-        <AwardSheet
-          open={open}
-          onOpenChange={setOpen}
-          entry={entry}
-          sessionId={sessionId}
-          sessionLimit={sessionLimit}
-        />
-        <ManualSheet
-          open={manualOpen}
-          onOpenChange={setManualOpen}
-          entry={entry}
-          sessionId={sessionId}
-        />
         <ConfirmDialog
           open={undoConfirmOpen}
           title={`Remove ${entry.full_name}'s check-in?`}
@@ -323,12 +369,14 @@ function StudentRow({
 // AwardSheet is a sheet, not a browser prompt: it shows the limit in words and
 // the resulting balance before the teacher commits.
 function AwardSheet({
+  blocked,
   open,
   onOpenChange,
   entry,
   sessionId,
   sessionLimit,
 }: {
+  blocked: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
   entry: RosterEntry
@@ -336,7 +384,8 @@ function AwardSheet({
   sessionLimit?: number
 }) {
   const queryClient = useQueryClient()
-  const [points, setPoints] = useState(10)
+  const [amount, setAmount] = useState('10')
+  const points = Number(amount)
   const [serverError, setServerError] = useState<string | null>(null)
   // What this student may still receive this class. Null means the class
   // sets no per-class cap; the global per-award ceiling (1000) still binds.
@@ -345,7 +394,7 @@ function AwardSheet({
 
   useEffect(() => {
     if (open) {
-      setPoints(remaining !== null ? Math.min(10, Math.max(1, remaining)) : 10)
+      setAmount(String(Math.min(10, Math.max(1, cap))))
       setServerError(null)
     }
     // Reset on open only: remaining changes while the sheet is up (a scan
@@ -353,10 +402,11 @@ function AwardSheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
+  const [operationId] = useState(newOperationId)
   const award = useMutation({
-    mutationFn: () =>
-awardRoomPoints(sessionId, entry.student_id, points),
+    mutationFn: () => awardRoomPoints(sessionId, entry.student_id, points, operationId),
     onSuccess: () => {
+      snackbar.show(`Awarded ${points} points to ${entry.wcode}.`)
       setServerError(null)
       onOpenChange(false)
       void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
@@ -369,16 +419,18 @@ awardRoomPoints(sessionId, entry.student_id, points),
   return (
     <BottomDialog
       open={open}
+      dismissible={!award.isPending}
       onOpenChange={onOpenChange}
       title={entry.full_name}
       description={
         <>
-          {entry.wcode}
+          <span className="num whitespace-nowrap">{entry.wcode}</span>
           {entry.points_awarded > 0 ? ` · ${entry.points_awarded} points this class` : ''}
         </>
       }
     >
 
+          {blocked && <p role="alert">This award is no longer available. Your draft is still here.</p>}
           <div className="mt-6 flex items-center gap-3">
             <label htmlFor="points" className="text-sub font-medium text-ink">
               Points
@@ -389,8 +441,8 @@ awardRoomPoints(sessionId, entry.student_id, points),
               min={1}
               max={remaining ?? 1000}
               disabled={award.isPending}
-              value={points}
-              onChange={(event) => setPoints(Number(event.target.value))}
+              value={amount}
+              onChange={(event) => setAmount(event.target.value)}
               className="num h-11 md:h-10 w-24 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
             />
             <p className="text-sub text-secondary">
@@ -409,16 +461,16 @@ awardRoomPoints(sessionId, entry.student_id, points),
               className="flex-1"
               pending={award.isPending}
               pendingLabel="Awarding"
-              disabled={!(points >= 1 && points <= cap)}
+              disabled={blocked || !Number.isInteger(points) || points < 1 || points > cap}
               onClick={() => {
                 setServerError(null)
                 award.mutate()
               }}
             >
-              Award {points} points
+              {amount ? `Award ${amount} points` : 'Award points'}
             </Button>
             <Dialog.Close asChild>
-              <Button variant="quiet">Cancel</Button>
+              <Button variant="quiet" disabled={award.isPending}>Cancel</Button>
             </Dialog.Close>
           </div>
     </BottomDialog>
@@ -430,11 +482,13 @@ awardRoomPoints(sessionId, entry.student_id, points),
 // manual attendance awards no points by itself -- the + sheet beside it
 // is where class points are given.
 function ManualSheet({
+  blocked,
   open,
   onOpenChange,
   entry,
   sessionId,
 }: {
+  blocked: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
   entry: RosterEntry
@@ -445,9 +499,9 @@ function ManualSheet({
   const [serverError, setServerError] = useState<string | null>(null)
 
   const mark = useMutation({
-    mutationFn: () =>
-manualRoomCheckIn(sessionId, entry.student_id, note.trim()),
+    mutationFn: () => manualRoomCheckIn(sessionId, entry.student_id, note.trim()),
     onSuccess: () => {
+      snackbar.show(`${entry.wcode} marked present.`)
       setServerError(null)
       setNote('')
       onOpenChange(false)
@@ -465,6 +519,7 @@ manualRoomCheckIn(sessionId, entry.student_id, note.trim()),
   return (
     <BottomDialog
       open={open}
+      dismissible={!mark.isPending}
       onOpenChange={(next) => {
         onOpenChange(next)
         if (!next) {
@@ -473,9 +528,10 @@ manualRoomCheckIn(sessionId, entry.student_id, note.trim()),
         }
       }}
       title={entry.full_name}
-      description={`${entry.wcode} · Manual check-in records attendance with your note. Class points are given separately with the + button.`}
+      description={<><span className="num whitespace-nowrap">{entry.wcode}</span> · Manual check-in records attendance with your note. Class points are given separately with + Points.</>}
     >
 
+          {blocked && <p role="alert">Attendance changed. Review the roster before marking this student present.</p>}
           <label htmlFor={`manual-note-${entry.student_id}`} className="mt-6 block text-sub font-medium text-ink">
             Why is this manual?
           </label>
@@ -501,7 +557,7 @@ manualRoomCheckIn(sessionId, entry.student_id, note.trim()),
               className="flex-1"
               pending={mark.isPending}
               pendingLabel="Marking…"
-              disabled={!ready}
+              disabled={blocked || !ready}
               onClick={() => {
                 setServerError(null)
                 mark.mutate()
@@ -510,7 +566,7 @@ manualRoomCheckIn(sessionId, entry.student_id, note.trim()),
               Mark present
             </Button>
             <Dialog.Close asChild>
-              <Button variant="quiet">Cancel</Button>
+              <Button variant="quiet" disabled={mark.isPending}>Cancel</Button>
             </Dialog.Close>
           </div>
     </BottomDialog>
@@ -518,12 +574,14 @@ manualRoomCheckIn(sessionId, entry.student_id, note.trim()),
 }
 
 function QrPanel({
+  issuedAt,
   svg,
   rotation,
   expiresAt,
   exhausted,
   sessionId,
 }: {
+  issuedAt: string
   svg: string
   rotation: number
   expiresAt: string
@@ -545,7 +603,7 @@ function QrPanel({
   }, [expiresAt])
 
   const rotate = useMutation({
-    mutationFn: () => rotateRoomQR(sessionId),
+    mutationFn: () => rotateRoomQR(sessionId, expiresAt),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
     },
@@ -573,20 +631,25 @@ function QrPanel({
   const rotateRef = useRef(rotate.mutate)
   rotateRef.current = rotate.mutate
 
+  const attempted = useRef('')
   useEffect(() => {
     if (rotate.isPending || exhausted || remaining > 0 || rotation < 0) {
       return
     }
+    const key = [sessionId, rotation, expiresAt].join('/')
+    if (attempted.current === key || secondsLeft(expiresAt) > 0) return
+    attempted.current = key
     rotateRef.current()
-  }, [exhausted, remaining, rotation, rotate.isPending])
+  }, [sessionId, expiresAt, exhausted, remaining, rotation, rotate.isPending])
 
-  if (exhausted) {
+  if (exhausted && secondsLeft(expiresAt) <= 0) {
     return (
       <div className="flex flex-col items-center justify-center rounded-xl border border-line bg-surface p-8 text-center">
         <p className="text-md font-medium text-ink">This code has finished its cycle</p>
         <p className="mt-1 text-sub text-secondary">
           The room is still open. Start a new cycle when the class is ready.
         </p>
+        {restart.isError && <p role="alert">{problemDetail(restart.error, "Could not restart. Try again.")}</p>}
         <Button className="mt-6" pending={restart.isPending} pendingLabel="Starting…" onClick={() => restart.mutate()}>
           Start a new code
         </Button>
@@ -595,18 +658,19 @@ function QrPanel({
   }
 
   return (
-    <div className="flex flex-col items-center rounded-xl border border-line bg-surface p-8">
-      <p className="text-sub text-secondary">{rotation > 0 ? 'Scan to check in' : 'Scan to check in'}</p>
+    <div className="flex flex-col items-center rounded-xl border border-line bg-surface p-4 xl:p-6">
+      <p className="text-sub text-secondary">Scan with your phone camera to check in</p>
 
-      <div className="mt-4 flex w-full justify-center">
+      {remaining > 0 && <div className="mt-4 flex w-full justify-center">
         <div
-          className="w-full max-w-[min(100%,28rem)] [&>svg]:h-auto [&>svg]:w-full [&>svg]:rounded-none"
+          className="qr-symbol w-full max-w-[min(100%,28rem)] [&>svg]:h-auto [&>svg]:w-full [&>svg]:rounded-none"
           // The SVG is server-rendered: pure black on pure white, four module
           // quiet zone, no rounding, no tint, no logo. Deterministic, so every
           // projector shows the same code.
           dangerouslySetInnerHTML={{ __html: svg }}
         />
-      </div>
+      </div>}
+      {rotate.isError && <p role="alert">{problemDetail(rotate.error, "Could not refresh.")}</p>}
 
       <div
         aria-hidden="true"
@@ -614,18 +678,18 @@ function QrPanel({
       >
         <div
           className="h-full w-full origin-left bg-teal transition-transform duration-200 ease-linear"
-          style={{ transform: `scaleX(${Math.max(0, Math.min(1, remaining / 45))})` }}
+          style={{ transform: `scaleX(${Math.max(0, Math.min(1, remaining / Math.max(1, (Date.parse(expiresAt) - Date.parse(issuedAt)) / 1000)))})` }}
         />
       </div>
 
       <p className="num mt-2 text-sub text-secondary">
-        {remaining > 0 ? `New code in ${formatSeconds(remaining)}` : 'Getting a new code'}
+        {remaining > 0 ? `New code in ${formatSeconds(remaining)}` : rotate.isError ? 'Could not refresh. Try again below.' : 'Getting a new code'}
       </p>
 
       <button
         type="button"
         onClick={() => rotateRef.current()}
-        disabled={rotate.isPending}
+        disabled={rotate.isPending || exhausted}
         aria-busy={rotate.isPending}
         className={`mt-2 -mx-2 px-2 ${textLinkClass} disabled:opacity-60`}
       >
@@ -729,6 +793,8 @@ function useRoomStream(sessionId: number, enabled: boolean) {
       const isRemoval = Boolean(payload.removed_by)
       const isAttendance = Boolean(payload.source || payload.checked_in_at)
       const isPoints = payload.points_awarded != null || Boolean(payload.awarded_by)
+      const closedSession =
+        queryClient.getQueryData<Room>(qk.room(sessionId))?.session.status === 'closed'
 
       if (!isRemoval && !isAttendance) {
         scheduleRefresh()
@@ -778,9 +844,14 @@ function useRoomStream(sessionId: number, enabled: boolean) {
 
       // A scan may have auto-awarded points the wire does not carry, and a
       // combined points+attendance event would too: take totals/can_award
-      // from the server. Manual check-ins and removals award nothing, so
-      // their attendance patch above stands on its own.
+      // from the server. Manual check-ins and removals award nothing, so in
+      // a live class their attendance patch above stands on its own.
+      // In a closed class a student is only awardable once checked in, and
+      // the wire event does not carry can_award: refresh after a manual
+      // check-in or undo there so the points control matches the server.
       if (!isRemoval && (isPoints || payload.source !== 'manual')) {
+        scheduleRefresh()
+      } else if (closedSession) {
         scheduleRefresh()
       }
     })
@@ -872,31 +943,48 @@ function Roster({
   roster,
   sessionId,
   readOnly = false,
-  closed = false,
-  sessionLimit,
+  onEdit,
 }: {
   roster: RosterEntry[]
   sessionId: number
   readOnly?: boolean
-  closed?: boolean
-  sessionLimit?: number
+  onEdit: (edit: RoomEdit) => void
 }) {
+  const { linkState } = useListContext()
+  const canViewLedger = useQuery(meQuery).data?.permissions.includes('point')
   const notIn = roster.filter((entry) => !entry.checked_in)
-  const inRoom = roster.filter((entry) => entry.checked_in)
+  const [search, setSearch] = useFilter('search')
+  const [filter, setFilter] = useFilter('missing')
+  const missing = filter === '1'
+  const term = search.trim().toLowerCase()
+  const matches = (missing ? notIn : roster).filter(entry =>
+    `${entry.full_name} ${entry.wcode}`.toLowerCase().includes(term))
 
   return (
-    <ul className="mt-5 border-t border-line">
-      {[...notIn, ...inRoom].map((entry) => (
+    <div className="roster-tools mt-5">
+      <div className="flex flex-wrap items-center gap-2">
+        <input type="search" className="staff-search" aria-label="Search roster" placeholder="Name or W-code"
+          value={search} onChange={event => setSearch(event.target.value)} />
+        <button type="button" className="staff-filter" aria-pressed={missing}
+          onClick={() => setFilter(missing ? '' : '1')}>Missing only</button>
+      </div>
+      {(missing || search) && <div className="mt-3 flex items-center justify-between text-sub">
+        <span role="status">{matches.length ? `Showing ${matches.length} of ${roster.length}` : 'No matching students'}</span>
+        <button type="button" className="p-2 underline" onClick={() => { setSearch('', ['missing']) }}>Reset roster</button>
+      </div>}
+    <ul className="mt-3 border-t border-line">
+      {matches.map((entry) => (
         <StudentRow
+          ledgerState={canViewLedger ? linkState : undefined}
           key={entry.student_id}
           entry={entry}
           sessionId={sessionId}
           readOnly={readOnly}
-          closed={closed}
-          sessionLimit={sessionLimit}
+          onEdit={onEdit}
         />
       ))}
     </ul>
+    </div>
   )
 }
 
@@ -910,6 +998,8 @@ function OpenRoomButton({ sessionId, label }: { sessionId: number; label: string
     onSuccess: (data) => {
       setError(null)
       queryClient.setQueryData(qk.room(sessionId), data)
+      void queryClient.invalidateQueries({queryKey:qk.coursesPrefix()})
+      void queryClient.invalidateQueries({queryKey:qk.course(data.session.course_id)})
     },
     onError: (err) => {
       setError(problemDetail(err, 'The class could not open. Try again.'))

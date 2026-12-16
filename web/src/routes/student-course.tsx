@@ -2,6 +2,9 @@ import { Link, useParams } from 'react-router-dom'
 import { formatDate, formatDateTime, formatPoints } from '../shared/format'
 import type { StudentCourseSession } from '../shared/api/types'
 import { useStudentCourseDetail } from '../shared/student-data'
+import { ProblemError } from '../shared/api/client'
+import { studentProblemCopy } from '../shared/student-copy'
+import { studentIdParam } from '../shared/student-intent'
 import { SessionCard } from '../shared/session-card'
 import { BackIcon, ProgressBar, Skeleton } from '../shared/ui/student'
 
@@ -12,31 +15,37 @@ import { BackIcon, ProgressBar, Skeleton } from '../shared/ui/student'
 // classes tab lit (StudentTabs).
 export function StudentCourseRoute() {
   const params = useParams()
-  const courseId = Number(params.courseId)
+  const courseId = studentIdParam(params.courseId)
   const detail = useStudentCourseDetail(courseId)
 
-  if (detail.isPending) {
+  const back = <Link className="inline-flex min-h-touch items-center gap-1 text-tealdeep" to="/student"><BackIcon /> Back to classes</Link>
+  if (!courseId) return <div>{back}<h1 className="text-xl">Invalid course link</h1><p>Open the course from your classes.</p></div>
+
+  if (detail.isPending || (detail.error instanceof ProblemError && detail.error.problem.status === 401)) {
     return (
       <div>
+        {back}
         <Skeleton className="h-8 w-48" />
         <Skeleton className="mt-4 h-24 w-full rounded-2xl" />
         <Skeleton className="mt-4 h-32 w-full rounded-2xl" />
-        <p className="mt-6 text-base text-secondary">
-          Loading
+        <p role="status" className="mt-6 text-base text-secondary">
+          Loading course…
         </p>
       </div>
     )
   }
 
   if (detail.isError || !detail.data) {
+    const missing = detail.error instanceof ProblemError && detail.error.problem.status === 404
     return (
       <div className="pb-6">
-        <h1 className="text-xl font-semibold tracking-tight text-ink">
-          Course not found
-        </h1>
-        <p className="mt-2 text-base text-secondary">
-          This course may no longer be in your list
+        {back}
+        <h1 className="text-xl font-semibold text-ink">{missing ? 'Course not found' : 'Couldn’t load this course'}</h1>
+        <p role="alert" className="mt-2 text-base text-secondary">
+          {missing ? 'Check your class list or ask at the office about enrolment.'
+            : studentProblemCopy(detail.error, 'Check your connection and try again.')}
         </p>
+        {!missing && <button className="student-secondary w-full" onClick={() => void detail.refetch()}>Try again</button>}
       </div>
     )
   }
@@ -53,17 +62,14 @@ export function StudentCourseRoute() {
 
   return (
     <div className="pb-6">
-      <Link to="/student" className="-ml-1 flex min-h-touch w-fit items-center gap-1 rounded-md text-base text-secondary transition-colors hover:text-ink">
-        <BackIcon />
-        <span>Back</span>
-      </Link>
+      {back}
       <h1 className="mt-1 text-xl font-semibold tracking-tight text-ink">{course.course_name}</h1>
       {course.teacher_name ? (
         <p className="mt-1 text-base text-secondary">
-          Teacher {course.teacher_name}
+          {course.teacher_name}
         </p>
       ) : null}
-      <p className="num mt-0.5 text-sub text-secondary">
+      <p className="mt-0.5 text-base text-secondary">
         {formatDate(course.starts_on)} – {formatDate(course.ends_on)}
       </p>
       {course.detail ? (
@@ -75,36 +81,35 @@ export function StudentCourseRoute() {
         className="mt-6 rounded-2xl border border-line bg-surface px-5 py-5 shadow-card"
       >
         <div className="flex items-baseline justify-between gap-3">
-          <p className="text-sub font-medium text-secondary">Attended</p>
-          <p className="num text-sub text-secondary">
+          <p className="text-md font-semibold text-ink">Classes attended</p>
+          <p className="text-md font-semibold tabular-nums text-tealdeep">
             {progress.attended}/{progress.held}
           </p>
         </div>
         <div className="mt-2.5">
           <ProgressBar value={progress.attended} max={progress.held} label="Attended" />
         </div>
-        <p className="mt-3 text-base text-body">
-          <span className="num font-semibold text-ink">{progress.attended} of {progress.held}</span> classes attended
-        </p>
         <div className="mt-4 grid grid-cols-2 gap-3 border-t border-line pt-4">
           <div>
-            <p className="num text-xl font-semibold tracking-tight text-ink">
+            <p className="tabular-nums text-xl font-semibold tracking-tight text-ink">
               {formatPoints(progress.points_earned)}
             </p>
-            <p className="mt-1 text-sub text-secondary">Points from this course</p>
+            <p className="mt-1 text-sub text-secondary">Points earned</p>
           </div>
           <div>
-            <p className="num text-xl font-semibold tracking-tight text-ink">{progress.upcoming}</p>
-            <p className="mt-1 text-sub text-secondary">Remaining</p>
+            <p className="tabular-nums text-xl font-semibold tracking-tight text-ink">{progress.upcoming}</p>
+            <p className="mt-1 text-sub text-secondary">Classes left</p>
           </div>
         </div>
       </section>
 
+      {!sessions.length && <p className="mt-6">No classes scheduled yet. Ask your teacher about the first class.</p>}
       {live.length > 0 ? (
         <ul className="mt-6 space-y-3">
           {live.map((row) => (
             <SessionCard
               key={row.session_id}
+              sessionId={row.session_id}
               eyebrow="Happening now"
               sessionName={row.session_name}
               startsAt={row.starts_at}
@@ -119,7 +124,7 @@ export function StudentCourseRoute() {
 
       {past.length > 0 ? (
         <section aria-label="Past" className="mt-8">
-          <h2 className="text-base font-semibold text-secondary">
+          <h2 className="text-lg font-semibold text-ink">
             Past
           </h2>
           <ul className="mt-3 overflow-hidden rounded-2xl border border-line bg-surface">
@@ -130,10 +135,10 @@ export function StudentCourseRoute() {
                   when={row.starts_at ? formatDateTime(row.starts_at) : ''}
                   right={
                     row.checked_in
-                      ? `Checked in${row.points_earned > 0 ? ' +' + formatPoints(row.points_earned) : ''}`
+                      ? `Checked in${row.points_earned > 0 ? ' +' + formatPoints(row.points_earned) + ' points' : ' · 0 points'}`
                       : row.status === 'cancelled'
                         ? 'Cancelled'
-                        : 'Absent'
+                        : row.status === 'closed' ? 'Absent' : 'No check-in recorded'
                   }
                 />
               </li>
@@ -144,7 +149,7 @@ export function StudentCourseRoute() {
 
       {upcoming.length > 0 ? (
         <section aria-label="Upcoming" className="mt-8">
-          <h2 className="text-base font-semibold text-secondary">
+          <h2 className="text-lg font-semibold text-ink">
             Upcoming
           </h2>
           <ul className="mt-3 overflow-hidden rounded-2xl border border-line bg-surface">
@@ -153,7 +158,7 @@ export function StudentCourseRoute() {
                 <SessionRow
                   title={row.session_name}
                   when={row.starts_at ? formatDateTime(row.starts_at) : ''}
-                  right={`${row.points} points`}
+                  right={row.checked_in ? 'Checked in' : `Up to ${formatPoints(row.points)} points`}
                 />
               </li>
             ))}
@@ -181,14 +186,14 @@ function SessionRow({ title, when, right }: { title: string; when: string; right
   return (
     <div className="flex items-center gap-3 px-4 py-3.5">
       <div className="min-w-0 flex-1">
-        <p className="truncate text-base text-body">{title}</p>
+        <p className="text-base font-medium text-ink">{title}</p>
         {when ? (
-          <p className="mt-0.5 truncate text-sub text-secondary">
+          <p className="mt-0.5 text-sub text-secondary">
             {when}
           </p>
         ) : null}
       </div>
-      <span className="num shrink-0 text-sub text-secondary">
+      <span className="max-w-[45%] text-right text-base tabular-nums text-secondary">
         {right}
       </span>
     </div>

@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/warwick/checkin/internal/errs"
+	"github.com/warwick/checkin/internal/qr"
+	"github.com/warwick/checkin/internal/realtime"
 	"github.com/warwick/checkin/internal/store"
 	"github.com/warwick/checkin/internal/testdb"
 )
@@ -252,5 +254,218 @@ func TestRecordScanLoginTokenlessSeparate(t *testing.T) {
 	}
 	if checkins, _ := recordScanCounts(t, pool, fx.sessionID, fx.studentID); checkins != 1 {
 		t.Fatalf("tokenless login rows: checkins=%d, want 1", checkins)
+	}
+	// A login check-in scanned no rotation, so the row records none.
+	var rotation *int16
+	if err := pool.QueryRow(ctx,
+		`select qr_rotation from checkins where session_id=$1 and student_id=$2`,
+		fx.sessionID, fx.studentID).Scan(&rotation); err != nil {
+		t.Fatalf("checkin rotation: %v", err)
+	}
+	if rotation != nil {
+		t.Fatalf("tokenless login check-in stored a QR rotation (%d)", *rotation)
+	}
+}
+
+// A signed-in student's class check-in is the same record as a scan, but it
+// is not a QR scan: the room's SSE event must say "login" (the source the
+// record carries) rather than reusing the QR label, and the row stores no
+// rotation.
+func TestLoginCheckInPublishesLoginSourceAndNoRotation(t *testing.T) {
+	pool := testdb.OpenWithMaxConns(t, 4)
+	fx := newRaceFixture(t, pool, nil)
+	ctx := context.Background()
+	db := store.New(pool)
+	gen := qr.New([]byte("test-secret-test-secret-test-secret"), 45*time.Second)
+	hub := realtime.NewHub()
+	pub := &recordingPublisher{}
+	ledger := testLedger(db, nil)
+	capability := NewCapability(db.Students(), db.StudentSessions(), db.Courses(), gen, db.Attendance(),
+		30*time.Minute, 30*24*time.Hour, 365*24*time.Hour, time.Hour, time.Now, TestPhoneCrypto())
+	attend := NewAttendance(db, db.Courses(), db.Students(), db.Attendance(), testEligibility(db), hub, pub, gen, 5, 480, ledger, capability)
+
+	student, err := db.Students().ByID(ctx, fx.studentID)
+	if err != nil {
+		t.Fatalf("student: %v", err)
+	}
+	outcome, err := attend.CheckIn.Class(ctx, fx.sessionID, student)
+	if err != nil {
+		t.Fatalf("class check-in: %v", err)
+	}
+	if outcome.Already {
+		t.Fatal("class check-in reported already checked in on a fresh fixture")
+	}
+	if pub.count() != 1 {
+		t.Fatalf("check-in events: got %d, want 1", pub.count())
+	}
+	if ev := pub.last(); ev.Source != "login" {
+		t.Fatalf("check-in event source: got %q, want login", ev.Source)
+	}
+	var rotation *int16
+	if err := pool.QueryRow(ctx,
+		`select qr_rotation from checkins where session_id=$1 and student_id=$2`,
+		fx.sessionID, fx.studentID).Scan(&rotation); err != nil {
+		t.Fatalf("checkin rotation: %v", err)
+	}
+	if rotation != nil {
+		t.Fatalf("login check-in stored a QR rotation (%d)", *rotation)
+	}
+}
+
+func TestStaffPauseAndCorrectAtCap(t *testing.T) {
+	pool := testdb.OpenWithMaxConns(t, 6)
+	fx := newRaceFixture(t, pool, nil)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, "update courses set limit_participation_points=10 where id=$1", fx.courseID); err != nil {
+		t.Fatal(err)
+	}
+	a := newRaceAttendance(pool)
+	view, err := a.Room.Open(ctx, fx.sessionID, fx.actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.Room.Pause(ctx, fx.sessionID, fx.actor); err != nil {
+		t.Fatal(err)
+	}
+	state, err := a.Room.State(ctx, fx.sessionID)
+	if err != nil || !state.QR.Paused || state.QR.Token != "" {
+		t.Fatalf("pause: %v %v", state.QR.Paused, err)
+	}
+	if _, err = a.Room.Rotate(ctx, fx.sessionID, fx.actor); err == nil {
+		t.Fatal("rotated while paused")
+	}
+	_, wc := addScanStudent(t, pool, fx.courseID)
+	if _, err = a.CheckIn.ByToken(ctx, view.QR.Token, wc, "10.0.0.1"); err == nil {
+		t.Fatal("paused code worked")
+	}
+	fresh, err := a.Room.Restart(ctx, fx.sessionID, fx.actor)
+	if err != nil || fresh.Token == view.QR.Token {
+		t.Fatalf("resume: %v", err)
+	}
+	ledger := raceLedger(pool)
+	if _, err = ledger.AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor); err != nil {
+		t.Fatal(err)
+	}
+	state, err = a.Room.State(ctx, fx.sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range state.Roster {
+		if row.Student.ID != fx.studentID {
+			continue
+		}
+		if row.CanAward || len(row.CorrectableAwards) != 1 {
+			t.Fatalf("cap: %v %+v", row.CanAward, row.CorrectableAwards)
+		}
+		id := row.CorrectableAwards[0].EntryID
+		if _, err = ledger.Correct(ctx, id, "wrong student", fx.actor); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = ledger.Correct(ctx, id, "repeat", fx.actor); err == nil {
+			t.Fatal("duplicate correction succeeded")
+		}
+		entries, err := store.New(pool).Points().LedgerMonth(ctx, fx.studentID, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+		if err != nil || len(entries) != 2 || *entries[0].BalanceAfter != 0 || *entries[1].BalanceAfter != 10 {
+			t.Fatalf("ledger: %+v %v", entries, err)
+		}
+		return
+	}
+	t.Fatal("missing student")
+}
+
+func TestCancelledClassCannotBecomeLiveOrClosed(t *testing.T) {
+	pool := testdb.Open(t)
+	fx := newRaceFixture(t, pool, nil)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, "update attendance_sessions set status='cancelled' where id=$1", fx.sessionID); err != nil {
+		t.Fatal(err)
+	}
+	a := newRaceAttendance(pool)
+	if _, err := a.Room.Open(ctx, fx.sessionID, fx.actor); err == nil {
+		t.Fatal("cancelled class opened")
+	}
+	if err := a.Room.Close(ctx, fx.sessionID, fx.actor); err == nil {
+		t.Fatal("cancelled class closed")
+	}
+}
+
+func TestStaffPauseScanAndLanding(t *testing.T) {
+	pool := testdb.OpenWithMaxConns(t, 6)
+	one := int32(1)
+	fx := newRaceFixture(t, pool, &one)
+	id, wc := addScanStudent(t, pool, fx.courseID)
+	ctx := context.Background()
+	a := newRaceAttendance(pool)
+	student, err := store.NewStudents(pool).ByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := a.Room.Open(ctx, fx.sessionID, fx.actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := view.QR.Token
+	if _, err = a.CheckIn.Info(ctx, old); err != nil || a.CheckIn.capability.ScanSession(ctx, old) == nil {
+		t.Fatalf("initial landing: %v", err)
+	}
+	if err = a.Room.Pause(ctx, fx.sessionID, fx.actor); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(stage string) {
+		t.Helper()
+		expired := func(door string, err error) {
+			t.Helper()
+			if err == nil || errs.As(err).Code != errs.CodeQRExpired || errs.As(err).Status != 410 {
+				t.Fatalf("%s %s: want 410 QR_EXPIRED, got %v", stage, door, err)
+			}
+		}
+		_, err := a.CheckIn.Info(ctx, old)
+		expired("info", err)
+		if a.CheckIn.capability.ScanSession(ctx, old) != nil {
+			t.Fatal(stage + ": stale landing restored")
+		}
+		_, err = a.CheckIn.ByToken(ctx, old, wc, "10.0.0.1")
+		expired("by token", err)
+		_, err = a.CheckIn.ForStudent(ctx, old, student)
+		expired("signed-in scan", err)
+		if c, l := recordScanCounts(t, pool, fx.sessionID, id); c != 0 || l != 0 {
+			t.Fatalf("%s writes: %d/%d", stage, c, l)
+		}
+	}
+	refused("paused")
+	fresh, err := a.Room.Restart(ctx, fx.sessionID, fx.actor)
+	if err != nil || fresh.Token == "" || fresh.Token == old {
+		t.Fatalf("resume: %v", err)
+	}
+	refused("after resume")
+	if _, err = a.CheckIn.Info(ctx, fresh.Token); err != nil || a.CheckIn.capability.ScanSession(ctx, fresh.Token) == nil {
+		t.Fatalf("resumed landing: %v", err)
+	}
+	out, err := a.CheckIn.ByToken(ctx, fresh.Token, wc, "10.0.0.1")
+	if err != nil || out.Already || out.AwardOutcome != ScanAwarded {
+		t.Fatalf("resumed scan: %+v %v", out, err)
+	}
+	if c, l := recordScanCounts(t, pool, fx.sessionID, id); c != 1 || l != 1 {
+		t.Fatalf("resumed writes: %d/%d", c, l)
+	}
+}
+
+func TestStaffCrossMonthOriginal(t *testing.T) {
+	pool := testdb.Open(t)
+	fx := newRaceFixture(t, pool, nil)
+	ctx := context.Background()
+	var id int64
+	if err := pool.QueryRow(ctx, `insert into points_ledger(student_id,points,origin,description,created_at)
+ values($1,10,'adjustment','original','2025-10-31 18:00:00+00') returning id`, fx.studentID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into points_ledger(student_id,points,origin,description,created_at,corrects_entry_id)
+ values($1,-10,'adjustment','correction','2026-04-01 01:00:00+00',$2)`, fx.studentID, id); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 4, 1, 0, 0, 0, 0, timeBangkok(t))
+	rows, err := store.New(pool).Points().LedgerMonth(ctx, fx.studentID, start, start.AddDate(0, 1, 0))
+	if err != nil || len(rows) != 1 || rows[0].CorrectsMonth != "2025-11" {
+		t.Fatalf("original month: %+v %v", rows, err)
 	}
 }

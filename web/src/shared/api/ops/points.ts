@@ -1,11 +1,13 @@
 import { api, del, post, uploadFile } from '../client'
-import type { AdjustmentPreset, Campaign, CourseRow, MovementList, Student } from '../types'
+import type { AdjustmentPreset, Campaign, CourseList, MovementList, Student } from '../types'
 
 // Points operations: balances, the global movement screen, adjustment
 // presets, and a student's manual adjustment.
 
-export function listBalances(query?: string) {
-  return api<{ students: Student[] }>(`/points/balances${query ? `?q=${encodeURIComponent(query)}` : ''}`)
+export function listBalances(query: string, limit: number) {
+  const params = new URLSearchParams({ limit: String(limit) })
+  if (query) params.set('q', query)
+  return api<{ students: Student[] }>(`/points/balances?${params}`)
 }
 
 export function listCampaignsForPoints() {
@@ -13,7 +15,7 @@ export function listCampaignsForPoints() {
 }
 
 export function listCoursesForPoints() {
-  return api<{ courses: CourseRow[] }>('/courses')
+  return api<CourseList>('/courses')
 }
 
 export function listMovement(qs: string) {
@@ -51,7 +53,8 @@ export function importStudentsForPreset(presetId: number, file: File, operationI
 
 export function adjustStudent(
   studentId: string,
+  operationId: string,
   body: { preset_id: number } | { points: number; reason: string },
 ) {
-  return post(`/students/${studentId}/adjustments`, body)
+  return post(`/students/${studentId}/adjustments`, { ...body, operation_id: operationId })
 }

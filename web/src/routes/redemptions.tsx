@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react'
+import { useFilter } from '../shared/use-filter'
+import { useEffect, useRef, useState } from 'react'
 import {
   type InfiniteData,
   keepPreviousData,
@@ -22,6 +23,7 @@ import { Segmented } from '../shared/ui/segmented'
 import { ExportLink } from '../shared/ui/link'
 import { BottomDialog } from '../shared/ui/dialog'
 import { ConfirmDialog, Field, SearchField, Select, TextInput } from '../shared/ui/form'
+import { newOperationId } from '../shared/operation-id'
 
 const FILTERS: { value: RedemptionStatus; label: string }[] = [
   { value: 'awaiting', label: 'Awaiting' },
@@ -54,18 +56,30 @@ export function RedemptionsRoute() {
   const me = useQuery(meQuery)
   const canRedeem = me.data?.permissions.includes('redemption') ?? false
 
-  const [status, setStatus] = useState<RedemptionStatus>('awaiting')
-  const [query, setQuery] = useState('')
-  const [rewardId, setRewardId] = useState('')
-  const [from, setFrom] = useState('')
-  const [to, setTo] = useState('')
+  const [status, setStatus] = useFilter<RedemptionStatus>('status', 'awaiting', FILTERS.map(f => f.value))
+  const [query, setQuery] = useFilter('query')
+  const [rewardId, setRewardId] = useFilter('rewardId')
+  const [from, setFrom] = useFilter('from')
+  const [to, setTo] = useFilter('to')
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [failures, setFailures] = useState<Record<number, string>>({})
   const [notice, setNotice] = useState<string | null>(null)
   const [rejectOpen, setRejectOpen] = useState(false)
   const [deliverOpen, setDeliverOpen] = useState(false)
 
+  // Reset only after navigation commits. A cancelled filter or history
+  // transition must retain both the selection and the rejection note.
+  useEffect(() => {
+    setSelected(new Set())
+    setRejectOpen(false)
+    setDeliverOpen(false)
+    setFailures({})
+    setNotice(null)
+  }, [status, query, rewardId, from, to])
+
+  const canListRewards = me.data?.permissions.includes('reward') ?? false
   const rewards = useQuery({
+    enabled: canListRewards,
     queryKey: qk.rewards(''),
     queryFn: () => listRewards(''),
   })
@@ -101,11 +115,12 @@ export function RedemptionsRoute() {
       await queryClient.cancelQueries({ queryKey: key })
       queryClient.setQueryData<InfiniteData<RedemptionsPage>>(key, (old) => without(old, job.ids))
     },
-    onError: () => {
-      setNotice(UNKNOWN_OUTCOME)
+    onError: (_,job) => {
+      setNotice(job.verb === 'rejected' ? 'Rejection outcome unknown. Check the queue before trying again.' : UNKNOWN_OUTCOME)
     },
     onSuccess: (result, job) => {
       setDeliverOpen(false)
+      if (job.verb === 'rejected' && !result.failed.length) setRejectOpen(false)
       setFailures(Object.fromEntries(result.failed.map((f) => [Number(f.id), f.detail])))
       setSelected(new Set(result.failed.map((f) => Number(f.id))))
       setNotice(summary(result, job.verb))
@@ -121,10 +136,19 @@ export function RedemptionsRoute() {
   // "+" only while more pages exist; a short final page makes the count exact.
   const countLabel = queue.hasNextPage ? `${rows.length}+` : `${rows.length}`
   const selectedRows = rows.filter((row) => selected.has(row.redemption_id))
+  const recipients = selectedRows.map(row => (
+    <span key={row.redemption_id} className="block">
+      {row.student.full_name} (<span className="num whitespace-nowrap">{row.student.wcode}</span>) · {row.reward.name} · {row.points} points
+    </span>
+  ))
   const selectedPoints = selectedRows.reduce((sum, row) => sum + row.points, 0)
   // Points are named in the confirmation only when every selected row is
   // among the loaded rows the total was summed from.
   const pointsKnown = selectedRows.length === selected.size
+
+  const selectionError = !bulk.isPending && !pointsKnown
+    ? 'Some selected redemptions are no longer visible. Close this dialog, clear the selection and review the queue.'
+    : null
 
   const exportParams = new URLSearchParams({ status, q: query })
   if (rewardId) exportParams.set('reward_id', rewardId)
@@ -134,9 +158,6 @@ export function RedemptionsRoute() {
 
   function chooseStatus(next: RedemptionStatus) {
     setStatus(next)
-    setSelected(new Set())
-    setFailures({})
-    setNotice(null)
   }
 
   function toggle(id: number) {
@@ -153,7 +174,7 @@ export function RedemptionsRoute() {
 
   function toggleAll() {
     setSelected((prev) =>
-      prev.size === rows.length && rows.length > 0 ? new Set() : new Set(rows.map((r) => r.redemption_id)),
+      pointsKnown && prev.size === rows.length && rows.length > 0 ? new Set() : new Set(rows.map((r) => r.redemption_id)),
     )
   }
 
@@ -165,14 +186,7 @@ export function RedemptionsRoute() {
   function operationIdFor(list: number[]): string {
     const key = [...list].sort((a, b) => a - b).join(',')
     if (!operationRef.current || operationRef.current.key !== key) {
-      const id =
-        typeof crypto !== 'undefined' && 'randomUUID' in crypto
-          ? crypto.randomUUID()
-          : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-              const r = (Math.random() * 16) | 0
-              const v = c === 'x' ? r : (r & 0x3) | 0x8
-              return v.toString(16)
-            })
+      const id = newOperationId()
       operationRef.current = { key, id }
     }
     return operationRef.current.id
@@ -195,15 +209,14 @@ export function RedemptionsRoute() {
   }
 
   function reject(reason: string) {
-    setRejectOpen(false)
     setNotice(null)
     setFailures({})
     bulk.mutate({ ids, verb: 'rejected', run: (list) => rejectEach(list, reason) })
   }
 
   return (
-    <section>
-      <RewardsSubnav current="redemptions" canRedeem={canRedeem} />
+    <section data-staff-dirty={selected.size > 0} data-discard-on-filter={selected.size > 0}>
+      <RewardsSubnav current="redemptions" canReward={me.data?.permissions.includes('reward') ?? false} canRedeem={canRedeem} />
 
       <h1 className="mt-6 text-xl">Redemptions</h1>
       <p className="mt-1 text-sub text-secondary">
@@ -227,20 +240,19 @@ export function RedemptionsRoute() {
         </ExportLink>
 
         <div className="w-full max-w-[16rem]">
-          <SearchField
-            label="Search redemptions"
-            placeholder="Name or W-code"
-            value={query}
-            onQueryChange={(value) => {
-              setQuery(value)
-              setSelected(new Set())
-            }}
-          />
+          <fieldset disabled={selected.size > 0}>
+            <SearchField key={selected.size ? 'selected' : 'search'} label="Search redemptions"
+              placeholder="Name or W-code" value={query} onQueryChange={setQuery} />
+            {selected.size > 0 && <p className="text-sub">Clear the selection to search again.</p>}
+          </fieldset>
         </div>
       </div>
 
       <div className="mt-4 flex flex-wrap gap-3">
-        <div className="w-full max-w-[12rem]">
+        {canListRewards && queryGate(rewards,'rewards')}
+        {canListRewards && rewards.data && rewards.data.rewards.length >= 100 &&
+          <p role="status">Reward filter shows up to 100 rewards. Choose All rewards and narrow by student or date to include other rewards.</p>}
+        {(canListRewards || rewardId) && <div className="w-full max-w-[12rem]">
           <Field label="Reward">
             {(id, invalid) => (
               <Select
@@ -249,10 +261,10 @@ export function RedemptionsRoute() {
                 value={rewardId}
                 onChange={(e) => {
                   setRewardId(e.target.value)
-                  setSelected(new Set())
                 }}
               >
                 <option value="">All rewards</option>
+                {rewardId && !rewards.data?.rewards.some(r => String(r.reward_id) === rewardId) && <option value={rewardId}>Selected reward</option>}
                 {(rewards.data?.rewards ?? []).map((r) => (
                   <option key={r.reward_id} value={r.reward_id}>
                     {r.name}
@@ -261,8 +273,8 @@ export function RedemptionsRoute() {
               </Select>
             )}
           </Field>
-        </div>
-        <div className="w-full max-w-[10rem]">
+        </div>}
+        <div className="min-w-0 flex-1 basis-36 sm:max-w-[10rem]">
           <Field label="From">
             {(id, invalid) => (
               <TextInput
@@ -272,13 +284,12 @@ export function RedemptionsRoute() {
                 value={from}
                 onChange={(e) => {
                   setFrom(e.target.value)
-                  setSelected(new Set())
                 }}
               />
             )}
           </Field>
         </div>
-        <div className="w-full max-w-[10rem]">
+        <div className="min-w-0 flex-1 basis-36 sm:max-w-[10rem]">
           <Field label="To">
             {(id, invalid) => (
               <TextInput
@@ -288,7 +299,6 @@ export function RedemptionsRoute() {
                 value={to}
                 onChange={(e) => {
                   setTo(e.target.value)
-                  setSelected(new Set())
                 }}
               />
             )}
@@ -296,6 +306,12 @@ export function RedemptionsRoute() {
         </div>
       </div>
 
+      {(query || rewardId || from || to) && (
+        <button type="button" className="staff-filter mt-3" disabled={bulk.isPending}
+          onClick={() => { setQuery('', ['rewardId', 'from', 'to']) }}>
+          Clear filters
+        </button>
+      )}
       {notice ? (
         <p role="status" className="mt-4 text-sub text-ink">
           {notice}
@@ -303,6 +319,7 @@ export function RedemptionsRoute() {
       ) : null}
 
       <div
+        inert={queue.isPlaceholderData || undefined}
         aria-busy={queue.isPlaceholderData || undefined}
         className={['mt-4 border-t border-line', queue.isPlaceholderData ? 'pointer-events-none opacity-60' : ''].join(' ')}
       >
@@ -333,12 +350,12 @@ export function RedemptionsRoute() {
               <label className="flex items-center gap-3 border-b border-line py-2.5 text-sub text-secondary">
                 <input
                   type="checkbox"
-                  checked={selected.size > 0 && selected.size === rows.length}
+                  checked={pointsKnown && selected.size > 0 && selected.size === rows.length}
                   onChange={toggleAll}
                   aria-label="Select all loaded redemptions"
                   className="h-5 w-5 accent-tealdeep"
                 />
-                Select all
+                Select all loaded ({rows.length})
               </label>
             ) : null}
 
@@ -385,20 +402,26 @@ export function RedemptionsRoute() {
       <ConfirmDialog
         open={deliverOpen}
         title={`Deliver ${selected.size} ${plural(selected.size, 'redemption')}?`}
-        description={
-          pointsKnown
+        description={<>{recipients}
+          {pointsKnown
             ? `${selected.size} ${plural(selected.size, 'redemption')} will be marked delivered, totalling ${selectedPoints} ${plural(selectedPoints, 'point')}. This cannot be undone.`
             : `${selected.size} ${plural(selected.size, 'redemption')} will be marked delivered. This cannot be undone.`
-        }
+        }</>}
+        variant="primary"
         confirmLabel="Deliver"
         busy={bulk.isPending}
-        error={bulk.isError ? UNKNOWN_OUTCOME : null}
+        confirmDisabled={!pointsKnown}
+        error={bulk.isError && bulk.variables?.verb === "delivered" ? UNKNOWN_OUTCOME : selectionError}
         onConfirm={deliver}
         onClose={() => setDeliverOpen(false)}
       />
 
       <RejectSheet
+        key={String(rejectOpen)}
+        blocked={!pointsKnown}
+        error={selectionError ?? (bulk.variables?.verb === 'rejected' && (bulk.isError || Object.keys(failures).length) ? [notice, ...Object.values(failures)].join(' ') : null)}
         open={rejectOpen}
+        recipients={recipients}
         onOpenChange={setRejectOpen}
         count={selected.size}
         busy={bulk.isPending}
@@ -493,18 +516,18 @@ function BulkBar({
   onClear: () => void
 }) {
   return (
-    <div className="sticky bottom-6 mt-6 flex items-center gap-4 rounded-xl border border-line material-chrome px-4 py-3 shadow-float animate-rise-in">
+    <div className="sticky bottom-2 mt-6 flex flex-wrap items-center gap-1 rounded-xl border border-line material-chrome p-2 sm:bottom-6 sm:gap-4 sm:px-4 sm:py-3 shadow-float animate-rise-in">
       <p className="text-sub text-ink">
         <span className="num">{count}</span> selected
       </p>
       <div className="flex-1" />
-      <Button variant="quiet" size="sm" disabled={busy} onClick={onClear}>
+      <Button variant="quiet" size="xs" disabled={busy} onClick={onClear}>
         Clear
       </Button>
-      <Button variant="dangerQuiet" size="sm" disabled={busy} onClick={onReject}>
+      <Button variant="dangerQuiet" size="xs" disabled={busy} onClick={onReject}>
         Reject
       </Button>
-      <Button size="sm" pending={busy} pendingLabel="Delivering" onClick={onDeliver}>
+      <Button size="xs" pending={busy} pendingLabel="Delivering" onClick={onDeliver}>
         Deliver
       </Button>
     </div>
@@ -514,6 +537,9 @@ function BulkBar({
 // RejectSheet takes the reason before anything is sent. The data model refuses a
 // rejection without one, so a bare confirm would only fail on the server.
 function RejectSheet({
+  blocked,
+  recipients,
+  error,
   open,
   onOpenChange,
   count,
@@ -524,6 +550,9 @@ function RejectSheet({
   onOpenChange: (open: boolean) => void
   count: number
   busy: boolean
+  blocked: boolean
+  recipients: React.ReactNode
+  error: string | null
   onConfirm: (reason: string) => void
 }) {
   const [reason, setReason] = useState('')
@@ -532,22 +561,26 @@ function RejectSheet({
 
   return (
     <BottomDialog
+      dismissible={!busy}
       open={open}
       onOpenChange={(next) => {
+        if (busy) return
         onOpenChange(next)
         if (!next) {
           setReason('')
         }
       }}
       title={`Reject ${count} ${plural(count, 'redemption')}`}
-      description="Each redemption keeps this reason on its record."
+      description={<>{recipients}Rejecting returns the points and records this reason. You cannot undo this decision.</>}
     >
 
+          {error && <p role="alert">{error}</p>}
           <label htmlFor="reject-reason" className="mt-6 block text-sub font-medium text-ink">
             Reason
           </label>
           <textarea
             id="reject-reason"
+            disabled={busy}
             rows={3}
             value={reason}
             onChange={(event) => setReason(event.target.value)}
@@ -560,16 +593,15 @@ function RejectSheet({
               variant="dangerQuiet"
               pending={busy}
               pendingLabel="Rejecting"
-              disabled={!ready}
+              disabled={!ready || blocked}
               onClick={() => {
                 onConfirm(trimmed)
-                setReason('')
               }}
             >
               Reject
             </Button>
             <Dialog.Close asChild>
-              <Button variant="quiet">Cancel</Button>
+              <Button variant="quiet" disabled={busy}>Cancel</Button>
             </Dialog.Close>
           </div>
     </BottomDialog>

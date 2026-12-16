@@ -49,6 +49,10 @@ func (f *proveStudents) IsEnrolledQ(_ context.Context, _ store.Querier, _ int64,
 	return f.enrolled[studentID], nil
 }
 
+func (f *proveStudents) StudentBlockedQ(_ context.Context, _ store.Querier, _ uuid.UUID) (bool, error) {
+	return false, nil
+}
+
 func (f *proveStudents) add(s domain.Student, enrolled bool) {
 	f.byWCode[s.WCode] = s
 	f.byID[s.ID] = s
@@ -56,11 +60,35 @@ func (f *proveStudents) add(s domain.Student, enrolled bool) {
 }
 
 type proveSessions struct {
-	created []store.StudentSession
+	created  []store.StudentSession
+	attempts []recordedAttempt
 }
 
 func (f *proveSessions) Create(_ context.Context, s store.StudentSession) error {
 	f.created = append(f.created, s)
+	return nil
+}
+
+func (f *proveSessions) CreateCappedLogin(_ context.Context, s store.StudentSession, _ int) error {
+	f.created = append(f.created, s)
+	return nil
+}
+
+func (f *proveSessions) ListLoginSessions(context.Context, uuid.UUID) ([]store.LoginSessionRow, error) {
+	return nil, nil
+}
+
+func (f *proveSessions) DeleteLoginByHash(context.Context, string, uuid.UUID) (bool, error) {
+	return true, nil
+}
+
+type recordedAttempt struct {
+	wcode, ip, door string
+	succeeded       bool
+}
+
+func (f *proveSessions) RecordStudentAttempt(_ context.Context, wcode, ip, door string, succeeded bool) error {
+	f.attempts = append(f.attempts, recordedAttempt{wcode, ip, door, succeeded})
 	return nil
 }
 
@@ -162,6 +190,10 @@ func (f *proveAttend) InsertRotation(_ context.Context, _ int64, _ int16, _ time
 	return nil
 }
 
+func (f *proveAttend) ShareSession(ctx context.Context, q store.Querier, id int64) (store.SessionLock, error) {
+	return f.LockSession(ctx, q, id)
+}
+
 func (f *proveAttend) LockSession(_ context.Context, _ store.Querier, _ int64) (store.SessionLock, error) {
 	return store.SessionLock{CourseID: f.courseID, Status: domain.StatusLive, CourseIsActive: true, Generation: qr.DefaultGeneration}, nil
 }
@@ -217,7 +249,7 @@ func newProveFx() *proveFx {
 	courses := &proveCourses{session: session, found: true}
 	rotations := &proveRotations{current: 0, generation: qr.DefaultGeneration}
 	svc := NewCapability(students, sessions, courses, gen, rotations,
-		30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, clock.now)
+		30*time.Minute, 30*24*time.Hour, 365*24*time.Hour, time.Hour, clock.now, TestPhoneCrypto())
 
 	ci := &CheckIn{}
 	ci.capability = svc
@@ -235,7 +267,9 @@ func newProveFx() *proveFx {
 		svc: svc, checkin: ci, students: students, sessions: sessions,
 		courses: courses, rotations: rotations, clock: clock, gen: gen,
 		session: session,
-		actor:   domain.User{ID: uuid.New(), FullName: "Teacher", IsActive: true},
+		// The actor carries class_attendance (SEC-001): these tests exercise
+		// the capability gate behind Manual, not the permission backstop.
+		actor: domain.User{ID: uuid.New(), FullName: "Teacher", IsActive: true, Role: domain.Role{Permissions: []domain.Permission{domain.PermClassAttendance}}},
 	}
 }
 

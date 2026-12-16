@@ -10,7 +10,7 @@ REST over JSON, one version prefix, problem details for errors, SSE for the room
 - Instants are RFC 3339 with an offset (`2026-08-08T09:14:00+07:00`). Dates are `YYYY-MM-DD`. No epoch integers.
 - Identifiers: internal UUIDs are never sent to the client unless they are the client's key for a resource (`student_id`). Display identifiers (`wcode`) travel alongside.
 - Every response carries `X-Request-Id`.
-- Mutations accept `Idempotency-Key`. Mutations require `X-CSRF-Token`.
+- Mutations require `X-CSRF-Token`. Retry safety is per action, not a global header: check-in is idempotent by its unique constraint; bulk actions take a client `operation_id` with a server receipt (`409 CONFLICT` on the same id with a different payload); awards are additive and reversed by a correction (see 02-backend §8).
 - Pagination is cursor-based where a list can grow (`before`/`after` plus `limit`), and unbounded where it cannot (courses, classes, roster). 53 courses do not paginate; a ledger does.
 - Every response body is declared in `internal/httpapi/wire.go`, one type per payload, and a handler encodes a type from there rather than building a map. A test reads `web/src/shared/api/types.ts` and fails when a key the client declares is not on the wire: that is how the staff role select came to submit an empty role id, and the absence row came to promise a `checked_in` the server never sent.
 
@@ -231,10 +231,10 @@ The row's own state — `can_award`, `points_awarded` — comes from the room, w
 ### `POST /api/v1/awards/{entryId}/correct`
 
 ```json
-{ "points": -10, "reason": "Awarded to the wrong student" }
+{ "reason": "Awarded to the wrong student" }
 ```
 
-Writes a correction row. `201` with the new entry and the resulting balance. The reason is required: a correction with no reason is an audit hole, and the design's ledger view shows it.
+Writes a correction row that reverses the original entry in full (the server reads its amount; there is no caller-named `points`). `201` with the resulting balance. The reason is required: a correction with no reason is an audit hole, and the design's ledger view shows it.
 
 ### `GET /api/v1/students/{studentId}/ledger?month=2026-08`
 

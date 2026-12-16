@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { stubFetch, problem } from '../test/fetch-stub'
 import { formatDateTime } from '../shared/format'
 import { AdminCampaignsRoute } from './admin-campaigns'
@@ -34,7 +34,7 @@ const gamma = {
 }
 const all = [alpha, beta, gamma]
 
-function stubCampaigns(opts: { attendanceGate?: Promise<void> } = {}) {
+function stubCampaigns(opts: { refuse?: boolean; attendanceGate?: Promise<void> } = {}) {
   // Alpha's recipients, newest first. 25 rows so the sheet's page of 20
   // has a second page; entry 1000 is the one named student.
   let alphaRecipients = [
@@ -75,6 +75,7 @@ function stubCampaigns(opts: { attendanceGate?: Promise<void> } = {}) {
       }
     }
     if (method === 'POST' && /^\/campaigns\/1\/awards/.test(path)) {
+      if (opts.refuse) return {status:200, body:{awarded:[],failed:[{id:'stu-1',code:'LIMIT',detail:'Limit reached.'}]}}
       alphaRecipients = [
         {
           entry_id: 2000,
@@ -104,6 +105,7 @@ function stubCampaigns(opts: { attendanceGate?: Promise<void> } = {}) {
           students: [
             { student_id: 'stu-1', full_name: 'Payton Rodboon', wcode: 'W240567', balance: 120, is_active: true },
             { student_id: 'stu-2', full_name: 'Other Student', wcode: 'W111111', balance: 0, is_active: true },
+            ...Array.from({length:18},(_,i)=>({student_id:'extra-'+i, full_name:'Extra '+i, wcode:'W'+(200000+i)})),
           ],
         },
       }
@@ -161,10 +163,16 @@ describe('AdminCampaigns dialogs', () => {
     expect(search).toHaveFocus()
 
     fireEvent.change(search, { target: { value: 'Pa' } })
+    expect(await within(dialog).findByText(/first 20 matches/)).toBeVisible()
     fireEvent.click(await within(dialog).findByRole('button', { name: /Payton Rodboon/ }))
     expect(await within(dialog).findByRole('button', { name: /W240567 remove/ })).toBeInTheDocument()
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    const prompt = await screen.findByRole('dialog',{name:'Discard unsaved changes?'})
+    fireEvent.click(within(prompt).getByText('Cancel'))
+    expect(within(dialog).getByRole('button', {name:/W240567 remove/})).toBeVisible()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    fireEvent.click(await screen.findByText('Discard changes'))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Give points' })[1]!)
@@ -274,6 +282,9 @@ describe('AdminCampaigns dialogs', () => {
     fireEvent.click(await within(dialog).findByRole('button', { name: /Payton Rodboon/ }))
     fireEvent.click(within(dialog).getByRole('button', { name: /Give 10 points to 1/ }))
 
+    const review = await screen.findByRole('dialog', {name:/Give 10 points from Alpha/})
+    expect(review).toHaveTextContent('W240567')
+    fireEvent.click(within(review).getByText('Record awards'))
     expect(await within(dialog).findByText('1 awarded, 0 refused')).toBeInTheDocument()
     const newDate = formatDateTime('2026-12-02T03:00:00Z')
     await waitFor(() => {
@@ -281,4 +292,49 @@ describe('AdminCampaigns dialogs', () => {
       expect(byLines.some((el) => el.textContent?.includes(newDate))).toBe(true)
     })
   })
+})
+
+it('keeps refused students selected and names them by W-code', async () => {
+  const { calls } = stubCampaigns({refuse:true})
+  renderCampaigns()
+  fireEvent.click((await screen.findAllByRole('button',{name:'Give points'}))[0]!)
+  fireEvent.change(screen.getByLabelText('Find a student'), {target:{value:'Pa'}})
+  fireEvent.click(await screen.findByRole('button',{name:/Payton Rodboon/}))
+  fireEvent.click(screen.getByRole('button',{name:/Give 10 points to 1/}))
+  expect(calls.some(c=>c.method==='POST')).toBe(false)
+  fireEvent.click(await screen.findByText('Record awards'))
+  expect(await screen.findByText('W240567: Limit reached.')).toBeVisible()
+  expect(screen.getByRole('button',{name:/W240567 remove/})).toBeVisible()
+  expect(calls.find(c=>c.method==='POST')?.body).toMatchObject({operation_id:expect.any(String)})
+})
+
+// Regression: the award sheet called crypto.randomUUID() directly. That API
+// is secure-context only, so on a plain-HTTP LAN origin it is undefined and
+// the Give points action threw before sending anything. The fallback must
+// still produce an operation id and award.
+it('awards campaign points when crypto.randomUUID is unavailable', async () => {
+  // Insecure contexts keep getRandomValues but lose randomUUID.
+  vi.stubGlobal('crypto', {
+    getRandomValues: (array: Uint8Array) => {
+      array.fill(7)
+      return array
+    },
+  })
+  try {
+    const { calls } = stubCampaigns()
+    renderCampaigns()
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Give points' }))[0]!)
+    fireEvent.change(screen.getByLabelText('Find a student'), { target: { value: 'Pa' } })
+    fireEvent.click(await screen.findByRole('button', { name: /Payton Rodboon/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Give 10 points to 1/ }))
+    fireEvent.click(await screen.findByText('Record awards'))
+    expect(await screen.findByText('1 awarded, 0 refused')).toBeVisible()
+    const post = calls.find((c) => c.method === 'POST' && c.path === '/campaigns/1/awards')
+    expect(post?.body).toMatchObject({
+      operation_id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+      student_ids: ['stu-1'],
+    })
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

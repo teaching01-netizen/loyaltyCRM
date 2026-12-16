@@ -1,3 +1,4 @@
+import { meQuery } from '../shared/api/ops/session'
 import { render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -30,6 +31,7 @@ function detailBody(sessions: unknown[]) {
 
 function renderClasses() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(meQuery.queryKey, {permissions: ['class_attendance']})
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/courses/5']}>

@@ -11,11 +11,11 @@ export const qk = {
   rewards: (q: string) => ['rewards', { q }] as const,
   redemptions: (status: string, q: string) => ['redemptions', { status, q }] as const,
   checkin: (token: string) => ['checkin', token] as const,
-  studentSession: (token: string) => ['checkin', token, 'session'] as const,
   studentHome: (generation: number = studentSessionGeneration()) => ['student', generation, 'home'] as const,
   studentCatalogue: (base: string, generation: number = studentSessionGeneration()) => ['student', generation, base, 'catalogue'] as const,
   studentBag: (base: string, generation: number = studentSessionGeneration()) => ['student', generation, base, 'bag'] as const,
   studentCourse: (id: number, generation: number = studentSessionGeneration()) => ['student', generation, 'course', id] as const,
+  studentDevices: (generation: number = studentSessionGeneration()) => ['student', generation, 'devices'] as const,
   audit: (filters: Record<string, string>) => ['audit', filters] as const,
   auditActions: () => ['audit', 'actions'] as const,
   // Prefix keys for invalidateQueries: the bare prefix matches every

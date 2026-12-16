@@ -42,6 +42,23 @@ func (m *Legacy) ExportBundle(ctx context.Context, from, to time.Time, fromLabel
 	if err != nil {
 		return nil, service.BundleManifest{}, errs.Internal(err)
 	}
+	// SEC-002: ExportRange selects encrypted phone copies; the bundle
+	// format carries plaintext phones (the admin-portable copy), recovered
+	// here under the administrator-gated export. Decrypt columns 6/7 of students.csv.
+	if m.phones == nil {
+		return nil, service.BundleManifest{}, errs.Internal(fmt.Errorf("legacy: phone crypto not configured"))
+	}
+	for i, row := range files["students.csv"] {
+		for _, col := range []int{6, 7} {
+			if col < len(row) && row[col] != "" {
+				plain, derr := m.phones.Decrypt(row[col])
+				if derr != nil {
+					return nil, service.BundleManifest{}, errs.Internal(derr)
+				}
+				files["students.csv"][i][col] = plain
+			}
+		}
+	}
 	genAt := from
 	if maxTS != nil {
 		genAt = *maxTS
@@ -86,7 +103,7 @@ func (m *Legacy) StageBundle(ctx context.Context, data []byte, actor domain.User
 		return service.UploadReportView{}, err
 	}
 	uploadID := uuid.New()
-	if err := m.db.StageBundleRows(ctx, uploadID, files); err != nil {
+	if err := m.db.StageBundleRows(ctx, uploadID, files, m.phones, service.SanitizeRichText); err != nil {
 		return service.UploadReportView{}, errs.Internal(err)
 	}
 	report, err := m.diffReport(ctx, uploadID, notes)

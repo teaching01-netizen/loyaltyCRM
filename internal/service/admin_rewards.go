@@ -34,7 +34,9 @@ func (a *AdminRewards) CreateReward(ctx context.Context, d RewardDraft, actor do
 		return 0, errs.FieldValidation(verr.Field, verr.Message)
 	}
 	d.Name = strings.TrimSpace(d.Name)
-	d.Description = strings.TrimSpace(d.Description)
+	// SEC-006: sanitize at the write boundary so raw markup never persists,
+	// whoever calls the API.
+	d.Description = SanitizeRichText(strings.TrimSpace(d.Description))
 	d.ImageURL = strings.TrimSpace(d.ImageURL)
 	var id int64
 	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
@@ -57,7 +59,7 @@ func (a *AdminRewards) UpdateReward(ctx context.Context, id int64, d RewardDraft
 		return errs.FieldValidation(verr.Field, verr.Message)
 	}
 	d.Name = strings.TrimSpace(d.Name)
-	d.Description = strings.TrimSpace(d.Description)
+	d.Description = SanitizeRichText(strings.TrimSpace(d.Description))
 	d.ImageURL = strings.TrimSpace(d.ImageURL)
 	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
 		if err := a.repo.UpdateReward(ctx, tx, id, d); err != nil {

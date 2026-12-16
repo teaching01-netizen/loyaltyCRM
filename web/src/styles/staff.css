@@ -1,0 +1,179 @@
+/* Portalled staff forms share the workspace palette. Student routes retain their own tokens. */
+.staff-ui, body:has(.staff-ui) [role="dialog"] {
+  --color-canvas: #f7f7f8;
+  --color-subtle: #f0f0f2;
+  --color-line: #dedee2;
+  --color-ink: #18181b;
+  --color-secondary: #56565f;
+  --color-body: #343438;
+  --color-muted: #686870;
+  --color-tealsoft: #ededf0;
+  --color-tealdeep: #222225;
+  --color-tealdark: #080809;
+  --staff-accent: #bb192e;
+  --font-ui: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: var(--font-ui);
+  --radius-md: 8px;
+  --radius-sm: 6px;
+  --radius-lg: 10px;
+  --text-base: .875rem;
+  --text-sub: .8125rem;
+  font-family: var(--font-ui);
+  font-size: var(--text-base);
+  color: var(--color-body);
+}
+
+.staff-ui h1 {
+  font-size: clamp(1.5rem, 2vw, 1.875rem);
+  font-weight: 650;
+  letter-spacing: -.035em;
+  overflow-wrap: anywhere;
+}
+.staff-ui :is(h2,h3) { font-weight: 600; letter-spacing: -.015em; }
+.staff-ui main { scroll-padding-top: 5rem; }
+.staff-ui main :is(h1,h2,a,button,input,select) { scroll-margin-top: 5rem; }
+.staff-ui aside nav a svg { stroke-width: 1.5; width: 18px; height: 18px; }
+.staff-ui aside nav a:focus-visible { outline: 2px solid var(--color-tealdeep); outline-offset: -2px; }
+.staff-ui [role="group"].rounded-pill { border-radius: 10px; border-color: transparent; }
+.staff-ui [role="group"].rounded-pill button { border-radius: 7px; }
+.staff-ui main li.border-b { border-color: #e9e9ec; }
+body:has(.staff-ui) :is(.staff-ui, [role="dialog"]) :is(input, textarea, select):not([aria-invalid=true], :focus, :disabled) {
+  border-color: var(--color-muted);
+}
+.staff-ui input[type=search]:focus { border-color: var(--color-tealdeep); }
+.staff-ui .course-row { display: grid; align-items: center; gap: 1rem; grid-template-columns: minmax(0,1fr) auto; }
+@container (min-width: 53rem) {
+  .staff-ui .course-row { grid-template-columns: minmax(0,1fr) minmax(7rem, 17%) 5rem 6rem 1.25rem; }
+}
+@media (max-width: 48rem) {
+  .staff-ui :is(input,textarea,select):not([type=checkbox],[type=radio]) { font-size: 1rem; }
+}
+
+.staff-ui:not(:has(main input[type=search]:enabled)) header span:has(> kbd) { display: none; }
+.staff-ui main { background: var(--color-canvas); font-variant-numeric: tabular-nums; }
+.staff-ui aside { background: white; }
+.staff-ui aside nav a[aria-current=page] { background: #f5f3f4; color: var(--color-ink); }
+.staff-ui aside nav a[aria-current=page] svg { color: var(--staff-accent); stroke-width: 2; }
+.staff-ui [aria-label="Attendance filter"] button[aria-pressed=true] { border-color: var(--staff-accent); }
+.staff-ui :is(.staff-list, main ul.border-t:has(> li.border-b):not(.roster-tools ul), .live-class > div:last-child) {
+  background: white;
+  border: 1px solid #e3e3e6;
+  border-radius: 14px;
+  padding-inline: clamp(.875rem, 1.6vw, 1.375rem);
+  box-shadow: 0 2px 4px #17171a05;
+}
+.staff-ui main :is(ul,.campaigns-list) > .border-b:last-child { border-bottom: 0; }
+.staff-ui [inert][aria-busy=true] { opacity: .55; }
+.staff-ui main li:has(> input[type=checkbox]:checked) {
+  background: #f1f1f4;
+  box-shadow: -10px 0 #f1f1f4, 10px 0 #f1f1f4;
+}
+.staff-ui .course-line { position: relative; }
+.staff-ui .course-row { padding-block: .875rem; }
+.staff-ui .room-link, .staff-ui .staff-filter, .staff-ui .staff-jumps a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  background: white;
+  border: 1px solid var(--color-line);
+  font-size: var(--text-sub);
+  font-weight: 550;
+  min-height: 38px;
+  padding: .45rem .8rem;
+  transition: background-color .14s, border-color .14s;
+}
+.staff-ui :is(.staff-filter,.staff-jumps a):hover { border-color: var(--color-muted); }
+.staff-ui .staff-jumps a[aria-current=page], .staff-ui .staff-filter[aria-pressed=true], .staff-ui .room-link {
+  background: var(--color-ink);
+  border-color: var(--color-ink);
+  color: white;
+}
+.staff-ui .room-link:hover { background: #39393e; }
+.staff-ui .staff-jumps { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+.staff-ui .staff-search {
+  flex: 1 1 10rem;
+  min-width: 0;
+  max-width: 100%;
+  padding: .55rem .8rem;
+  border: 1px solid var(--color-line);
+  border-radius: 9px;
+  background: white;
+  color: var(--color-ink);
+}
+.staff-ui .live-class > div:last-child { padding-block: 1.25rem; min-width: 0; }
+.staff-ui .roster-tools li .truncate, .staff-ui .student-directory .truncate,
+.staff-ui .campaigns-list .truncate { white-space: normal; overflow-wrap: anywhere; }
+.staff-ui .student-directory li a { font-weight: 600; }
+.staff-ui .campaigns-list > div { flex-wrap: wrap; gap: .65rem; }
+.staff-ui .campaigns-list > div > div.min-w-0 { min-width: min(11rem,100%); }
+.staff-ui :is(.staff-filter,.staff-search,.room-link,.staff-jumps a):focus-visible {
+  outline: 2px solid var(--staff-accent);
+  outline-offset: 3px;
+}
+@media (min-width: 48rem) {
+  .staff-ui .staff-list:has(.room-link) .course-row { padding-right: 7rem; }
+  .staff-ui .staff-list:has(.room-link) div.course-row { padding-right: 6.25rem; }
+  .staff-ui .room-link { position: absolute; right: 0; top: 50%; transform: translateY(-50%); }
+  .staff-ui .live-class { grid-template-columns: minmax(0, 1fr) minmax(23rem, 1.15fr); gap: 1rem; }
+  .staff-ui .live-class > :first-child { position: sticky; top: 5rem; align-self: start; }
+  .staff-ui .qr-symbol { max-width: min(28rem, 100%, 100dvh - 21rem); }
+
+  body:has(.staff-ui) .staff-dialog {
+    top: 0;
+    height: fit-content;
+    margin-block: auto;
+    border-radius: var(--radius-lg);
+  }
+  body:has(.staff-ui) .staff-dialog[data-state=open] { animation: var(--animate-fade-in); }
+  body:has(.staff-ui) .staff-dialog[data-state=closed] { animation: var(--animate-fade-out); }
+  body:has(.staff-ui) .staff-dialog:has([aria-label="Spreadsheet preview"]) { max-width: min(90vw, 60rem); }
+}
+@media (min-width: 48rem) and (max-height: 38rem) {
+  .staff-ui .live-class > :first-child { position: static; }
+  .staff-ui .qr-symbol { max-width: 100%; }
+}
+@media (max-width: 47.99rem) {
+  .staff-ui .room-link { margin-bottom: .85rem; }
+  .staff-ui .student-directory li { flex-wrap: wrap; gap: .5rem; }
+  .staff-ui .student-directory li > div:first-child { flex-basis: 85%; }
+  .staff-ui .student-directory li > span { display: block; margin-right: auto; text-align: left; }
+  .staff-ui .student-directory li > svg { display: none; }
+}
+.staff-ui .roster-tools, .staff-ui .campaigns-list { container-type: inline-size; }
+.staff-ui :is(.campaigns-list,.course-row) .bg-teal { background: #168058; }
+@container (max-width: 21rem) {
+  .staff-ui .roster-tools li { flex-wrap: wrap; gap: .5rem; }
+  .staff-ui .roster-tools li > span:last-child:not(:empty) {
+    flex-basis: 100%;
+    justify-content: flex-end;
+  }
+}
+@container (max-width: 42rem) {
+  .staff-ui .campaigns-list > div.border-b {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: .4rem;
+  }
+  .staff-ui .campaigns-list > div.border-b > * { width: auto; min-width: 0; justify-self: start; }
+  .staff-ui .campaigns-list > div.border-b > :nth-child(2) { grid-area: 2 / 1 / 3 / 3; }
+  .staff-ui .campaigns-list > div.border-b > :nth-child(5) { grid-area: 1 / 2; }
+  .staff-ui .campaigns-list > div.border-b > :is(:nth-child(4),:nth-child(5),:last-child) { justify-self: end; }
+}
+/* Tablet widths also match desktop breakpoints. Size controls by input capability. */
+@media (min-width: 48rem) and (any-pointer: coarse) {
+  body:has(.staff-ui) :is(.staff-ui, .staff-dialog) :is(button, select, input:not([type=checkbox],[type=radio]), a.inline-flex, .room-link, .staff-jumps a, aside nav a) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  body:has(.staff-ui) :is(.staff-ui, .staff-dialog) :is(input, select, textarea) { font-size: 1rem; }
+  /* WebKit native selects override min-height. */
+  body:has(.staff-ui) :is(.staff-ui, .staff-dialog) select { height: 44px; }
+  .staff-ui aside nav { padding-inline: .625rem; }
+  .staff-ui input[type=search]:not(:placeholder-shown) { padding-right: 3.25rem; }
+  .staff-ui .roster-tools li a::after { content: ""; position: absolute; inset: 0; }
+  .staff-ui .roster-tools li > span:has(> a) { position: relative; display: grid; align-content: center; min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .staff-ui *, body:has(.staff-ui) [role=dialog] * { transition-duration: 0s !important; }
+}

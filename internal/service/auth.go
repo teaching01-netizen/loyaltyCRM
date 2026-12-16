@@ -45,12 +45,23 @@ type authUsers interface {
 	SessionByID(ctx context.Context, sessionID string) (store.Session, domain.User, error)
 	DeleteSession(ctx context.Context, sessionID string) error
 	RecordLoginAttempt(ctx context.Context, email, ip string, succeeded bool) error
+	ByID(ctx context.Context, id uuid.UUID) (domain.User, error)
+	UpdatePasswordQ(ctx context.Context, q store.Querier, id uuid.UUID, hash string) error
+	DeleteUserSessionsExceptQ(ctx context.Context, q store.Querier, userID uuid.UUID, keepStoredID string) error
+}
+
+// authAuditor is the audited-transaction runner ChangePassword shares with
+// the admin reset path, so a self-service change and its audit record
+// commit together or not at all.
+type authAuditor interface {
+	Audited(ctx context.Context, fn func(q store.Querier) (*store.AuditSpec, error)) error
 }
 
 // Auth handles sign-in, sessions and the throttle.
 type Auth struct {
 	users    authUsers
 	sessions authUsers
+	tx       authAuditor
 	idleTTL  time.Duration
 	maxTTL   time.Duration
 	limiter  *loginLimiter
@@ -60,10 +71,11 @@ type Auth struct {
 // NewAuth wires the service. The throttle is dimensioned (per IP and per
 // account, see loginLimiter): the old single global bucket let one script
 // lock out every staff member at once.
-func NewAuth(users authUsers, idleTTL, maxTTL time.Duration) *Auth {
+func NewAuth(users authUsers, tx authAuditor, idleTTL, maxTTL time.Duration) *Auth {
 	a := &Auth{
 		users:    users,
 		sessions: users,
+		tx:       tx,
 		idleTTL:  idleTTL,
 		maxTTL:   maxTTL,
 		now:      time.Now,
@@ -186,6 +198,55 @@ func (s *Auth) Authenticate(ctx context.Context, sessionID string) (domain.User,
 	return user, sess.CSRFToken, sess.ID, nil
 }
 
+// ChangePassword replaces the caller's password after re-verifying the
+// current one, and clears the must-change flag so the restricted session
+// becomes a full one (SEC-004). Other sessions of the account are revoked:
+// whoever held them did not prove knowledge of the current password.
+// keepStoredID is the caller's own stored session id.
+func (s *Auth) ChangePassword(ctx context.Context, userID uuid.UUID, keepStoredID, current, newPassword string) error {
+	if newPassword == current {
+		return errs.FieldValidation("new_password", "Choose a different password.")
+	}
+	user, err := s.users.ByID(ctx, userID)
+	if err != nil {
+		if store.IsNotFound(err) {
+			return errs.Unauthenticated()
+		}
+		return errs.Internal(err)
+	}
+	ok, err := verifyPassword(current, user.PasswordHash)
+	if err != nil {
+		return errs.Internal(err)
+	}
+	if !ok {
+		return errs.FieldValidation("current_password", "That current password is not right.")
+	}
+	// Same screened policy as admin create/reset (SEC-013), anchored on
+	// this account.
+	if err := validateNewPassword(newPassword, user.Email, user.FullName); err != nil {
+		return errs.FieldValidation("new_password", passwordPolicyMessage(err))
+	}
+	hash, err := HashPassword(newPassword)
+	if err != nil {
+		return errs.Internal(err)
+	}
+	// One audited transaction, matching the administrator reset: the new
+	// hash, the other-session revoke and the audit row commit together.
+	err = s.tx.Audited(ctx, func(q store.Querier) (*store.AuditSpec, error) {
+		if err := s.users.UpdatePasswordQ(ctx, q, userID, hash); err != nil {
+			return nil, err
+		}
+		if err := s.users.DeleteUserSessionsExceptQ(ctx, q, userID, keepStoredID); err != nil {
+			return nil, err
+		}
+		return &store.AuditSpec{Actor: &userID, Action: ActPasswordChange, Entity: "user", EntityID: userID.String(), After: map[string]any{"sessions_revoked": true}}, nil
+	})
+	if err != nil {
+		return errs.As(err)
+	}
+	return nil
+}
+
 // SignOut deletes the session row. sessionID is the stored id (hash), as
 // carried in the request context by the session middleware.
 func (s *Auth) SignOut(ctx context.Context, sessionID string) error {
@@ -212,9 +273,14 @@ func HashPassword(password string) (string, error) {
 		base64.RawStdEncoding.EncodeToString(key), nil
 }
 
-// dummyHash is a real PHC string used to burn time when the account is missing.
+// dummyHash is a real PHC string used to burn time when the account is
+// missing: it must parse and run the full argon2id derivation (a malformed
+// literal returns before the KDF and turns the unknown-account path into a
+// timing oracle). The salt decodes to "somesaltvalue", the key to 32 zero
+// bytes, so no password ever verifies against it. TestDummyHashVerifiesWithoutError
+// pins both properties.
 const dummyHash = "$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHR2YWx1ZQ$" +
-	"1m4oQ0kZ0Yw7Yw7Yw7Yw7Yw7Yw7Yw7Yw7Yw7Yw7Yw"
+	"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 func verifyPassword(password, phc string) (bool, error) {
 	parts := strings.Split(phc, "$")

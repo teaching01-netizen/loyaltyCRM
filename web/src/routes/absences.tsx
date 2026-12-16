@@ -1,3 +1,6 @@
+import { snackbar } from '../shared/snackbar'
+import { meQuery } from '../shared/api/ops/session'
+import { useListContext } from '../shared/use-filter'
 import { useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -8,11 +11,13 @@ import type { Absence } from '../shared/api/types'
 import { queryGate } from '../shared/ui/async'
 import { Button } from '../shared/ui/button'
 import { BackLink, ExportLink, TextLink } from '../shared/ui/link'
-import { BottomDialog } from '../shared/ui/dialog'
+import { BottomDialog, DialogClose } from '../shared/ui/dialog'
 
 // The absence report. Warwick had no such screen; this one is the reason a
 // teacher opens the app the morning after a class.
 export function AbsencesRoute() {
+  const {source,linkState} = useListContext()
+  const canViewLedger = useQuery(meQuery).data?.permissions.includes('point') ?? false
   const sessionId = Number(useParams().sessionId)
   const queryClient = useQueryClient()
   const [noting, setNoting] = useState<Absence | null>(null)
@@ -32,7 +37,7 @@ export function AbsencesRoute() {
     )
   }
 
-  if (report.isPending || report.isError) {
+  if (!report.data) {
     return queryGate(report, 'the report')
   }
 
@@ -40,8 +45,9 @@ export function AbsencesRoute() {
 
   return (
     <section>
-      <BackLink to={`/rooms/${sessionId}`}>Back to the class</BackLink>
+      <BackLink to={source ?? `/rooms/${sessionId}`}>Back to the class</BackLink>
 
+      {report.isError && queryGate(report, 'the report')}
       <h1 className="mt-3 text-xl">Absences</h1>
       <p className="mt-1 text-sub text-secondary">
         <span className="num text-ink">{data.checked_in}</span> of{' '}
@@ -74,9 +80,9 @@ export function AbsencesRoute() {
               {student.note ? 'Edit note' : 'Add note'}
             </Button>
 
-            <TextLink to={`/students/${student.student_id}`} className="shrink-0">
+            {canViewLedger && <TextLink state={linkState} to={`/students/${student.student_id}`} className="shrink-0">
               Ledger
-            </TextLink>
+            </TextLink>}
           </li>
         ))}
       </ul>
@@ -118,7 +124,10 @@ function NoteSheet({
 
   const save = useMutation({
     mutationFn: () => saveAbsenceNote(sessionId, absence.student_id, note),
-    onSuccess: onDone,
+    onSuccess: () => {
+      snackbar.show('Absence note saved.')
+      onDone()
+    },
     onError: (err) => {
       setError(problemDetail(err, 'The note could not be saved. Try again.'))
     },
@@ -126,6 +135,7 @@ function NoteSheet({
 
   return (
     <BottomDialog
+      dismissible={!save.isPending}
       open
       onOpenChange={(next) => {
         if (!next && !save.isPending) {
@@ -153,6 +163,7 @@ function NoteSheet({
           ref={noteRef}
           id="absence-note"
           rows={3}
+          disabled={save.isPending}
           value={note}
           onChange={(event) => setNote(event.target.value)}
           placeholder="Called in sick"
@@ -176,9 +187,7 @@ function NoteSheet({
           >
             Save note
           </Button>
-          <Button variant="quiet" size="sm" disabled={save.isPending} onClick={onClose}>
-            Cancel
-          </Button>
+          <DialogClose asChild><Button variant="quiet" size="sm" disabled={save.isPending}>Cancel</Button></DialogClose>
         </div>
       </form>
     </BottomDialog>

@@ -72,6 +72,16 @@ describe('SearchField', () => {
     expect((input as HTMLInputElement).value).toBe('')
   })
 
+  it('does not send an obsolete query when navigation replaces pending input', () => {
+    const change = vi.fn()
+    const { rerender } = render(<SearchField label="Find" value="old" onQueryChange={change} />)
+    fireEvent.change(screen.getByLabelText('Find'), { target: { value: 'unfinished' } })
+    rerender(<SearchField label="Find" value="restored" onQueryChange={v => change(v)} />)
+    act(() => { vi.advanceTimersByTime(200) })
+    expect(screen.getByLabelText('Find')).toHaveValue('restored')
+    expect(change).not.toHaveBeenCalled()
+  })
+
   it('adopts an external reset (parent clears the query)', () => {
     const onQueryChange = vi.fn()
     const { rerender } = render(

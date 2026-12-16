@@ -46,19 +46,27 @@ func TestRewardsQueueDateRange(t *testing.T) {
 		return false
 	}
 
-	// Unfiltered call (nil bounds) must work and include the row.
-	rows, err := svc.Queue(ctx, QueueFilter{Limit: 50})
-	if err != nil {
+	// Unfiltered call (nil bounds) must work. The queue is shared with every
+	// other row in the test database (test runs accumulate; the ledger is
+	// append-only), so membership below is asserted through the reward
+	// filter: asserting the seeded row on the global first page made this
+	// test fail once fifty earlier awaiting rows existed.
+	if _, err := svc.Queue(ctx, QueueFilter{Limit: 50}); err != nil {
 		t.Fatalf("queue unfiltered: %v", err)
 	}
+
+	rows, err := svc.Queue(ctx, QueueFilter{RewardID: &rewardID, Limit: 50})
+	if err != nil {
+		t.Fatalf("queue by reward: %v", err)
+	}
 	if !contains(rows) {
-		t.Fatal("unfiltered queue missed the seeded redemption")
+		t.Fatal("reward-filtered queue missed the seeded redemption")
 	}
 
 	// A range covering now includes it; a range starting tomorrow excludes it.
 	now := time.Now()
 	from, to := now.Add(-time.Hour), now.Add(time.Hour)
-	rows, err = svc.Queue(ctx, QueueFilter{From: &from, To: &to, Limit: 50})
+	rows, err = svc.Queue(ctx, QueueFilter{RewardID: &rewardID, From: &from, To: &to, Limit: 50})
 	if err != nil {
 		t.Fatalf("queue in-range: %v", err)
 	}
@@ -67,7 +75,7 @@ func TestRewardsQueueDateRange(t *testing.T) {
 	}
 
 	tomorrow := now.Add(24 * time.Hour)
-	rows, err = svc.Queue(ctx, QueueFilter{From: &tomorrow, Limit: 50})
+	rows, err = svc.Queue(ctx, QueueFilter{RewardID: &rewardID, From: &tomorrow, Limit: 50})
 	if err != nil {
 		t.Fatalf("queue future-range: %v", err)
 	}

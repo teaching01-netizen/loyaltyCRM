@@ -222,7 +222,7 @@ func newLegacyClient(cfg service.MigrationConfig) (*legacyClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newLegacyClientWithHTTP(cfg, &http.Client{Timeout: 120 * time.Second, Jar: jar})
+	return newLegacyClientWithHTTP(cfg, &http.Client{Timeout: 120 * time.Second, Jar: jar, CheckRedirect: SameHostRedirectPolicy})
 }
 
 func newLegacyClientWithHTTP(cfg service.MigrationConfig, hc *http.Client) (*legacyClient, error) {
@@ -354,7 +354,7 @@ func (c *legacyClient) doPost(ctx context.Context, path, body string) ([]byte, i
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
+	b, err := ReadBounded(resp.Body, maxLegacyResponseBytes)
 	return b, resp.StatusCode, err
 }
 
@@ -374,7 +374,7 @@ func (c *legacyClient) doGet(ctx context.Context, path string) ([]byte, int, err
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
+	b, err := ReadBounded(resp.Body, maxLegacyResponseBytes)
 	return b, resp.StatusCode, err
 }
 
@@ -598,7 +598,7 @@ func readMovementsRows(data []byte) ([][]string, error) {
 			return nil, false
 		}
 		defer rc.Close()
-		b, err := io.ReadAll(rc)
+		b, err := ReadBounded(rc, maxArchiveEntryBytes)
 		return b, err == nil
 	}
 	var shared []string
@@ -1572,7 +1572,7 @@ func (m *Legacy) runSyncJob(jobID int64, owner, lakeDir string, started time.Tim
 		}
 		progress("diffing")
 		uploadID := uuid.New()
-		parseNotes, err := stageDerivedDir(ctx, m.db, uploadID, gopath.Join(lakeDir, "derived"))
+		parseNotes, err := stageDerivedDir(ctx, m.db, uploadID, gopath.Join(lakeDir, "derived"), m.phones)
 		if err != nil {
 			fail("diffing", err)
 			return
@@ -1680,7 +1680,7 @@ func (m *Legacy) ApplySync(ctx context.Context, jobID int64, actorID uuid.UUID) 
 		return service.ApplyResultView{}, errs.Conflict("Only a completed sync can be applied.")
 	}
 	uploadID := uuid.New()
-	if _, err := stageDerivedDir(ctx, m.db, uploadID, gopath.Join(job.LakeDir, "derived")); err != nil {
+	if _, err := stageDerivedDir(ctx, m.db, uploadID, gopath.Join(job.LakeDir, "derived"), m.phones); err != nil {
 		return service.ApplyResultView{}, errs.Internal(err)
 	}
 	watermark, _, err := m.db.Watermark(ctx)

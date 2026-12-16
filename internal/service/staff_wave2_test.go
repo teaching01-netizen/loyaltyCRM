@@ -62,7 +62,9 @@ func TestStaffProbePartialDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	wcode := fmt.Sprintf("W%06d", uuid.New().ID()%1000000)
-	if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone) values ($1, 'Deliver', 'Kid', '0812345678') returning id`, wcode).Scan(&studentID); err != nil {
+	ph0812 := TestPhoneCrypto().Hash("0812345678")
+	pe0812, _ := TestPhoneCrypto().Encrypt("0812345678")
+	if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone_hash, phone_enc) values ($1, 'Deliver', 'Kid', $2, $3) returning id`, wcode, ph0812, pe0812).Scan(&studentID); err != nil {
 		t.Fatal(err)
 	}
 	var rewardID int64
@@ -133,7 +135,9 @@ func TestStaffProbeMovementTupleCursor(t *testing.T) {
 
 	wcode := fmt.Sprintf("W%06d", uuid.New().ID()%1000000)
 	var studentID uuid.UUID
-	if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone) values ($1, 'Cursor', 'Kid', '0812345678') returning id`, wcode).Scan(&studentID); err != nil {
+	ph0812 := TestPhoneCrypto().Hash("0812345678")
+	pe0812, _ := TestPhoneCrypto().Encrypt("0812345678")
+	if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone_hash, phone_enc) values ($1, 'Cursor', 'Kid', $2, $3) returning id`, wcode, ph0812, pe0812).Scan(&studentID); err != nil {
 		t.Fatal(err)
 	}
 	marker := "cursorprobe-" + uuid.NewString()[:8]
@@ -222,7 +226,9 @@ func TestStaffProbeMovementTupleCursor(t *testing.T) {
 	recipient := func(ts string) int64 {
 		var sid uuid.UUID
 		wc := fmt.Sprintf("W%06d", uuid.New().ID()%1000000)
-		if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone) values ($1, 'Recipient', 'Kid', '0812345678') returning id`, wc).Scan(&sid); err != nil {
+		ph0812 := TestPhoneCrypto().Hash("0812345678")
+		pe0812, _ := TestPhoneCrypto().Encrypt("0812345678")
+		if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone_hash, phone_enc) values ($1, 'Recipient', 'Kid', $2, $3) returning id`, wc, ph0812, pe0812).Scan(&sid); err != nil {
 			t.Fatal(err)
 		}
 		var id int64
@@ -284,7 +290,9 @@ func TestStaffProbeConcurrentPresetAdjustSameOperation(t *testing.T) {
 	actor := domain.User{ID: actorID}
 	wcode := fmt.Sprintf("W%06d", uuid.New().ID()%1000000)
 	var studentID uuid.UUID
-	if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone) values ($1, 'Concurrent', 'Kid', '0812345678') returning id`, wcode).Scan(&studentID); err != nil {
+	ph0812 := TestPhoneCrypto().Hash("0812345678")
+	pe0812, _ := TestPhoneCrypto().Encrypt("0812345678")
+	if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone_hash, phone_enc) values ($1, 'Concurrent', 'Kid', $2, $3) returning id`, wcode, ph0812, pe0812).Scan(&studentID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `insert into point_balances (student_id, balance) values ($1, 100) on conflict (student_id) do update set balance = 100`, studentID); err != nil {
@@ -349,7 +357,9 @@ func TestStaffProbeUnresolvedThenDeliveredElsewhereRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	wcode := fmt.Sprintf("W%06d", uuid.New().ID()%1000000)
-	if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone) values ($1, 'Unresolved', 'Kid', '0812345678') returning id`, wcode).Scan(&studentID); err != nil {
+	ph0812 := TestPhoneCrypto().Hash("0812345678")
+	pe0812, _ := TestPhoneCrypto().Encrypt("0812345678")
+	if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone_hash, phone_enc) values ($1, 'Unresolved', 'Kid', $2, $3) returning id`, wcode, ph0812, pe0812).Scan(&studentID); err != nil {
 		t.Fatal(err)
 	}
 	var rewardID, redemptionID int64

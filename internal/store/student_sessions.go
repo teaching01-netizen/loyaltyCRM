@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/warwick/checkin/internal/domain"
 )
@@ -75,7 +76,7 @@ func (r *StudentSessions) Resolve(ctx context.Context, hash string, now time.Tim
 	)
 	if err := row.Scan(&sess.Hash, &sess.Kind, &sess.ExpiresAt, &sess.AbsoluteExpiresAt,
 		&st.ID, &st.WCode, &st.FirstNameEN, &st.LastNameEN,
-		&st.Nickname, &st.FullName, &st.School, &st.Phone, &st.ParentPhone,
+		&st.Nickname, &st.FullName, &st.School, &st.PhoneHash, &st.ParentPhoneHash, &st.PhoneEnc, &st.ParentPhoneEnc,
 		&st.AvatarURL, &st.IsActive, &st.ExpiresAt, &st.Balance); err != nil {
 		return domain.Student{}, StudentSession{}, err
 	}
@@ -136,6 +137,110 @@ func (r *StudentSessions) DeleteForStudent(ctx context.Context, studentID uuid.U
 func (r *StudentSessions) DeleteAllForStudent(ctx context.Context, q Querier, studentID uuid.UUID) error {
 	_, err := q.Exec(ctx, `delete from student_sessions where student_id = $1`, studentID)
 	return err
+}
+
+// CreateCappedLogin inserts a login session and evicts the oldest login
+// sessions beyond cap (SEC-002: evict-oldest semantics — the newest sign-in
+// always succeeds; a forgotten device falls off silently). The advisory
+// lock serializes concurrent logins for the same student so the cap holds
+// under races. Scan sessions are never counted or evicted here.
+func (r *StudentSessions) CreateCappedLogin(ctx context.Context, s StudentSession, capN int) error {
+	// The tx runner lives on Store; this repo wraps the pool, so open the
+	// transaction through the pool-capable Querier when available.
+	txRepo, ok := r.db.(interface {
+		BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error)
+	})
+	if !ok {
+		return r.Create(ctx, s)
+	}
+	tx, err := txRepo.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, "student-login:"+s.StudentID.String()); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into student_sessions
+		       (token_hash, student_id, kind, expires_at, absolute_expires_at, ip, user_agent)
+		values ($1, $2, $3, $4, $5, nullif($6, '')::inet, $7)`,
+		s.Hash, s.StudentID, s.Kind, s.ExpiresAt, s.AbsoluteExpiresAt, s.IP, s.UserAgent); err != nil {
+		return err
+	}
+	if capN > 0 {
+		if _, err := tx.Exec(ctx, `
+			delete from student_sessions
+			 where token_hash in (
+			   select token_hash from student_sessions
+			    where student_id = $1 and kind = $2 and token_hash <> $3
+			    order by last_seen_at desc, created_at desc
+			    offset $4)`, s.StudentID, SessionLogin, s.Hash, capN-1); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// LoginSessionRow is one device row for the student's own list.
+type LoginSessionRow struct {
+	Hash       string
+	IP         string
+	UserAgent  string
+	CreatedAt  time.Time
+	LastSeenAt time.Time
+	ExpiresAt  time.Time
+}
+
+// ListLoginSessions returns the student's live login sessions, newest first.
+func (r *StudentSessions) ListLoginSessions(ctx context.Context, studentID uuid.UUID) ([]LoginSessionRow, error) {
+	rows, err := r.db.Query(ctx, `
+		select token_hash, coalesce(ip::text,''), coalesce(user_agent,''), created_at, last_seen_at, expires_at
+		from student_sessions
+		where student_id = $1 and kind = $2 and expires_at > now() and absolute_expires_at > now()
+		order by last_seen_at desc`, studentID, SessionLogin)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []LoginSessionRow{}
+	for rows.Next() {
+		var row LoginSessionRow
+		if err := rows.Scan(&row.Hash, &row.IP, &row.UserAgent, &row.CreatedAt, &row.LastSeenAt, &row.ExpiresAt); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// DeleteLoginByHash ends one login session of this student (device revoke).
+// Reports whether a row was deleted; another student's hash never matches.
+func (r *StudentSessions) DeleteLoginByHash(ctx context.Context, hash string, studentID uuid.UUID) (bool, error) {
+	tag, err := r.db.Exec(ctx, `
+		delete from student_sessions where token_hash = $1 and student_id = $2 and kind = $3`,
+		hash, studentID, SessionLogin)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// RecordStudentAttempt appends one student-door attempt (SEC-002): wcode,
+// ip, door and outcome only — never a phone or any credential value.
+func (r *StudentSessions) RecordStudentAttempt(ctx context.Context, wcode, ip, door string, succeeded bool) error {
+	_, err := r.db.Exec(ctx, `
+		insert into student_login_attempts (wcode, ip, door, succeeded)
+		values ($1, nullif($2, '')::inet, $3, $4)`,
+		truncateWCode(wcode), ip, door, succeeded)
+	return err
+}
+
+func truncateWCode(wcode string) string {
+	if len(wcode) > 32 {
+		return wcode[:32]
+	}
+	return wcode
 }
 
 // Purge removes sessions past either window.

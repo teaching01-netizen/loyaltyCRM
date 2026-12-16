@@ -59,6 +59,10 @@ type User struct {
 	PasswordHash string
 	Role         Role
 	IsActive     bool
+	// MustChangePassword marks an initial credential (seed bootstrap or an
+	// administrator-set temporary password). The HTTP layer restricts such
+	// a session to changing the password until it is replaced.
+	MustChangePassword bool
 }
 
 // Can is the one authorisation question the HTTP layer asks.
@@ -76,12 +80,17 @@ type Student struct {
 	Nickname    string
 	FullName    string
 	School      string
-	Phone       string
-	ParentPhone string
-	AvatarURL   string
-	IsActive    bool
-	ExpiresAt   *time.Time
-	Balance     int32
+	// Phone material at rest (SEC-002): keyed hashes for verification by
+	// recomputation, encrypted copies for admin masking and bundle export
+	// recovery. Plaintext phones are never stored.
+	PhoneHash       string
+	ParentPhoneHash string
+	PhoneEnc        string
+	ParentPhoneEnc  string
+	AvatarURL       string
+	IsActive        bool
+	ExpiresAt       *time.Time
+	Balance         int32
 }
 
 // DisplayName is the name a roster shows, falling back to the W-code so a row
@@ -91,6 +100,14 @@ func (s Student) DisplayName() string {
 		return s.FullName
 	}
 	return s.WCode
+}
+
+// BlockedAt reports whether the student's own account state refuses points
+// and check-ins: terminated (inactive) or past its account expiry. It is the
+// one expression of that fact, so the roster's stepper and the award write
+// path cannot disagree.
+func (s Student) BlockedAt(now time.Time) bool {
+	return !s.IsActive || (s.ExpiresAt != nil && !s.ExpiresAt.After(now))
 }
 
 // CampaignKind is the point rule family.
@@ -205,12 +222,21 @@ type Session struct {
 // IsOpen reports whether the room accepts scans and awards.
 func (s Session) IsOpen() bool { return s.Status == StatusLive }
 
+// ClassAward is one manual class award the room offers to correct.
+type ClassAward struct {
+	EntryID   int64     `json:"entry_id"`
+	Points    int32     `json:"points"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 // RosterEntry is one row of the room.
 //
-// The query returns what happened; AwardEligibility turns that into CanAward, so
-// the row and the award path ask one rule rather than two. CanAward is filled by
+// The query returns what happened (counts, check-in, student state);
+// service.Eligibility turns that into CanAward through EvaluateAward, so the
+// row and the award path ask one rule rather than two. CanAward is filled by
 // the service, never by SQL.
 type RosterEntry struct {
+	CorrectableAwards   []ClassAward
 	Student             Student
 	CheckedIn           bool
 	CheckedInAt         *time.Time
@@ -221,7 +247,7 @@ type RosterEntry struct {
 	CanAward            bool
 }
 
-// LedgerOrigin is where a point movement came from. One ledger, three origins.
+// LedgerOrigin is where a point movement came from. One ledger, four origins.
 type LedgerOrigin string
 
 const (
@@ -236,6 +262,8 @@ const (
 // The wire names are snake_case and match the Warwick documents, so the ledger
 // reads the same in the API, the export and a person's head.
 type LedgerEntry struct {
+	CorrectsMonth   string
+	BalanceAfter    *int64
 	ID              int64
 	StudentID       uuid.UUID
 	Points          int32

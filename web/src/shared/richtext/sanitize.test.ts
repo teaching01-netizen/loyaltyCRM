@@ -117,6 +117,12 @@ describe('sanitizeHtml', () => {
     expect(out).toContain('src="data:image/png;base64,iVBORw0KGgo="')
   })
 
+  it('removes a data:image/svg+xml img entirely (SEC-006 raster-only)', () => {
+    const out = sanitizeHtml('<img src="data:image/svg+xml,<svg onload=alert(1)>">')
+    expect(out).not.toContain('<img')
+    expect(out).not.toContain('svg')
+  })
+
   it('removes a data:text/html img entirely', () => {
     const out = sanitizeHtml('<p>a</p><img src="data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="><p>b</p>')
     expect(out).not.toContain('<img')

@@ -1,3 +1,4 @@
+import { useDiscard } from '../shared/ui/dialog'
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
@@ -13,6 +14,8 @@ import {
 } from '../shared/api/ops/migration'
 import { problemDetail } from '../shared/api/client'
 import { qk } from '../shared/api/keys'
+import { ConfirmDialog } from '../shared/ui/form'
+import { queryGate } from '../shared/ui/async'
 import { snackbar } from '../shared/snackbar'
 import type {
   MigrationApply,
@@ -49,7 +52,9 @@ function downloadBlob(blob: Blob, filename: string) {
   const a = document.createElement('a')
   a.href = url
   a.download = filename
+  document.body.appendChild(a)
   a.click()
+  a.remove()
   URL.revokeObjectURL(url)
 }
 
@@ -96,9 +101,9 @@ function ReportTable({
         <div className="mt-3 max-h-48 overflow-y-auto">
           <p className="text-sub font-medium text-ink">Quarantined rows</p>
           <ul className="mt-1 list-none space-y-1">
-            {quarantine.slice(0, 30).map((q, i) => (
+            {quarantine.map((q, i) => (
               <li key={`${q.entity}:${q.key}:${i}`} className="text-sub text-secondary">
-                <span className="font-medium text-body">{q.entity}</span> {q.key} — {q.reason}
+                <span className="font-medium text-body">{q.entity}</span> <span className="num whitespace-nowrap">{/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/i.test(q.key) ? `Record ${i + 1}` : q.key}</span> — {q.reason}
               </li>
             ))}
           </ul>
@@ -303,7 +308,9 @@ export function AdminMigrationRoute() {
   const [from, setFrom] = useState(() => bangkokDay(0))
   const [to, setTo] = useState(() => bangkokDay(0))
   const [notice, setNotice] = useState<string | null>(null)
+  const discard = useDiscard('Replacing this bundle will discard the current review. No changes will be applied.')
   const [uploadReport, setUploadReport] = useState<MigrationUpload | null>(null)
+  const [confirmExport,setConfirmExport] = useState(false)
   const [confirmUpload, setConfirmUpload] = useState(false)
   const [applyResult, setApplyResult] = useState<MigrationApply | null>(null)
   const [syncJobId, setSyncJobId] = useState<number | null>(null)
@@ -336,6 +343,7 @@ export function AdminMigrationRoute() {
   const fail = (err: unknown, fallback: string) => setNotice(problemDetail(err, fallback))
 
   const exportMut = useMutation({
+    onSettled: () => setConfirmExport(false),
     mutationFn: () => exportBundle(from, to),
     onSuccess: (blob) => {
       const stamp = from.replaceAll('-', '') === to.replaceAll('-', '')
@@ -371,7 +379,7 @@ export function AdminMigrationRoute() {
       setApplyResult(res)
       setConfirmUpload(false)
       reviewedUploadRef.current = null
-      snackbar.show('Bundle applied.')
+      snackbar.show(res.failures.length ? 'Bundle partially applied. Review the failed entries.' : 'Bundle applied.')
       invalidateJobs()
     },
     onError: (err, uploadId) => {
@@ -410,7 +418,7 @@ export function AdminMigrationRoute() {
     onSuccess: (res) => {
       setSyncApplyResult(res)
       setConfirmSync(false)
-      snackbar.show('Sync changes applied.')
+      snackbar.show(res.failures.length ? 'Sync partially applied. Review the failed entries.' : 'Sync changes applied.')
       invalidateJobs()
     },
     onError: (err) => fail(err, 'The sync changes could not be applied.'),
@@ -432,6 +440,8 @@ export function AdminMigrationRoute() {
 
   const job: SyncJob | undefined = syncJob.data
   const jobRunning = job?.status === 'running'
+  const changingJob = startSyncMut.isPending || startFullSyncMut.isPending || applySyncMut.isPending
+  const jobPending = syncJobId !== null && syncJob.isPending
 
   // When a job starts, bring its live progress into view (smooth unless
   // the user prefers reduced motion). Guarded: jsdom has no scrollIntoView.
@@ -442,8 +452,21 @@ export function AdminMigrationRoute() {
     jobAnchorRef.current?.scrollIntoView?.({ behavior: reduce ? 'auto' : 'smooth', block: 'center' })
   }, [job])
 
+  // The history list is fetched when a job starts (still "running") and is
+  // not live. Once the polled job reaches a terminal state, refresh the
+  // history once so its row cannot keep claiming the job is running.
+  const reportedJob = useRef('')
+  useEffect(() => {
+    if (!job) return
+    const key = `${job.job_id}:${job.status}`
+    if (reportedJob.current === key) return
+    reportedJob.current = key
+    if (job.status !== 'running') invalidateJobs()
+  }, [job])
+
   return (
-    <section>
+    <section data-staff-dirty={uploadMut.isPending || Boolean(uploadReport && !applyResult) || applySyncMut.isPending || startSyncMut.isPending || startFullSyncMut.isPending}>
+      {discard.dialog}
       <h1 className="text-xl">Migration &amp; sync</h1>
       <p className="mt-1 text-sub text-secondary">
         Move this system&apos;s data as a bundle, or pull the latest delta from the old Warwick site.
@@ -455,11 +478,7 @@ export function AdminMigrationRoute() {
           {notice}
         </p>
       ) : null}
-      {jobs.isError ? (
-        <p role="alert" className="mt-4 text-sub text-red">
-          {problemDetail(jobs.error, 'This page needs an administrator account.')}
-        </p>
-      ) : null}
+      {jobs.isError && queryGate(jobs, "migration history")}
 
       {/* Export */}
       <div className="mt-8 border-t border-line pt-6">
@@ -510,7 +529,7 @@ export function AdminMigrationRoute() {
             size="sm"
             pending={exportMut.isPending}
             pendingLabel="Preparing…"
-            onClick={() => exportMut.mutate()}
+            onClick={() => setConfirmExport(true)}
           >
             Download bundle
           </Button>
@@ -533,17 +552,19 @@ export function AdminMigrationRoute() {
               const file = e.target.files?.[0]
               e.target.value = ''
               if (!file || applyingRef.current || applyUploadMut.isPending) return
-              uploadGenerationRef.current += 1
-              const generation = uploadGenerationRef.current
-              // Clear the previous bundle's report, confirmation and result
-              // immediately: until this generation validates, nothing from
-              // the prior bundle is applyable.
-              setNotice(null)
-              setUploadReport(null)
-              setConfirmUpload(false)
-              reviewedUploadRef.current = null
-              setApplyResult(null)
-              uploadMut.mutate({ file, generation })
+              discard.request(Boolean(uploadReport && !applyResult), () => {
+                uploadGenerationRef.current += 1
+                const generation = uploadGenerationRef.current
+                // Clear the previous bundle's report, confirmation and result
+                // immediately: until this generation validates, nothing from
+                // the prior bundle is applyable.
+                setNotice(null)
+                setUploadReport(null)
+                setConfirmUpload(false)
+                reviewedUploadRef.current = null
+                setApplyResult(null)
+                uploadMut.mutate({ file, generation })
+              })
             }}
             className="text-sub text-body"
           />
@@ -610,7 +631,7 @@ export function AdminMigrationRoute() {
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <Button
             size="sm"
-            disabled={!syncConfigured || (jobRunning && job?.kind !== 'sync')}
+            disabled={changingJob || jobPending || !syncConfigured || (jobRunning && job?.kind !== 'sync')}
             pending={startSyncMut.isPending || (jobRunning && job?.kind === 'sync')}
             pendingLabel={jobRunning ? 'Running…' : 'Starting…'}
             onClick={() => startSyncMut.mutate()}
@@ -623,11 +644,7 @@ export function AdminMigrationRoute() {
             </span>
           ) : null}
         </div>
-        {syncJob.isError ? (
-          <p role="alert" className="mt-3 text-sub text-red">
-            {problemDetail(syncJob.error, 'That sync job could not be read.')}
-          </p>
-        ) : null}
+        {syncJobId !== null && queryGate(syncJob, 'the sync report')}
         {job ? (
           <div className="mt-3" ref={jobAnchorRef}>
             <JobProgress job={job} />
@@ -650,7 +667,7 @@ export function AdminMigrationRoute() {
             {job.report ? (
               <div key={job.job_id + '-' + job.status} className="animate-rise-in">
                 <ReportTable entities={job.report.entities} quarantine={job.report.quarantine} />
-                {job.kind === 'sync' && job.status === 'completed' ? (
+                {job.kind === 'sync' && job.status === 'completed' && !syncJob.isError && !syncJob.isFetching && !startSyncMut.isPending && !startFullSyncMut.isPending ? (
                   syncApplyResult ? (
                     <ApplySummary result={syncApplyResult} />
                   ) : confirmSync ? (
@@ -691,7 +708,7 @@ export function AdminMigrationRoute() {
             <p className="text-sub text-body">
               Start a full rebuild into the empty target database? The live data stays as it is.
             </p>
-            <Button size="sm" pending={startFullSyncMut.isPending} pendingLabel="Starting…" onClick={() => startFullSyncMut.mutate()}>
+            <Button size="sm" disabled={changingJob || jobPending || jobRunning} pending={startFullSyncMut.isPending} pendingLabel="Starting…" onClick={() => startFullSyncMut.mutate()}>
               Yes, rebuild everything
             </Button>
             <Button size="sm" variant="secondary" onClick={() => setConfirmFullSync(false)}>
@@ -702,7 +719,7 @@ export function AdminMigrationRoute() {
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <Button
               size="sm"
-              disabled={!rebuildConfigured || !syncConfigured || (jobRunning && job?.kind !== 'fullsync')}
+              disabled={changingJob || jobPending || !rebuildConfigured || !syncConfigured || (jobRunning && job?.kind !== 'fullsync')}
               pending={startFullSyncMut.isPending || (jobRunning && job?.kind === 'fullsync')}
               pendingLabel={jobRunning ? 'Rebuilding…' : 'Starting…'}
               onClick={() => setConfirmFullSync(true)}
@@ -724,11 +741,18 @@ export function AdminMigrationRoute() {
         {jobs.data && jobs.data.jobs.length === 0 ? (
           <p className="mt-2 text-sub text-secondary">No exports, uploads or syncs yet.</p>
         ) : null}
+        {jobs.data && jobs.data.jobs.length >= 50 && <p role="status">Showing the latest 50 jobs. Older jobs are not shown here.</p>}
+        {jobs.isPending && queryGate(jobs, 'migration history')}
+        <ConfirmDialog open={confirmExport} title="Download sensitive data?"
+          description={`Export ${from} to ${to}, including phone numbers and hashes. Anyone with the file can read the exported records.`}
+          busy={exportMut.isPending} confirmLabel="Export sensitive data" onConfirm={() => exportMut.mutate()} onClose={() => setConfirmExport(false)} />
         <ul className="mt-2">
           {jobs.data?.jobs.map((j) => (
             <li key={`${j.kind}-${j.id}`} className="border-b border-line py-3">
               <div className="flex flex-wrap items-baseline gap-x-2">
                 <p className="text-base font-medium text-ink">{j.kind}</p>
+                {(j.kind === 'sync' || j.kind === 'fullsync') && <Button size="xs" variant="secondary" disabled={changingJob || jobRunning}
+                  onClick={() => { setConfirmSync(false); setSyncApplyResult(null); setSyncJobId(j.id) }}>View {j.kind === 'fullsync' ? 'rebuild' : 'sync'} {j.id}</Button>}
                 <p className="text-sub text-secondary">{j.actor_name || 'The system'}</p>
                 <div className="flex-1" />
                 <p className="num text-sub text-secondary">{new Date(j.at).toLocaleString()}</p>

@@ -115,7 +115,7 @@ func TestRecordScanRefusedCommitsCheckInAlone(t *testing.T) {
 	ledger := testLedger(store.New(pool), nil)
 	ctx := context.Background()
 
-	if _, err := ledger.AwardClass(ctx, fx.sessionID, fx.studentID, 10, fx.actor); err != nil {
+	if _, err := ledger.AwardScan(ctx, fx.sessionID, fx.studentID); err != nil {
 		t.Fatalf("setup award: %v", err)
 	}
 	recorded, err := ledger.RecordScan(ctx, recordScanCmd(fx))

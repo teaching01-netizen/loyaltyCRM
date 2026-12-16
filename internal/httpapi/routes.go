@@ -75,6 +75,9 @@ func (s *Server) authSessionRoutes() []route {
 	return []route{
 		{http.MethodPost, "/auth/logout", s.handleLogout, ""},
 		{http.MethodGet, "/auth/me", s.handleMe, ""},
+		// Self-service: the caller proves the current password in the
+		// service. This is also the one door a must-change session may use.
+		{http.MethodPost, "/auth/password/change", s.handlePasswordChange, ""},
 	}
 }
 
@@ -96,6 +99,11 @@ func (s *Server) studentRoutes() []route {
 		{http.MethodPost, "/redeem", s.handleStudentRedeem, ""},
 		{http.MethodDelete, "/redemptions/{redemptionID}", s.handleStudentCancel, ""},
 		{http.MethodGet, "/bag", s.handleStudentBag, ""},
+		// Own login devices (SEC-002): full-login only (this group already
+		// requires a full login session, so scan capabilities cannot list
+		// or revoke devices).
+		{http.MethodGet, "/devices", s.handleStudentDevices, ""},
+		{http.MethodDelete, "/devices/{sessionID}", s.handleStudentRevokeDevice, ""},
 	}
 }
 
@@ -113,8 +121,8 @@ func (s *Server) checkInStudentRoutes() []route {
 	return []route{
 		{http.MethodPost, "/scan", s.handleStudentCheckIn, ""},
 		{http.MethodGet, "/rewards", s.handleStudentRewards, ""},
-		{http.MethodPost, "/redeem", s.handleStudentRedeem, ""},
-		{http.MethodDelete, "/redemptions/{redemptionID}", s.handleStudentCancel, ""},
+		{http.MethodPost, "/redeem", requireStudentLogin(http.HandlerFunc(s.handleStudentRedeem)).ServeHTTP, ""},
+		{http.MethodDelete, "/redemptions/{redemptionID}", requireStudentLogin(http.HandlerFunc(s.handleStudentCancel)).ServeHTTP, ""},
 		{http.MethodGet, "/me", s.handleStudentMe, ""},
 		{http.MethodPost, "/signout", s.handleStudentSignOut, ""},
 	}
@@ -155,6 +163,11 @@ func (s *Server) staffRoutes() []route {
 		{http.MethodGet, "/staff", s.handleStaff, domain.PermAdministrator},
 		{http.MethodPost, "/staff", s.handleCreateStaff, domain.PermAdministrator},
 		{http.MethodPatch, "/staff/{userID}", s.handlePatchStaff, domain.PermAdministrator},
+		// Administrator session control: list any user's sessions and
+		// terminate one or all of them.
+		{http.MethodGet, "/staff/{userID}/sessions", s.handleStaffSessions, domain.PermAdministrator},
+		{http.MethodDelete, "/staff/{userID}/sessions", s.handleAdminRevokeAllSessions, domain.PermAdministrator},
+		{http.MethodDelete, "/staff/{userID}/sessions/{sessionID}", s.handleAdminRevokeSession, domain.PermAdministrator},
 
 		{http.MethodGet, "/roles", s.handleRoles, domain.PermRolePermission},
 		{http.MethodPost, "/roles", s.handleCreateRole, domain.PermRolePermission},
@@ -205,21 +218,26 @@ func (s *Server) staffRoutes() []route {
 		{http.MethodGet, "/account/sessions", s.handleMySessions, ""},
 		{http.MethodDelete, "/account/sessions/{sessionID}", s.handleRevokeMySession, ""},
 
-		{http.MethodGet, "/sessions/{sessionID}", s.handleRoom, ""},
-		{http.MethodPost, "/sessions/{sessionID}/open", s.handleOpenRoom, ""},
-		{http.MethodPost, "/sessions/{sessionID}/close", s.handleCloseRoom, ""},
-		{http.MethodPost, "/sessions/{sessionID}/qr/rotate", s.handleRotateQR, ""},
-		{http.MethodPost, "/sessions/{sessionID}/qr/restart", s.handleRestartQR, ""},
-		{http.MethodGet, "/sessions/{sessionID}/stream", s.handleStream, ""},
+		// The classroom surface is PermClassAttendance, not merely a staff
+		// session (SEC-001): a home-only account must not open rooms,
+		// award or correct points, or read roster streams. The room and
+		// ledger services repeat the check as a backstop.
+		{http.MethodGet, "/sessions/{sessionID}", s.handleRoom, domain.PermClassAttendance},
+		{http.MethodPost, "/sessions/{sessionID}/open", s.handleOpenRoom, domain.PermClassAttendance},
+		{http.MethodPost, "/sessions/{sessionID}/close", s.handleCloseRoom, domain.PermClassAttendance},
+		{http.MethodPost, "/sessions/{sessionID}/qr/rotate", s.handleRotateQR, domain.PermClassAttendance},
+		{http.MethodPost, "/sessions/{sessionID}/qr/pause", s.handlePauseQR, domain.PermClassAttendance},
+		{http.MethodPost, "/sessions/{sessionID}/qr/restart", s.handleRestartQR, domain.PermClassAttendance},
+		{http.MethodGet, "/sessions/{sessionID}/stream", s.handleStream, domain.PermClassAttendance},
 
-		{http.MethodPost, "/sessions/{sessionID}/awards", s.handleAward, ""},
-		{http.MethodPost, "/awards/{entryID}/correct", s.handleCorrect, ""},
+		{http.MethodPost, "/sessions/{sessionID}/awards", s.handleAward, domain.PermClassAttendance},
+		{http.MethodPost, "/awards/{entryID}/correct", s.handleCorrect, domain.PermClassAttendance},
 
-		{http.MethodGet, "/sessions/{sessionID}/absences", s.handleAbsences, ""},
-		{http.MethodGet, "/sessions/{sessionID}/absences.csv", s.handleAbsencesCSV, ""},
-		{http.MethodPost, "/sessions/{sessionID}/checkins/manual", s.handleManualCheckIn, ""},
-		{http.MethodDelete, "/sessions/{sessionID}/checkins/{studentID}", s.handleUndoManualCheckIn, ""},
-		{http.MethodPut, "/sessions/{sessionID}/absences/{studentID}", s.handleNoteAbsence, ""},
+		{http.MethodGet, "/sessions/{sessionID}/absences", s.handleAbsences, domain.PermClassAttendance},
+		{http.MethodGet, "/sessions/{sessionID}/absences.csv", s.handleAbsencesCSV, domain.PermClassAttendance},
+		{http.MethodPost, "/sessions/{sessionID}/checkins/manual", s.handleManualCheckIn, domain.PermClassAttendance},
+		{http.MethodDelete, "/sessions/{sessionID}/checkins/{studentID}", s.handleUndoManualCheckIn, domain.PermClassAttendance},
+		{http.MethodPut, "/sessions/{sessionID}/absences/{studentID}", s.handleNoteAbsence, domain.PermClassAttendance},
 
 		{http.MethodGet, "/students", s.handleStudents, ""},
 		{http.MethodGet, "/students/{studentID}/ledger", s.handleLedger, domain.PermPoint},

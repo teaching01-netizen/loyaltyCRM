@@ -1,0 +1,97 @@
+/* The two layered passes use the same engraved lines as the points card. */
+body:has(.student-entry) {
+  background: radial-gradient(ellipse at 50% 30%, #330b10, transparent 47%), #090909;
+}
+.student-shell.student-entry {
+  max-width: 72rem;
+  padding: max(2rem, env(safe-area-inset-top)) 1.5rem max(1.125rem, env(safe-area-inset-bottom));
+}
+.entry-header, .entry-footer { display: flex; justify-content: center; }
+.entry-footer a {
+  display: inline-flex;
+  align-items: center;
+  gap: .375rem;
+  min-height: 2.75rem;
+  color: var(--color-secondary);
+  font-weight: 500;
+}
+.entry-content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding-block: 2rem;
+  gap: clamp(1.75rem, 5dvh, 3rem);
+}
+.entry-actions { width: min(100%, 23rem); text-align: center; }
+.entry-actions h1 { font-size: clamp(2.125rem, 9vw, 2.75rem); font-weight: 660; letter-spacing: -.045em; }
+.entry-actions p {
+  margin: .75rem auto 1.875rem;
+  max-width: 19rem;
+  text-wrap: balance;
+  font-size: 1.0625rem;
+  color: var(--color-secondary);
+}
+.pass-art { position: relative; width: min(90%, 43dvh, 23rem); aspect-ratio: 1.38; user-select: none; }
+.pass-face, .pass-back {
+  position: absolute;
+  inset: 17% 13% 17% 8%;
+  border-radius: 9% / 14%;
+  overflow: hidden;
+  box-shadow: inset 0 1px 1px #ffffff50, inset 0 0 0 1px #ffffff21, 0 22px 38px -10px #000b;
+}
+.pass-back {
+  transform: rotate(10deg) translate(5%, -9%);
+  background: linear-gradient(135deg, #680011, #ff3642 52%, #a40016 78%, #4c0109);
+}
+.pass-face {
+  background: var(--pass-face);
+  transform: rotate(-9deg) translate(-2%, 3%);
+}
+.pass-face .pass-lines { opacity: .24; }
+.pass-emblem { position: absolute; width: 43%; top: 15%; left: 10%; }
+.pass-title {
+  position: absolute;
+  bottom: 14%;
+  left: 10%;
+  font-size: clamp(.875rem, 4vw, 1.25rem);
+  color: white;
+  letter-spacing: -.03em;
+  font-weight: 550;
+}
+.pass-scanner {
+  position: absolute;
+  right: 7%;
+  bottom: 5%;
+  width: 26%;
+  aspect-ratio: 1;
+  padding: 5%;
+  transform: rotate(7deg);
+  border-radius: 28%;
+  background: linear-gradient(140deg, #4a4444, #161616 60%);
+  color: white;
+  box-shadow: 0 12px 24px #0008, inset 0 1px 2px #ffffff66, inset 0 0 0 1px #ffffff22;
+}
+@media (min-width: 52rem) {
+  body:has(.student-entry) { background: radial-gradient(ellipse at 28% 48%, #380b12, transparent 44%), #090909; }
+  .student-shell.student-entry { padding: 2.75rem 4vw; }
+  .entry-header { justify-content: start; }
+  .entry-footer { position: absolute; top: 2.5rem; right: max(4vw, calc((100vw - 72rem) / 2 + 4vw)); }
+  .entry-content { flex-direction: row; justify-content: space-evenly; padding-bottom: 5rem; gap: 5vw; }
+  .pass-art { width: min(48%, 29rem); }
+  .entry-actions { text-align: left; }
+  .entry-actions p { margin-inline: 0; text-wrap: pretty; }
+}
+@media (max-height: 680px) and (max-width: 51.99rem) {
+  .student-shell.student-entry { padding-block: max(1rem, env(safe-area-inset-top)) max(.5rem, env(safe-area-inset-bottom)); }
+  .entry-content { padding-block: 1.25rem; gap: 1.25rem; }
+  .pass-art { width: min(64%, 33dvh); }
+  .entry-actions p { margin-block: .5rem 1.25rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pass-art { animation: pass-arrive 460ms var(--ease-spring) both; }
+  .pass-scanner { transition: transform 360ms var(--ease-spring); }
+  .entry-content:has(button:active) .pass-scanner { transform: translate(-6%, -4%) rotate(0deg) scale(.96); }
+}
+@keyframes pass-arrive { from { opacity: .25; transform: translateY(10px) scale(.96); } }

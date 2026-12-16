@@ -109,9 +109,11 @@ func migSeed(t *testing.T, pool *pgxpool.Pool) migFixture {
 	var studentID uuid.UUID
 	for attempt := 0; attempt < 10; attempt++ {
 		wcode := fmt.Sprintf("W%06d", uuid.New().ID()%1000000)
+		ph0812 := service.TestPhoneCrypto().Hash("0812345678")
+		pe0812, _ := service.TestPhoneCrypto().Encrypt("0812345678")
 		err := pool.QueryRow(ctx, `
-			insert into students (wcode, first_name_en, last_name_en, phone)
-			values ($1, 'Mig', 'Test', '0812345678') returning id`, wcode).Scan(&studentID)
+			insert into students (wcode, first_name_en, last_name_en, phone_hash, phone_enc)
+			values ($1, 'Mig', 'Test', $2, $3) returning id`, wcode, ph0812, pe0812).Scan(&studentID)
 		if err == nil {
 			break
 		}
@@ -222,7 +224,7 @@ func TestFullSyncRebuildIntegration(t *testing.T) {
 	cfg.DataDir = t.TempDir()
 	cfg.Bangkok = loc
 	cfg.FullSyncTargetDatabaseURL = targetDSN
-	mig := New(store.New(livePool), cfg, nil)
+	mig := New(store.New(livePool), cfg, nil, service.TestPhoneCrypto())
 
 	var liveStudentsBefore int
 	if err := livePool.QueryRow(ctx, "select count(*) from students").Scan(&liveStudentsBefore); err != nil {
@@ -276,7 +278,7 @@ func TestFullSyncRebuildIntegration(t *testing.T) {
 		t.Fatalf("target counts = %v, want 1 student/user/course/ledger row from the fixture", counts)
 	}
 	// Temp-password login works against the rebuilt DB.
-	auth := service.NewAuth(store.NewUsers(targetPool), time.Hour, 24*time.Hour)
+	auth := service.NewAuth(store.NewUsers(targetPool), store.New(targetPool), time.Hour, 24*time.Hour)
 	sess, err := auth.SignIn(ctx, credParts[0], credParts[1], "127.0.0.1", "fullsync-test")
 	if err != nil {
 		t.Fatalf("temp password login on rebuilt DB: %v", err)
@@ -315,7 +317,7 @@ func TestFullSyncRebuildIntegration(t *testing.T) {
 	// Same-database target is refused before a job is created.
 	cfgSame := cfg
 	cfgSame.FullSyncTargetDatabaseURL = liveDSN
-	migSame := New(store.New(livePool), cfgSame, nil)
+	migSame := New(store.New(livePool), cfgSame, nil, service.TestPhoneCrypto())
 	if _, err := migSame.StartFullSync(ctx, fx.actorID); err == nil || !strings.Contains(err.Error(), "different database") {
 		t.Fatalf("same-db start err = %v, want different-database refusal", err)
 	}

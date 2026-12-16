@@ -19,7 +19,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -36,17 +35,8 @@ import (
 	"github.com/warwick/checkin/internal/store"
 )
 
-func tempPassword() (string, error) {
-	const alphabet = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!#"
-	b := make([]byte, 18)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	for i, v := range b {
-		b[i] = alphabet[int(v)%len(alphabet)]
-	}
-	return string(b), nil
-}
+// Temp passwords come from service.GenerateTempPassword (144 bits,
+// unbiased — SEC-011); this tool no longer mints its own weaker shape.
 
 type csvRows struct {
 	recs [][]string
@@ -131,12 +121,12 @@ func run() error {
 		slog.Info("staged", "file", sp.File, "rows", staged[sp.File])
 	}
 
-	creds, err := store.AssignTempPasswords(ctx, tx, tempPassword, service.HashPassword)
+	creds, err := store.AssignTempPasswords(ctx, tx, service.GenerateTempPassword, service.HashPassword)
 	if err != nil {
 		return err
 	}
 
-	loaded, err := store.InsertFreshStaged(ctx, tx)
+	loaded, err := store.InsertFreshStaged(ctx, tx, service.NewPhoneCrypto(cfg.QRSecret), service.SanitizeRichText)
 	if err != nil {
 		return err
 	}
@@ -191,7 +181,7 @@ func run() error {
 	// Operator channel for temp passwords: 0600 file in the gitignored lake.
 	pwPath := filepath.Join(*derived, "staff-temp-passwords.txt")
 	var sb strings.Builder
-	sb.WriteString("# Legacy migration: temporary staff passwords (rotate on first use). Generated " + time.Now().UTC().Format(time.RFC3339) + "\n")
+	sb.WriteString("# Legacy migration: temporary staff passwords. Each account MUST change its password at first sign-in (enforced server-side). Delete this file after handing each password to its person. Generated " + time.Now().UTC().Format(time.RFC3339) + "\n")
 	for _, c := range creds {
 		sb.WriteString(c.Email + "\t" + c.Password + "\t" + c.ID + "\n")
 	}

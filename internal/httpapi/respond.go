@@ -63,6 +63,10 @@ func writeProblem(w http.ResponseWriter, r *http.Request, err error) {
 // writeJSON encodes a success response.
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	// Authenticated JSON is never stored by a browser or shared cache
+	// (SEC-003): lists may carry student phones for PermStudent editors,
+	// and a shared classroom device must not replay them after sign-out.
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	if v == nil {
 		return

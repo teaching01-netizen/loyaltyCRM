@@ -28,6 +28,36 @@ function deferred<T>() {
 afterEach(() => { productionClient.clear() })
 
 describe('01 session isolation (production QueryClient)', () => {
+  it('drops cached identity when another tab replaces the cookie while away', async () => {
+    let user = 'A'
+    const client = productionClient
+    stubFetch(path => path === '/student/bag'
+      ? { status: 200, body: profileBody(user, user === 'A' ? 'W000001' : 'W000002', user === 'A' ? 600 : 50) }
+      : { status: 200, body: catalogueBody(user === 'A' ? 600 : 50, []) })
+    const wrapper = pocketWrapper(client, { type: 'login' })
+    document.cookie = 'student_csrf=A; path=/'
+    try {
+      const first = renderHook(() => useStudentPocket(), { wrapper })
+      await waitFor(() => expect(first.result.current.identity?.student_id).toBe('A'))
+      first.unmount()
+      document.cookie = 'student_csrf=B; path=/'
+      user = 'B'
+      const seen: string[] = []
+      const second = renderHook(() => {
+        const pocket = useStudentPocket()
+        if (pocket.identity) seen.push(pocket.identity.student_id)
+        return pocket
+      }, { wrapper })
+      await waitFor(() => expect(second.result.current?.balance).toBe(50))
+      expect(seen).not.toContain('A')
+      user = 'A'
+      document.cookie = 'student_csrf=A; path=/'
+      act(() => { window.dispatchEvent(new Event('focus')) })
+      await waitFor(() => expect(second.result.current?.identity?.student_id).toBe('A'))
+    } finally {
+      document.cookie = 'student_csrf=; Max-Age=0; path=/'
+    }
+  })
   it('A->B within staleTime: no A identity/bag/history/course/balance during loading or from late A response', async () => {
     let user: 'A' | 'B' | null = 'A'
     const gateA = deferred<{ status: number; body: unknown }>()
@@ -206,7 +236,7 @@ describe('06 per-op optimistic rollback', () => {
   })
 })
 
-function LocationProbe() { const { pathname } = useLocation(); return <p>loc:{pathname}</p> }
+function LocationProbe() { const { pathname, search } = useLocation(); return <><p>loc:{pathname}</p><p>{search}</p></> }
 function Probe({ withHome = false }: { withHome?: boolean }) {
   if (withHome) useStudentHomeInterest()
   const pocket = useStudentPocket()
@@ -283,6 +313,11 @@ describe('13 unified 401 expiry', () => {
     renderRoutes('/student/bag', (p) => p === '/student/bag' ? 401 : 200)
     await screen.findByRole('heading', { name: 'Student login' })
     expect(screen.getByText('loc:/student/login')).toBeInTheDocument()
+    expect(screen.getByText('?next=bag')).toBeVisible()
+  })
+  it('resumes the selected sheet on read expiry', async () => {
+    renderRoutes('/student/rewards?reward=22', p => p === '/student/bag' ? 401 : 200)
+    expect(await screen.findByText('?next=rewards&reward=22')).toBeVisible()
   })
   it('Rewards catalogue 401 -> student login', async () => {
     renderRoutes('/student/rewards', (p) => p === '/student/rewards' ? 401 : 200)
@@ -291,12 +326,14 @@ describe('13 unified 401 expiry', () => {
   it('Course deep-link 401 -> student login', async () => {
     renderRoutes('/student/courses/5', (p) => p.startsWith('/student/courses/') ? 401 : 200)
     await screen.findByRole('heading', { name: 'Student login' })
+    expect(screen.getByText('?next=courses/5')).toBeVisible()
   })
   it('Write (redeem) 401 -> student login', async () => {
     renderRoutes('/student/rewards', (p) => p === '/student/redeem' ? 401 : 200)
     await waitFor(() => expect(screen.getByText(/bal:600/)).toBeInTheDocument())
     await act(async () => { screen.getByRole('button', { name: 'redeem1' }).click() })
     await screen.findByRole('heading', { name: 'Student login' })
+    expect(screen.getByText('?next=rewards&reward=1')).toBeVisible()
   })
   it('simultaneous catalogue+bag+home 401s clear session exactly once', async () => {
     const before = studentSessionGeneration()

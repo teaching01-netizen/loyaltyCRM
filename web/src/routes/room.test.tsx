@@ -130,6 +130,19 @@ function makeRoom() {
   }
 }
 
+it('combines missing attendance with W-code search and resets the roster', async () => {
+  stubRoom()
+  renderRoom()
+  const search = await screen.findByRole('searchbox', { name: 'Search roster' })
+  fireEvent.click(screen.getByRole('button', { name: 'Missing only' }))
+  expect(screen.queryByText('Ada Srisai')).toBeNull()
+  expect(screen.getByText('Ben Boon')).toBeInTheDocument()
+  fireEvent.change(search, { target: { value: 'w000001' } })
+  expect(screen.getByText('No matching students')).toBeInTheDocument()
+  fireEvent.click(screen.getByText('Reset roster'))
+  expect(screen.getByText('Ada Srisai')).toBeInTheDocument()
+})
+
 function stubRoom(body = makeRoom()) {
   return stubFetch((path, method) => {
     if (method === 'GET' && path === '/sessions/7') {
@@ -194,7 +207,7 @@ afterEach(() => {
 })
 
 describe('Room closed roster awards', () => {
-  it('offers awards to checked-in students only, with no manual check-in', async () => {
+  it('offers awards to checked-in students only, with manual fixes and absences', async () => {
     const closed = makeRoom()
     closed.session.status = 'closed'
     closed.roster[0]!.can_award = true
@@ -205,7 +218,8 @@ describe('Room closed roster awards', () => {
     expect(await screen.findByText('This class is closed')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Award points to Ada Srisai' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Award points to Ben Boon' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /present manually/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /present manually/ })).toBeInTheDocument()
+    expect(screen.getByRole('link',{name:'Absences'})).toHaveAttribute('href','/rooms/7/absences')
   })
 })
 
@@ -625,3 +639,160 @@ describe('Room stream resync and second window (14)', () => {
     await waitFor(() => expect(roomGETs(calls)).toBeGreaterThan(getsAfterReconnect))
   })
 });
+
+it('shows the last rotation until its own expiry',async()=>{
+  const room=makeRoom()
+  room.qr.cycle_exhausted=true
+  stubRoom(room)
+  renderRoom()
+  await screen.findByText('Scan with your phone camera to check in')
+})
+it('attempts automatic rotation only once per expired code after failure',async()=>{
+  const room=makeRoom()
+  room.qr.expires_at=new Date(Date.now()-2000).toISOString()
+  const { calls }=stubRoom(room)
+  renderRoom()
+  await screen.findByText('Could not refresh. Try again below.')
+  await new Promise(resolve=>setTimeout(resolve,80))
+  expect(calls.filter(c=>c.path.endsWith('/rotate'))).toHaveLength(1)
+})
+
+it('never offers to open a cancelled class',async()=>{
+ const value=makeRoom()
+ value.session.status='cancelled'
+ stubRoom(value)
+ renderRoom()
+ expect(await screen.findByText(/class is cancelled/i)).toBeVisible()
+ expect(screen.queryByText(/open QR/i)).toBeNull()
+})
+it('keeps correction available at cap and posts only after confirming',async()=>{
+ const value=makeRoom()
+ Object.assign(value.roster[0]!,{can_award:false,correctable_awards:[{entry_id:42,points:7}]})
+ const {calls}=stubRoom(value)
+ renderRoom()
+ fireEvent.click(await screen.findByRole('button',{name:/Correct 7 points/}))
+ const dialog=await screen.findByRole('dialog')
+ expect(calls.some(c=>c.path==='/awards/42/correct')).toBe(false)
+ fireEvent.click(within(dialog).getByText('Reverse 7 points'))
+ expect(await within(dialog).findByText('not stubbed')).toBeVisible()
+ expect(calls.some(c=>c.path==='/awards/42/correct')).toBe(true)
+})
+
+it('pauses QR on the server and keeps the roster available',async()=>{
+ const value=makeRoom()
+ stubFetch((path,method)=>{
+   if(path==='/sessions/7' && method==='GET') return {status:200,body:value}
+   if(path==='/sessions/7/qr/pause' && method==='POST'){
+     Object.assign(value.qr,{paused:true,svg:'',expires_at:''})
+     return {status:200,body:{}}
+   }
+   return problem(404,'Unexpected request')
+ })
+ renderRoom()
+ fireEvent.click(await screen.findByText('Pause QR'))
+ expect(await screen.findByText('Resume QR')).toBeVisible()
+ expect(screen.getByText('Ada Srisai')).toBeVisible()
+ expect(screen.queryByText(/Scan with your phone/)).toBeNull()
+})
+
+it.each([
+  ['Award points to Ben Boon','Points','14'],
+  ['Mark Ben Boon present manually','Why is this manual?','Flat battery'],
+])('keeps %s drafts when the roster changes',async (button,label,value) => {
+  const server = makeRoom()
+  stubRoom(server)
+  const {client}=renderRoom()
+  fireEvent.click(await screen.findByRole('button',{name:button}))
+  const field = await screen.findByLabelText(label)
+  fireEvent.change(field,{target:{value}})
+  act(()=>{client.setQueryData(qk.room(7),{...server, roster:[],session:{...server.session,status:'closed'}})})
+  expect(await screen.findByRole('alert')).toBeVisible()
+  fireEvent.click(screen.getByText('Cancel'))
+  const prompt=await screen.findByRole('dialog',{name:'Discard unsaved changes?'})
+  fireEvent.click(within(prompt).getByText('Cancel'))
+  expect((screen.getByLabelText(label) as HTMLInputElement).value).toBe(value)
+})
+
+it('lets teachers clear the award field and requires whole points within the remaining limit', async () => {
+  stubRoom()
+  renderRoom()
+  fireEvent.click(await screen.findByRole('button', { name: 'Award points to Ada Srisai' }))
+  const dialog = await screen.findByRole('dialog')
+  const input = within(dialog).getByLabelText('Points')
+  const submit = within(dialog).getByRole('button', { name: /Award 5 points/ })
+  for (const value of ['', '2.5', '6']) {
+    fireEvent.change(input, { target: { value } })
+    expect(input).toHaveValue(value ? Number(value) : null)
+    expect(submit).toBeDisabled()
+  }
+  fireEvent.change(input, { target: { value: '3' } })
+  expect(submit).toBeEnabled()
+})
+
+// F-06 regression: in a closed class a student is only awardable once
+// checked in, and the manual check-in / undo wire event does not carry
+// can_award. The local attendance patch alone left the points control stale
+// for up to the 30s reconciliation poll; the stream must refetch instead.
+describe('Room stream manual attendance in a closed class (F-06)', () => {
+  it('refreshes can_award from the server after a manual check-in and its undo', async () => {
+    let server = makeRoom()
+    server.session.status = 'closed'
+    server.roster[1]!.checked_in = false
+    server.roster[1]!.can_award = false
+    const { calls } = stubServerRoom(() => server)
+    renderRoom()
+
+    await screen.findByText('This class is closed')
+    expect(screen.queryByRole('button', { name: 'Award points to Ben Boon' })).not.toBeInTheDocument()
+    const source = await streamInstance()
+
+    server = structuredClone(server)
+    server.roster[1]!.checked_in = true
+    server.roster[1]!.checkin_source = 'manual'
+    server.roster[1]!.can_award = true
+    server.session.checked_in = 2
+    const getsBeforeCheckIn = roomGETs(calls)
+    act(() => {
+      source.emitCheckin({
+        student_id: 'stu-2',
+        source: 'manual',
+        checked_in_at: new Date().toISOString(),
+        added_by: 'Teacher Two',
+      })
+    })
+    expect(await screen.findByRole('button', { name: 'Award points to Ben Boon' })).toBeInTheDocument()
+    expect(roomGETs(calls)).toBeGreaterThan(getsBeforeCheckIn)
+
+    server = structuredClone(server)
+    server.roster[1]!.checked_in = false
+    server.roster[1]!.checkin_source = undefined
+    server.roster[1]!.can_award = false
+    server.session.checked_in = 1
+    const getsBeforeUndo = roomGETs(calls)
+    act(() => {
+      source.emitCheckin({ student_id: 'stu-2', removed_by: 'Teacher Two' })
+    })
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Award points to Ben Boon' })).not.toBeInTheDocument(),
+    )
+    expect(roomGETs(calls)).toBeGreaterThan(getsBeforeUndo)
+  })
+})
+
+it('reuses the award operation after a failed response', async () => {
+  const { calls } = stubFetch((path, method) => {
+    if (method === 'GET' && path === '/sessions/7') return { status: 200, body: makeRoom() }
+    return problem(503, 'Response lost')
+  })
+  renderRoom()
+  fireEvent.click(await screen.findByRole('button', { name: 'Award points to Ada Srisai' }))
+  const submit = within(await screen.findByRole('dialog')).getByRole('button', { name: /Award \d+ points/ })
+  fireEvent.click(submit)
+  await screen.findByText('Response lost')
+  fireEvent.click(submit)
+  await screen.findByText('Response lost')
+  const writes = calls.filter(c => c.path.endsWith('/awards'))
+  expect(writes).toHaveLength(2)
+  expect(writes[0]?.body).toMatchObject({ operation_id: expect.any(String) })
+  expect(writes[1]?.body).toEqual(writes[0]?.body)
+})

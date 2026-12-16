@@ -12,7 +12,9 @@ import (
 // TestAwardClassAfterClose pins the manual door after the class ends: a
 // teacher can still give participation points from the kept roster, the
 // campaign limit (one, already spent by the first award) does not bind
-// the manual award, and the per-class participation cap still does. The
+// the manual award, and the per-class participation cap still does. A
+// student who never checked in is refused first: attendance is what the
+// kept roster awards for, and the roster's stepper says the same. The
 // scan door's refusal on a closed class is pinned in the domain rules
 // tests (EvaluateAward without Manual). DB-backed: skips without
 // TEST_DATABASE_URL.
@@ -21,10 +23,23 @@ func TestAwardClassAfterClose(t *testing.T) {
 	one := int32(1)
 	fx := newRaceFixture(t, pool, &one) // attendance campaign, limit 1 per student
 	ctx := context.Background()
+	a := newRaceAttendance(pool)
 	ledger := testLedger(store.New(pool), nil)
 
 	if _, err := pool.Exec(ctx, `update attendance_sessions set status='closed' where id=$1`, fx.sessionID); err != nil {
 		t.Fatalf("close session: %v", err)
+	}
+
+	// Closed and never checked in: the award is refused, exactly as the
+	// roster's can_award says.
+	_, err := ledger.AwardClass(ctx, fx.sessionID, fx.studentID, 1, fx.actor)
+	if e := errs.As(err); e.Code != errs.CodeNotCheckedIn {
+		t.Fatalf("award after close without a check-in: got %v, want NOT_CHECKED_IN", err)
+	}
+
+	// A manual check-in records attendance; the kept roster can award now.
+	if err := a.CheckIn.Manual(ctx, fx.sessionID, fx.studentID, "present, marked after class", fx.actor); err != nil {
+		t.Fatalf("manual check-in after close: %v", err)
 	}
 
 	res, err := ledger.AwardClass(ctx, fx.sessionID, fx.studentID, 1, fx.actor)

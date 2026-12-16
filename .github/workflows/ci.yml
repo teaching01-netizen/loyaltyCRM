@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+# Every command below mirrors a command run green locally (see README
+# "Check it"); keep them in lockstep when either changes.
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: checkin_test
+        ports:
+          - 5432:5432
+    env:
+      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/checkin_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the web app (embedded by the Go binary)
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Vet
+        run: ./scripts/go.sh vet ./...
+      - name: Migrate the test database
+        run: DATABASE_URL="$TEST_DATABASE_URL" ./scripts/go.sh run ./cmd/migrate up
+      - name: Go tests
+        run: ./scripts/go.sh test ./... -timeout 15m
+      - name: Vulnerability scan (Go)
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - name: Vulnerability scan (npm)
+        working-directory: web
+        run: npm audit
+      - name: Web typecheck and tests
+        working-directory: web
+        run: |
+          npm run typecheck
+          npm test
+      - name: SBOM
+        run: ./scripts/sbom.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom/

@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react'
+import { meQuery } from '../shared/api/ops/session'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
@@ -7,6 +8,7 @@ import { CoursesRoute } from './courses'
 
 function renderCourses() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(meQuery.queryKey, {permissions: ['class_attendance']})
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/courses']}>
@@ -81,4 +83,48 @@ describe('Courses rows', () => {
     expect(row).toHaveAttribute('href', '/courses/2')
     expect(screen.getByText('View classes')).toBeInTheDocument()
   })
+})
+
+it('filters live classes while retaining the course link and full list', async () => {
+  const dates = { cycle_start: '2026-01-01', cycle_end: '2026-12-31', enrolled: 5, cycle_state: 'in_cycle' }
+  stubFetch(() => ({ status: 200, body: { courses: [
+    { ...dates, name: 'Math', course_id: 10, live_session_id: 1 },
+    { ...dates, name: 'Verbal', course_id: 20 },
+  ], total: 2, truncated: false } }))
+  renderCourses()
+  await screen.findByText('Verbal')
+  fireEvent.click(screen.getByRole('button', { name: 'Live now' }))
+  expect(screen.queryByText('Verbal')).toBeNull()
+  expect(screen.getByRole('link', { name: 'Join room' })).toHaveAttribute('href', '/rooms/1')
+  expect(screen.getByRole('link', { name: /Math/ })).toHaveAttribute('href', '/courses/10')
+  fireEvent.click(screen.getByRole('button', { name: 'All courses' }))
+  expect(screen.getByText('Verbal')).toBeInTheDocument()
+})
+
+it('links a scheduled class directly to its QR start screen',async()=>{
+ stubFetch(()=>({status:200,body:{courses:[{course_id:3,name:'Music',next_session_id:9,cycle_start:'2026-01-01',cycle_end:'2026-12-31',cycle_state:'in_cycle'}],total:1}}))
+ renderCourses()
+ expect(await screen.findByRole('link',{name:/Start Music/})).toHaveAttribute('href','/rooms/9')
+})
+
+it('restores shared attendance filters',async()=>{
+ stubFetch(()=>({status:200,body:{courses:[],total:0,permissions:[]}}))
+ render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/courses?query=physics&live=1']}><CoursesRoute/></MemoryRouter></QueryClientProvider>)
+ expect(screen.getByRole('searchbox')).toHaveValue('physics')
+ expect(screen.getByRole('button',{name:/Live/})).toHaveAttribute('aria-pressed','true')
+})
+
+it('keeps the class list but hides live shortcuts without attendance permission',async()=>{
+ const client=new QueryClient()
+ client.setQueryData(meQuery.queryKey,{permissions:['home']})
+ stubFetch(()=>({status:200,body:{courses:[{course_id:4,name:'English',cycle_start:'2026-10-01',cycle_end:'2027-01-01',live_session_id:7}],total:1}}))
+ render(<QueryClientProvider client={client}><MemoryRouter><CoursesRoute/></MemoryRouter></QueryClientProvider>)
+ expect(await screen.findByText('English')).toBeVisible()
+ expect(screen.queryByText('Join room')).toBeNull()
+})
+
+it('explains how to reach courses outside the returned subset',async()=>{
+ stubFetch(()=>({status:200,body:{courses:[],truncated:true,total:250,permissions:[]}}))
+ renderCourses()
+ expect(await screen.findByText(/Narrow your search/)).toHaveTextContent('250 matches')
 })

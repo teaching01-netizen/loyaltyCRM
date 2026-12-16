@@ -10,11 +10,13 @@ export const textLinkClass =
   'inline-flex min-h-11 items-center gap-1.5 text-sub font-medium text-tealdeep underline underline-offset-4 decoration-tealdeep/40 transition-[opacity,transform] duration-140 hover:decoration-tealdeep'
 
 export function TextLink({
+  state,
   to,
   href,
   className = '',
   children,
 }: {
+  state?: unknown
   to?: string
   href?: string
   className?: string
@@ -23,7 +25,7 @@ export function TextLink({
   const cls = [textLinkClass, className].join(' ')
   if (to) {
     return (
-      <Link to={to} className={cls}>
+      <Link to={to} state={state} className={cls}>
         {children}
       </Link>
     )

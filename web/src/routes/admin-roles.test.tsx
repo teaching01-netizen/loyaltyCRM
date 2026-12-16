@@ -128,3 +128,17 @@ describe('Admin roles delete confirmation', () => {
     expect(checkboxes[0]).toHaveFocus()
   })
 })
+
+it('reviews permission changes before submitting',async()=>{
+ const {calls}=stubRoles()
+ renderRoles()
+ fireEvent.click((await screen.findAllByRole('button',{name:'Edit'}))[0]!)
+ fireEvent.click(screen.getAllByRole('checkbox')[0]!)
+ fireEvent.click(screen.getByText('Cancel'))
+ const discard = await screen.findByRole('dialog',{name:'Discard unsaved changes?'})
+ fireEvent.click(within(discard).getByText('Cancel'))
+ fireEvent.click(screen.getByText('Save permissions'))
+ expect(await screen.findByText('Apply permissions')).toBeVisible()
+ expect(screen.getByText(/Remove: Home/)).toBeVisible()
+ expect(calls.some(c=>c.method==='PUT')).toBe(false)
+})

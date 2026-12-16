@@ -9,6 +9,7 @@ import { CameraIcon, CheckBadge, LivePill, PrimaryButton } from './ui/student'
 // Happening now). Scan-only by design: it opens the camera and hands the
 // token to the check-in page; it never posts a check-in itself.
 export function SessionCard({
+  sessionId,
   eyebrow,
   title,
   sessionName,
@@ -18,6 +19,7 @@ export function SessionCard({
   checkedIn,
   pointsEarned,
 }: {
+  sessionId: number
   eyebrow?: string
   title?: string
   sessionName: string
@@ -25,7 +27,7 @@ export function SessionCard({
   points: number
   status: 'scheduled' | 'live' | 'closed' | 'cancelled'
   checkedIn: boolean
-  pointsEarned: number
+  pointsEarned?: number
 }) {
   const navigate = useNavigate()
   const [scanning, setScanning] = useState(false)
@@ -45,17 +47,9 @@ export function SessionCard({
         </div>
         {status === 'live' ? <LivePill /> : null}
       </div>
-      <div className="mt-3 flex items-center justify-between">
-        <p className="text-sub text-secondary">
-          <span>Earn</span> <span className="num font-medium text-ink">{points}</span>{' '}
-          <span>points</span>
-        </p>
-        {checkedIn ? (
-          <p className="num text-sub text-secondary">
-            {pointsEarned > 0 ? '+' + formatPoints(pointsEarned) : ''}
-          </p>
-        ) : null}
-      </div>
+      <p className="mt-3 text-sub text-secondary">
+        {checkedIn ? pointsEarned !== undefined ? `${formatPoints(pointsEarned)} points earned` : 'View class details for points' : `Up to ${formatPoints(points)} points · check eligibility after scanning`}
+      </p>
       <div className="mt-4">
         {checkedIn ? (
           <div className="flex items-center gap-2.5 rounded-xl bg-subtle px-4 py-3">
@@ -78,7 +72,7 @@ export function SessionCard({
         onClose={() => setScanning(false)}
         onScanned={(token) => {
           setScanning(false)
-          navigate('/checkin/' + encodeURIComponent(token))
+          navigate('/checkin/' + encodeURIComponent(token) + '?session=' + sessionId)
         }}
       />
     </li>

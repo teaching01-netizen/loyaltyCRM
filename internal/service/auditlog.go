@@ -43,6 +43,8 @@ const (
 	ActRoleCreate         = "role.create"
 	ActRoleDelete         = "role.delete"
 	ActStaffPassword      = "staff.password_reset"
+	ActPasswordChange     = "staff.password_change"
+	ActSessionTerminate   = "staff.session_terminate"
 	ActPresetCreate       = "points.preset_create"
 	ActPresetDelete       = "points.preset_delete"
 	ActRewardCreate       = "reward.create"
@@ -86,6 +88,7 @@ type ListFilter struct {
 // AuditEntryView is one audit row as the audit screen shows it. The
 // service owns this shape; the store row it maps from stays in the store.
 type AuditEntryView struct {
+	WCode     string
 	ID        int64
 	ActorID   *uuid.UUID
 	ActorName string
@@ -109,7 +112,7 @@ func (a *Audit) List(ctx context.Context, f ListFilter) ([]AuditEntryView, error
 	for _, r := range rows {
 		out = append(out, AuditEntryView{
 			ID: r.ID, ActorID: r.ActorID, ActorName: r.ActorName, Action: r.Action,
-			Entity: r.Entity, EntityID: r.EntityID, Before: r.Before, After: r.After, At: r.At,
+			WCode: r.WCode, Entity: r.Entity, EntityID: r.EntityID, Before: r.Before, After: r.After, At: r.At,
 		})
 	}
 	return out, nil

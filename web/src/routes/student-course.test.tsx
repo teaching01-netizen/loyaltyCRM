@@ -47,11 +47,11 @@ function detailBody() {
   }
 }
 
-function renderCourse() {
+function renderCourse(id = '5') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={['/student/courses/5']}>
+      <MemoryRouter initialEntries={['/student/courses/' + id]}>
         <Routes>
           <Route path="/student/courses/:courseId" element={<StudentCourseRoute />} />
         </Routes>
@@ -61,6 +61,22 @@ function renderCourse() {
 }
 
 describe('StudentCourse detail', () => {
+  it.each(['not-a-course', '0', '-2', '3.5', '1e3', '9007199254740992'])('rejects malformed id %s without fetching', id => {
+    const { calls } = stubFetch(() => problem(500, 'bad path'))
+    renderCourse(id)
+    expect(screen.getByRole('link', { name: 'Back to classes' })).toHaveAttribute('href', '/student')
+    expect(screen.getByText('Invalid course link')).toBeVisible()
+    expect(calls).toHaveLength(0)
+  })
+
+  it('retries a temporary outage instead of claiming the course is gone', async () => {
+    let attempts = 0
+    stubFetch(() => ++attempts === 1 ? problem(503, 'down', 'INTERNAL') : { status: 200, body: detailBody() })
+    renderCourse()
+    fireEvent.click(await screen.findByText('Try again'))
+    expect(await screen.findByText('ACT English PPP')).toBeVisible()
+  })
+
   it('renders server progress and the whole term, past most recent first', async () => {
     stubFetch((path, method) => {
       if (method === 'GET' && path === '/student/courses/5') return { status: 200, body: detailBody() }

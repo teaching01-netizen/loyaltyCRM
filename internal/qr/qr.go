@@ -106,6 +106,12 @@ func (g *Generator) Verify(encoded string, now time.Time) (Token, error) {
 	if now.After(tok.IssuedAt.Add(g.ttl + g.grace)) {
 		return Token{}, errs.QRExpired()
 	}
+	// V9.2.1: a token claiming issuance beyond a small clock-skew grace is
+	// not yet valid — only the issuer can mint, so this bounds forged or
+	// clock-skewed tokens to the grace window rather than the future.
+	if tok.IssuedAt.After(now.Add(g.grace)) {
+		return Token{}, errs.InvalidToken()
+	}
 	return tok, nil
 }
 
@@ -124,6 +130,14 @@ func CheckGeneration(tok Token, current int64) error {
 	return errs.QRExpired()
 }
 
+// CheckRotation accepts the current or previous rotation. DECIDED
+// (SEC-009, owner risk acceptance recorded in PRODUCT.md): the previous-
+// rotation grace exists for the scan-start race at classroom rotation
+// boundaries — removing it would fail roughly every boundary scan and
+// cost a re-scan in every class, every day, to shrink a bounded,
+// single-award, rate-limited window further. The compensating bounds are
+// the token TTL+grace in Verify, the config ceiling on TTL (120s), the
+// locked recheck in RecordScan, and idempotent awarding.
 func CheckRotation(tok Token, current int16) error {
 	if tok.Rotation == current || tok.Rotation == current-1 {
 		return nil

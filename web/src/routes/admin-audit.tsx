@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useFilter, useCursorPages } from '../shared/use-filter'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useDebouncedValue } from '../shared/use-debounced'
 
 import { listAudit, listAuditActions } from '../shared/api/ops/audit'
 import { qk } from '../shared/api/keys'
-import { formatAge } from '../shared/format'
+import { formatAge, formatDateTime } from '../shared/format'
 
 import { queryGate } from '../shared/ui/async'
 import { Button } from '../shared/ui/button'
@@ -12,13 +12,12 @@ import { Button } from '../shared/ui/button'
 // The audit log is read only. It answers "who did this", which is the one
 // question a coordinator asks months after a points mistake.
 export function AdminAuditRoute() {
-  const [entity, setEntity] = useState('')
-  const [action, setAction] = useState('')
-  const [query, setQuery] = useState('')
+  const [entity, setEntity] = useFilter('entity')
+  const [action, setAction] = useFilter('action')
+  const [query, setQuery] = useFilter('query')
   // S18: older-page cursor stack. Each entry is the last entry id of the
   // page above; switching filters resets the stack to the first page.
-  const [cursorStack, setCursorStack] = useState<number[]>([])
-  const after = cursorStack.length > 0 ? cursorStack[cursorStack.length - 1] : undefined
+  const { after, older, newer } = useCursorPages('auditPages')
 
   const debouncedQuery = useDebouncedValue(query)
   // S18: fetch one past the page (51) so "has older" is exact. A page of
@@ -48,14 +47,16 @@ export function AdminAuditRoute() {
       <div className="mt-6 flex flex-wrap gap-2">
         <input
           type="search"
-          placeholder="Student or entity id"
+          aria-label="Search by W-code or record number"
+          placeholder="W-code or record number"
           value={query}
-          onChange={(event) => { setQuery(event.target.value); setCursorStack([]) }}
+          onChange={(event) => { setQuery(event.target.value, ['auditPages']) }}
           className="h-11 md:h-10 w-full max-w-search-sm rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
         />
         <select
+          aria-label="Action"
           value={action}
-          onChange={(event) => { setAction(event.target.value); setCursorStack([]) }}
+          onChange={(event) => { setAction(event.target.value, ['auditPages']) }}
           className="h-11 md:h-10 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
         >
           <option value="">Every action</option>
@@ -66,8 +67,9 @@ export function AdminAuditRoute() {
           ))}
         </select>
         <select
+          aria-label="Record type"
           value={entity}
-          onChange={(event) => { setEntity(event.target.value); setCursorStack([]) }}
+          onChange={(event) => { setEntity(event.target.value, ['auditPages']) }}
           className="h-11 md:h-10 rounded-md border border-line bg-surface px-3 text-base text-ink outline-none focus:border-tealdeep focus:ring-2 focus:ring-tealdeep"
         >
           <option value="">Every entity</option>
@@ -84,6 +86,7 @@ export function AdminAuditRoute() {
       </div>
 
       <div className="mt-6 border-t border-line">
+        {actions.isError && queryGate(actions, 'audit actions')}
         {queryGate(log, 'the log')}
 
         {log.data && fetched.length === 0 ? (
@@ -102,24 +105,24 @@ export function AdminAuditRoute() {
                 <p className="text-base font-medium text-ink">{label(entry.action)}</p>
                 <p className="text-sub text-secondary">{entry.actor_name || 'The system'}</p>
                 <div className="flex-1" />
-                <p className="num text-sub text-secondary">{relative(entry.at)}</p>
+                <p className="num text-sub text-secondary">{formatDateTime(entry.at)} · {relative(entry.at)}</p>
               </div>
               <p className="mt-0.5 text-sub text-secondary">
-                {entityLabel(entry.entity)} · <span className="num">{entry.entity_id}</span>
+                {entityLabel(entry.entity)} · <span className="whitespace-nowrap font-mono">{entry.wcode ?? (/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/i.test(entry.entity_id) ? 'Record ' + entry.entry_id : entry.entity_id)}</span>
               </p>
             </li>
           ))}
         </ul>
 
-        {cursorStack.length > 0 || hasOlder ? (
+        {after !== undefined || hasOlder ? (
           <div className="flex items-center gap-3 py-4">
-            {cursorStack.length > 0 ? (
+            {after !== undefined ? (
               <Button
                 variant="secondary"
                 size="sm"
-                pending={log.isFetching}
+                pending={log.isFetching || query !== debouncedQuery}
                 pendingLabel="Loading"
-                onClick={() => setCursorStack((stack) => stack.slice(0, -1))}
+                onClick={newer}
               >
                 Newer entries
               </Button>
@@ -128,12 +131,12 @@ export function AdminAuditRoute() {
               <Button
                 variant="secondary"
                 size="sm"
-                pending={log.isFetching}
+                pending={log.isFetching || query !== debouncedQuery}
                 pendingLabel="Loading"
                 onClick={() => {
                   const last = entries[entries.length - 1]
                   if (last) {
-                    setCursorStack((stack) => [...stack, last.entry_id])
+                    older(last.entry_id)
                   }
                 }}
               >

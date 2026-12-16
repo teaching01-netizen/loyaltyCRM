@@ -74,15 +74,17 @@ func (e *Eligibility) CountsForClassAward(ctx context.Context, q store.Querier, 
 // DecideClassAward judges one class award of points against the caps, using
 // counts from CountsForClassAward (or the roster row's equivalent counts on
 // the read path). Session openness is derived from the Session itself; there
-// is no separate flag for a caller to disagree with. Passing points == 1 asks
-// the count-only question the roster asks ("one more point?"), which is what
-// domain.AwardEligibility asked before this module owned the counts.
-func (e *Eligibility) DecideClassAward(session domain.Session, thisSessionPoints int32, fromCampaignInSession int32, points int32) domain.AwardDecision {
+// is no separate flag for a caller to disagree with. accountBlocked is the
+// student's own allowed-in fact (terminated or expired), read inside the same
+// transaction that writes. Passing points == 1 asks the count-only question
+// the roster asks ("one more point?").
+func (e *Eligibility) DecideClassAward(session domain.Session, thisSessionPoints int32, fromCampaignInSession int32, points int32, accountBlocked bool) domain.AwardDecision {
 	return domain.EvaluateAward(domain.AwardRequest{
 		Session:                    session,
 		Points:                     points,
 		AlreadyAwardedThisSession:  thisSessionPoints,
 		AlreadyAwardedFromCampaign: fromCampaignInSession,
+		AccountBlocked:             accountBlocked,
 	})
 }
 
@@ -91,14 +93,18 @@ func (e *Eligibility) DecideClassAward(session domain.Session, thisSessionPoints
 // kept roster after it ended (closed). Two differences from the scan door:
 // a closed class may still be awarded, and the campaign limit does not
 // bind — it bounds the automatic award a scan earns, while the manual
-// award answers to the per-class participation cap alone.
-func (e *Eligibility) DecideManualClassAward(session domain.Session, thisSessionPoints int32, fromCampaignInSession int32, points int32) domain.AwardDecision {
+// award answers to the per-class participation cap alone. After the class
+// is closed, only a student who checked in may be awarded, and the roster
+// and this write path both pass that fact to the same rule.
+func (e *Eligibility) DecideManualClassAward(session domain.Session, thisSessionPoints int32, fromCampaignInSession int32, points int32, checkedIn, accountBlocked bool) domain.AwardDecision {
 	return domain.EvaluateAward(domain.AwardRequest{
 		Session:                    session,
 		Points:                     points,
 		AlreadyAwardedThisSession:  thisSessionPoints,
 		AlreadyAwardedFromCampaign: fromCampaignInSession,
 		Manual:                     true,
+		CheckedIn:                  checkedIn,
+		AccountBlocked:             accountBlocked,
 	})
 }
 

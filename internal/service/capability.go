@@ -37,6 +37,10 @@ type capabilityStudents interface {
 
 type capabilitySessions interface {
 	Create(ctx context.Context, s store.StudentSession) error
+	CreateCappedLogin(ctx context.Context, s store.StudentSession, capN int) error
+	ListLoginSessions(ctx context.Context, studentID uuid.UUID) ([]store.LoginSessionRow, error)
+	DeleteLoginByHash(ctx context.Context, hash string, studentID uuid.UUID) (bool, error)
+	RecordStudentAttempt(ctx context.Context, wcode, ip, door string, succeeded bool) error
 	Resolve(ctx context.Context, hash string, now time.Time) (domain.Student, store.StudentSession, error)
 	Renew(ctx context.Context, hash string, now time.Time, idle, refreshAfter time.Duration) (time.Time, bool, error)
 	Delete(ctx context.Context, hash string) error
@@ -51,6 +55,7 @@ type Capability struct {
 	students     capabilityStudents
 	sessions     capabilitySessions
 	courses      capabilityCourses
+	phones       *PhoneCrypto
 	qr           *qr.Generator
 	rotations    RotationReader
 	limiter      *loginLimiter
@@ -104,7 +109,7 @@ type ManualProof struct {
 
 // NewCapability wires the module. now may be nil, meaning the real clock;
 // tests pass a fake so expiry promises are asserted against time itself.
-func NewCapability(students capabilityStudents, sessions capabilitySessions, courses capabilityCourses, gen *qr.Generator, rotations RotationReader, scanTTL, loginIdle, loginMax, refreshAfter time.Duration, now func() time.Time) *Capability {
+func NewCapability(students capabilityStudents, sessions capabilitySessions, courses capabilityCourses, gen *qr.Generator, rotations RotationReader, scanTTL, loginIdle, loginMax, refreshAfter time.Duration, now func() time.Time, phones *PhoneCrypto) *Capability {
 	if now == nil {
 		now = time.Now
 	}
@@ -112,6 +117,7 @@ func NewCapability(students capabilityStudents, sessions capabilitySessions, cou
 		students:     students,
 		sessions:     sessions,
 		courses:      courses,
+		phones:       phones,
 		qr:           gen,
 		rotations:    rotations,
 		limiter:      newLoginLimiter(now),
@@ -164,6 +170,13 @@ func (c *Capability) allowScanAttempt(ip, wcode string) bool {
 //
 // One message for every failure, because two would let a stranger learn which
 // number exists by reading which answer came back.
+// recordAttempt appends one student-door attempt (SEC-002). Recording
+// failure never fails the attempt itself; rate-limited attempts are not
+// recorded (they would flood the table under attack and prove nothing).
+func (c *Capability) recordAttempt(ctx context.Context, wcode, ip, door string, succeeded bool) {
+	logContinue("capability: record student attempt", c.sessions.RecordStudentAttempt(ctx, wcode, ip, door, succeeded))
+}
+
 func (c *Capability) IssueLogin(ctx context.Context, wcode, phone, ip, userAgent string) (Identified, error) {
 	if !c.limiter.Allow("ip:"+ip, "wcode:"+domain.NormalizeWCode(wcode)) {
 		return Identified{}, errs.RateLimited()
@@ -171,34 +184,50 @@ func (c *Capability) IssueLogin(ctx context.Context, wcode, phone, ip, userAgent
 
 	wcode = domain.NormalizeWCode(wcode)
 	if !domain.ValidWCode(wcode) {
+		c.recordAttempt(ctx, wcode, ip, "login", false)
 		return Identified{}, errs.FieldValidation("wcode", "เลขนักเรียนไม่ถูกต้อง")
 	}
 
 	digits := strings.NewReplacer("-", "", " ", "", "(", "", ")", "").Replace(phone)
 	if len(digits) != 10 {
+		c.recordAttempt(ctx, wcode, ip, "login", false)
 		return Identified{}, errs.FieldValidation("phone", "เบอร์มือถือต้องมี 10 หลัก")
 	}
 
 	student, err := c.students.ByWCode(ctx, wcode)
 	if err != nil {
 		if store.IsNotFound(err) {
+			// Burn one hash computation so unknown numbers cost the same
+			// shape of work as known ones (SEC-002 uniform failure).
+			_ = c.phones.Hash(digits)
+			c.recordAttempt(ctx, wcode, ip, "login", false)
 			return Identified{}, errs.BadCredentials()
 		}
 		return Identified{}, errs.Internal(err)
 	}
-	// Either the student's own phone or a parent's, because the phone in a
-	// student's hand is often the one the school holds for their parent.
-	if student.Phone != digits && student.ParentPhone != digits {
+	// Verification by recomputation (SEC-002): either the student's own
+	// phone or a parent's, because the phone in a student's hand is often
+	// the one the school holds for their parent. Both slots are always
+	// compared, so slot presence leaks nothing through timing.
+	ownOK := c.phones.Matches(digits, student.PhoneHash)
+	parentOK := c.phones.Matches(digits, student.ParentPhoneHash)
+	if !ownOK && !parentOK {
+		c.recordAttempt(ctx, wcode, ip, "login", false)
 		return Identified{}, errs.BadCredentials()
 	}
+	// Terminated/expired collapse into the same uniform refusal on this
+	// unauthenticated door (SEC-002): the staff manual door keeps its
+	// distinct errors via ProveForSession.
 	if err := c.checkAllowed(student); err != nil {
-		return Identified{}, err
+		c.recordAttempt(ctx, wcode, ip, "login", false)
+		return Identified{}, errs.BadCredentials()
 	}
 
 	identified, err := c.newSession(ctx, store.SessionLogin, student.ID, ip, userAgent)
 	if err != nil {
 		return Identified{}, err
 	}
+	c.recordAttempt(ctx, wcode, ip, "login", true)
 
 	// A login is a new device credential. Retire the scan capability this
 	// browser was holding rather than leaving a second live row beside it.
@@ -266,7 +295,22 @@ func (c *Capability) resolveScan(ctx context.Context, token string) (qr.Token, d
 // via the context repositories; the recording caller re-checks it
 // authoritatively inside its transaction (the unenrol race). On any
 // error the proof is zero: nothing minted, nothing recorded.
+// ProveScan records the attempt (SEC-002) around proveScan: every outcome
+// except rate-limiting (which proves nothing and would flood the log) is
+// appended with wcode/ip/door/outcome — never a credential value.
 func (c *Capability) ProveScan(ctx context.Context, token, wcode, ip string) (ScanProof, error) {
+	proof, err := c.proveScan(ctx, token, wcode, ip)
+	if err == nil {
+		c.recordAttempt(ctx, domain.NormalizeWCode(wcode), ip, "identify", true)
+		return proof, nil
+	}
+	if errs.As(err).Code != errs.CodeRateLimited {
+		c.recordAttempt(ctx, wcode, ip, "identify", false)
+	}
+	return ScanProof{}, err
+}
+
+func (c *Capability) proveScan(ctx context.Context, token, wcode, ip string) (ScanProof, error) {
 	tok, session, err := c.resolveScan(ctx, token)
 	if err != nil {
 		return ScanProof{}, err
@@ -442,6 +486,32 @@ func (c *Capability) ScanSession(ctx context.Context, token string) *domain.Sess
 	return &session
 }
 
+// MaxLoginSessions caps concurrent login devices per student (SEC-002
+// owner-approved risk posture: 30-day idle, 365-day absolute, at most
+// five remembered devices; the sixth sign-in evicts the least recently
+// used). Recorded in README "Student sign-in" too.
+const MaxLoginSessions = 5
+
+// LoginSessions lists a student's live login devices for the
+// self-service surface (SEC-002). Scan capabilities are excluded: only a
+// full sign-in may manage devices.
+func (c *Capability) LoginSessions(ctx context.Context, studentID uuid.UUID) ([]store.LoginSessionRow, error) {
+	rows, err := c.sessions.ListLoginSessions(ctx, studentID)
+	if err != nil {
+		return nil, errs.Internal(err)
+	}
+	return rows, nil
+}
+
+// RevokeLoginSession ends one of the student's own login devices.
+func (c *Capability) RevokeLoginSession(ctx context.Context, studentID uuid.UUID, hash string) (bool, error) {
+	ok, err := c.sessions.DeleteLoginByHash(ctx, hash, studentID)
+	if err != nil {
+		return false, errs.Internal(err)
+	}
+	return ok, nil
+}
+
 // SignOut ends a student session.
 func (c *Capability) SignOut(ctx context.Context, token string) error {
 	if token == "" {
@@ -541,7 +611,13 @@ func (c *Capability) newSession(ctx context.Context, kind string, studentID uuid
 		IP:                ip,
 		UserAgent:         userAgent,
 	}
-	if err := c.sessions.Create(ctx, sess); err != nil {
+	// Login sessions are capped per student (SEC-002, evict-oldest);
+	// scan sessions are presence proofs for one class and stay uncapped.
+	if kind == store.SessionLogin {
+		if err := c.sessions.CreateCappedLogin(ctx, sess, MaxLoginSessions); err != nil {
+			return Identified{}, errs.Internal(err)
+		}
+	} else if err := c.sessions.Create(ctx, sess); err != nil {
 		return Identified{}, errs.Internal(err)
 	}
 

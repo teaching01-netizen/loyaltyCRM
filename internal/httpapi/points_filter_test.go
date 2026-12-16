@@ -67,7 +67,7 @@ func (f *filterPointsSvc) CreatePreset(context.Context, string, int32, domain.Us
 
 func (f *filterPointsSvc) DeletePreset(context.Context, int64, domain.User) error { return nil }
 
-func (f *filterPointsSvc) AdjustByPreset(context.Context, uuid.UUID, int64, domain.User) (int32, error) {
+func (f *filterPointsSvc) AdjustByPreset(context.Context, uuid.UUID, int64, domain.User, uuid.UUID) (int32, error) {
 	return 0, nil
 }
 

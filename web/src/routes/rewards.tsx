@@ -1,3 +1,5 @@
+import { snackbar } from '../shared/snackbar'
+import { useFilter } from '../shared/use-filter'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -18,7 +20,7 @@ import { RichTextEditor } from '../shared/richtext/RichTextEditor'
 // The catalogue. Every reward is shown, live or not: a teacher asking why a
 // student cannot see a voucher needs to see the voucher and its window.
 export function RewardsRoute() {
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useFilter('query')
   const [editing, setEditing] = useState<Reward | null>(null)
   const [creating, setCreating] = useState(false)
   const [formPending, setFormPending] = useState(false)
@@ -54,7 +56,7 @@ export function RewardsRoute() {
     <section>
       <RewardsSubnav current="rewards" canRedeem={canRedeem} />
 
-      <div className="flex items-baseline justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="mt-6 text-xl">Rewards</h1>
           <p className="mt-1 text-sub text-secondary">
@@ -65,7 +67,7 @@ export function RewardsRoute() {
         </div>
         {canReward ? (
           <Button
-            size="sm"
+            variant="primary" size="sm"
             className="shrink-0"
             onClick={() => {
               setCreating(true)
@@ -81,6 +83,7 @@ export function RewardsRoute() {
       {formOpen ? (
         <BottomDialog
           open
+          dismissible={!formPending}
           onOpenChange={(next) => {
             if (!next && !formPending) {
               closeForm()
@@ -107,9 +110,11 @@ export function RewardsRoute() {
         <SearchField label="Search rewards" value={query} onQueryChange={setQuery} placeholder="Search rewards" />
       </div>
 
-      <div className="mt-6 border-t border-line">
+      {rewards.isPlaceholderData && <p role="status">Updating rewards…</p>}
+      <div inert={rewards.isPlaceholderData || undefined} aria-busy={rewards.isPlaceholderData} className="mt-6 border-t border-line">
         {queryGate(rewards, 'rewards', { pending: <SkeletonRows /> })}
 
+        {rewards.data && rewards.data.rewards.length >= 100 && <p role="status">Showing up to 100 rewards. Narrow your search to find another reward.</p>}
         {rewards.data && rewards.data.rewards.length === 0 ? (
           <div className="py-10">
             {query ? (
@@ -152,12 +157,12 @@ export function RewardsRoute() {
 
 // RewardsSubnav is the two-destination switch. Redemptions only appears for a
 // role that holds the permission; the API enforces it again regardless.
-export function RewardsSubnav({ current, canRedeem }: { current: 'rewards' | 'redemptions'; canRedeem: boolean }) {
+export function RewardsSubnav({ current, canRedeem, canReward = true }: { canReward?: boolean; current: 'rewards' | 'redemptions'; canRedeem: boolean }) {
   return (
     <nav aria-label="Rewards sections" className="flex items-center gap-1">
-      <SubTab to="/rewards" active={current === 'rewards'}>
+      {canReward && <SubTab to="/rewards" active={current === 'rewards'}>
         Rewards
-      </SubTab>
+      </SubTab>}
       {canRedeem ? (
         <SubTab to="/rewards/redemptions" active={current === 'redemptions'}>
           Redemptions
@@ -183,8 +188,8 @@ function RewardRow({ reward, onEdit }: { reward: Reward; onEdit?: () => void }) 
   const ended = reward.state === 'ended' || reward.state === 'inactive'
 
   return (
-    <li className="flex items-center gap-4 border-b border-line py-3">
-      <div className="aspect-[3/2] w-24 shrink-0 overflow-hidden rounded-md border border-line bg-subtle">
+    <li className="flex items-start gap-3 border-b border-line py-3 sm:items-center sm:gap-4">
+      <div className="aspect-[3/2] w-20 shrink-0 overflow-hidden rounded-md border border-line bg-subtle sm:w-24">
         {reward.image_url ? (
           <img
             src={reward.image_url}
@@ -204,22 +209,30 @@ function RewardRow({ reward, onEdit }: { reward: Reward; onEdit?: () => void }) 
         <p className="mt-0.5 text-sub text-secondary">
           {formatDate(reward.starts_on)} to {formatDate(reward.ends_on)}
         </p>
+        {/* Phones have no room for four columns beside the name; the same
+            facts sit under it and the wide table returns at sm. */}
+        <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-sub text-secondary sm:hidden">
+          <span>
+            <span className="num text-ink">{reward.points}</span> points
+          </span>
+          <span>
+            <span className="num text-ink">{reward.redeemed}</span> redeemed
+          </span>
+          <RewardState reward={reward} />
+        </p>
       </div>
 
-      <p className="shrink-0 text-sub text-secondary">
+      <p className="hidden shrink-0 text-sub text-secondary sm:block">
         <span className="num text-ink">{reward.points}</span> points
       </p>
 
-      <p className="shrink-0 text-sub text-secondary">
+      <p className="hidden shrink-0 text-sub text-secondary sm:block">
         <span className="num text-ink">{reward.redeemed}</span> redeemed
       </p>
 
-      <p className="flex w-[7rem] shrink-0 items-center justify-end gap-1.5 text-sub text-secondary">
-        {reward.state === 'live' ? (
-          <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-teal" />
-        ) : null}
-        <span className={reward.state === 'live' ? 'text-tealdeep' : undefined}>{stateLabel(reward)}</span>
-      </p>
+      <div className="hidden w-[7rem] shrink-0 justify-end sm:flex">
+        <RewardState reward={reward} />
+      </div>
 
       {onEdit ? (
         <Button variant="secondary" size="xs" className="shrink-0" onClick={onEdit}>
@@ -230,12 +243,23 @@ function RewardRow({ reward, onEdit }: { reward: Reward; onEdit?: () => void }) 
   )
 }
 
+function RewardState({ reward }: { reward: Reward }) {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5 text-sub text-secondary">
+      {reward.state === 'live' ? (
+        <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-teal" />
+      ) : null}
+      <span className={reward.state === 'live' ? 'text-tealdeep' : undefined}>{stateLabel(reward)}</span>
+    </span>
+  )
+}
+
 function SkeletonRows() {
   return (
     <ul aria-hidden="true">
       {[0, 1, 2, 3].map((i) => (
-        <li key={i} className="flex items-center gap-4 border-b border-line py-3">
-          <div className="h-12 w-24 rounded-md bg-subtle" />
+        <li key={i} className="flex items-start gap-3 border-b border-line py-3 sm:items-center sm:gap-4">
+          <div className="aspect-[3/2] w-20 shrink-0 rounded-md bg-subtle sm:w-24" />
           <div className="flex-1">
             <div className="h-4 w-1/2 rounded-sm bg-subtle" />
             <div className="mt-2 h-3 w-1/3 rounded-sm bg-subtle" />
@@ -285,7 +309,11 @@ function RewardForm({
   const [ordering, setOrdering] = useState(reward ? String(reward.ordering) : String(nextOrdering))
   const [active, setActive] = useState(reward?.is_active ?? true)
 
-  const { error, fields, submit, pending } = useEntityForm({
+  const { error, fields, submit, pending, confirmation } = useEntityForm({
+    deactivate: reward?.is_active && !active && {
+      label: 'Deactivate reward',
+      consequence: `${reward.name} will no longer be available for students to redeem.`,
+    },
     submit: async () => {
       const body = {
         name,
@@ -302,6 +330,7 @@ function RewardForm({
     fallback: 'The reward could not be saved. Try again.',
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: qk.rewardsPrefix() })
+      snackbar.show('Reward saved.')
       onDone()
     },
   })
@@ -311,7 +340,9 @@ function RewardForm({
   }, [pending, onPendingChange])
 
   return (
-    <form ref={formRef} onSubmit={submit}>
+    <form ref={formRef} onSubmit={submit}
+      data-staff-dirty={description !== (reward?.description ?? '') || imageUrl !== (reward?.image_url ?? '')}>
+      {confirmation}
       <div className="mt-6 grid gap-5 md:grid-cols-2">
         <div className="md:col-span-2">
           <Checkbox label="Active" checked={active} onChange={setActive} />
@@ -394,11 +425,6 @@ function RewardForm({
         <FormActions
           submitLabel={reward ? 'Save reward' : 'Create reward'}
           busy={pending}
-          onCancel={() => {
-            if (!pending) {
-              onDone()
-            }
-          }}
         />
       </div>
     </form>

@@ -69,6 +69,9 @@ func (a *Absences) Report(ctx context.Context, sessionID int64) (AbsenceReport, 
 
 // Note records why a student is missing.
 func (a *Absences) Note(ctx context.Context, sessionID int64, studentID uuid.UUID, note string, actor domain.User) error {
+	if !actor.Can(domain.PermClassAttendance) {
+		return errs.Forbidden("You do not have access to this part of the system.")
+	}
 	if len(note) < 2 {
 		return errs.FieldValidation("note", "Add a short note.")
 	}

@@ -153,7 +153,7 @@ func TestReproEnrollRetryCompletesCrashedAward(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newParityFixture(t, pool)
 	db := store.New(pool)
-	admin := NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), testLedger(db, nil))
+	admin := NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), testLedger(db, nil), TestPhoneCrypto())
 	ctx := context.Background()
 
 	if _, err := pool.Exec(ctx, `
@@ -217,7 +217,7 @@ func TestReproInterruptedImportLeavesBatchRecord(t *testing.T) {
 	fx := newParityFixture(t, pool)
 	db := store.New(pool)
 	ledger := testLedger(db, nil)
-	imp := NewImporter(db, db.Students(), db.Imports(), NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), ledger), ledger)
+	imp := NewImporter(db, db.Students(), db.Imports(), NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), ledger, TestPhoneCrypto()), ledger)
 
 	rows := [][]string{{"wcode", "first_name", "last_name"}}
 	wcodes := make([]string, 0, 2000)
@@ -284,7 +284,7 @@ func TestReproStaffLoginLimiterGlobalLockout(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
 	ctx := context.Background()
 	users := store.NewUsers(pool)
-	auth := NewAuth(users, 12*time.Hour, 7*24*time.Hour)
+	auth := NewAuth(users, store.New(pool), 12*time.Hour, 7*24*time.Hour)
 
 	hash, err := HashPassword("repro-password-1")
 	if err != nil {
@@ -319,7 +319,7 @@ func TestReproStaffSessionIdleSemantics(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
 	ctx := context.Background()
 	users := store.NewUsers(pool)
-	auth := NewAuth(users, 12*time.Hour, 7*24*time.Hour)
+	auth := NewAuth(users, store.New(pool), 12*time.Hour, 7*24*time.Hour)
 
 	var roleID int64
 	if err := pool.QueryRow(ctx, `select id from roles where name = 'Administrator'`).Scan(&roleID); err != nil {
@@ -458,7 +458,7 @@ func TestMediaOrphanGarbageCollection(t *testing.T) {
 	pool := testdb.OpenWithMaxConns(t, 24)
 	fx := newParityFixture(t, pool)
 	db := store.New(pool)
-	media := NewMediaService(db.MediaStore())
+	media := NewMediaService(db.MediaStore(), nil)
 	ctx := context.Background()
 
 	img := image.NewRGBA(image.Rect(0, 0, 4, 4))

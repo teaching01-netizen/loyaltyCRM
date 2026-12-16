@@ -130,3 +130,70 @@ func TestFormatSSE(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestPublishBoundsUnwatchedRooms(t *testing.T) {
+	h := NewHub()
+	for id := int64(1); id <= 2*maxHubRooms; id++ {
+		h.Publish(id, "checkin", id)
+	}
+	if len(h.rooms) > maxHubRooms {
+		t.Fatalf("retained %d unwatched rooms", len(h.rooms))
+	}
+}
+
+func TestReplayGapResyncDoesNotRewind(t *testing.T) {
+	h := NewHub()
+	for i := 0; i < ringSize+5; i++ {
+		h.Publish(1, "checkin", i)
+	}
+	ch, cancel := h.Subscribe(1, 1)
+	defer cancel()
+	if ev := <-ch; ev.Type != "resync" {
+		t.Fatalf("expected resync, got %s", ev.Type)
+	}
+	if len(ch) != 0 {
+		t.Fatalf("queued %d stale events after resync", len(ch))
+	}
+}
+
+func TestEvictedRoomResyncsEveryReturningReader(t *testing.T) {
+	h := NewHub()
+	for id := int64(1); id <= maxHubRooms+1; id++ {
+		h.Publish(id, "checkin", id)
+	}
+	for id := int64(1); id <= maxHubRooms+1; id++ {
+		if h.rooms[id] != nil {
+			continue
+		}
+		h.Publish(id, "checkin", "new")
+		for range 2 {
+			ch, cancel := h.Subscribe(id, 1)
+			defer cancel()
+			select {
+			case ev := <-ch:
+				if ev.Type != "resync" || ev.ID <= 1 {
+					t.Fatalf("unexpected replay: %+v", ev)
+				}
+			default:
+				t.Fatal("missing resync")
+			}
+		}
+		return
+	}
+	t.Fatal("expected an eviction")
+}
+
+func TestCloseAllRejectsLateSubscribers(t *testing.T) {
+	h := NewHub()
+	h.CloseAll()
+	ch, cancel := h.Subscribe(7, 0)
+	defer cancel()
+	select {
+	case _, open := <-ch:
+		if open {
+			t.Fatal("late subscriber received an event")
+		}
+	default:
+		t.Fatal("late subscriber can hold shutdown open")
+	}
+}

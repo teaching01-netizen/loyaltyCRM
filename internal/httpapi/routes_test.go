@@ -73,7 +73,9 @@ var documentedRoutes = []string{
 	"GET /api/v1/sessions/{sessionID}/absences.csv",
 	"GET /api/v1/sessions/{sessionID}/stream",
 	"GET /api/v1/staff",
+	"DELETE /api/v1/student/devices/{sessionID}",
 	"GET /api/v1/student/bag",
+	"GET /api/v1/student/devices",
 	"GET /api/v1/student/courses/{courseId}",
 	"GET /api/v1/student/me",
 	"GET /api/v1/student/rewards",
@@ -86,6 +88,7 @@ var documentedRoutes = []string{
 	"PATCH /api/v1/courses/{courseID}",
 	"PATCH /api/v1/staff/{userID}",
 	"POST /api/v1/auth/login",
+	"POST /api/v1/auth/password/change",
 	"POST /api/v1/auth/logout",
 	"POST /api/v1/awards/{entryID}/correct",
 	"POST /api/v1/campaigns",
@@ -119,8 +122,12 @@ var documentedRoutes = []string{
 	"POST /api/v1/sessions/{sessionID}/checkins/manual",
 	"POST /api/v1/sessions/{sessionID}/close",
 	"POST /api/v1/sessions/{sessionID}/open",
+	"POST /api/v1/sessions/{sessionID}/qr/pause",
 	"POST /api/v1/sessions/{sessionID}/qr/restart",
 	"POST /api/v1/sessions/{sessionID}/qr/rotate",
+	"DELETE /api/v1/staff/{userID}/sessions",
+	"DELETE /api/v1/staff/{userID}/sessions/{sessionID}",
+	"GET /api/v1/staff/{userID}/sessions",
 	"POST /api/v1/staff",
 	"POST /api/v1/student/login",
 	"POST /api/v1/student/redeem",
@@ -180,6 +187,42 @@ func TestCampaignAwardTakesCampaignPermission(t *testing.T) {
 	t.Fatal("the campaign award route is not in the staff table")
 }
 
+// TestClassroomRoutesTakeClassAttendancePermission is the SEC-001
+// regression: the whole classroom surface (room lifecycle, QR, stream,
+// awards, corrections, manual check-in, absences) must carry the
+// class_attendance permission, never merely a staff session.
+func TestClassroomRoutesTakeClassAttendancePermission(t *testing.T) {
+	want := map[string]bool{
+		"GET /sessions/{sessionID}":                         true,
+		"POST /sessions/{sessionID}/open":                   true,
+		"POST /sessions/{sessionID}/close":                  true,
+		"POST /sessions/{sessionID}/qr/rotate":              true,
+		"POST /sessions/{sessionID}/qr/pause":               true,
+		"POST /sessions/{sessionID}/qr/restart":             true,
+		"GET /sessions/{sessionID}/stream":                  true,
+		"POST /sessions/{sessionID}/awards":                 true,
+		"POST /awards/{entryID}/correct":                    true,
+		"GET /sessions/{sessionID}/absences":                true,
+		"GET /sessions/{sessionID}/absences.csv":            true,
+		"POST /sessions/{sessionID}/checkins/manual":        true,
+		"DELETE /sessions/{sessionID}/checkins/{studentID}": true,
+		"PUT /sessions/{sessionID}/absences/{studentID}":    true,
+	}
+	for _, ro := range (&Server{}).staffRoutes() {
+		key := ro.method + " " + ro.pattern
+		if !want[key] {
+			continue
+		}
+		if ro.permission != domain.PermClassAttendance {
+			t.Errorf("classroom route %s takes %q, not PermClassAttendance", key, ro.permission)
+		}
+		delete(want, key)
+	}
+	for key := range want {
+		t.Errorf("classroom route %s is not in the staff table", key)
+	}
+}
+
 // staffRoutesWithoutPermission lists every staff route deliberately mounted
 // with permission "". Scope is the staff group only (Server.staffRoutes, the
 // same table TestCampaignAwardTakesCampaignPermission reads): walking the
@@ -198,23 +241,13 @@ var staffRoutesWithoutPermission = map[string]string{
 	"GET /account/sessions":                "caller's own sessions only",
 	"DELETE /account/sessions/{sessionID}": "revokes a caller's own session only",
 
-	// Room-adjacent session traffic: session-scoped staff actions, frozen
-	// authz decision. The staff session and CSRF token are the gate.
-	"GET /sessions/{sessionID}":                         "room-adjacent session traffic",
-	"POST /sessions/{sessionID}/open":                   "room-adjacent session traffic",
-	"POST /sessions/{sessionID}/close":                  "room-adjacent session traffic",
-	"POST /sessions/{sessionID}/qr/rotate":              "room-adjacent session traffic",
-	"POST /sessions/{sessionID}/qr/restart":             "room-adjacent session traffic",
-	"GET /sessions/{sessionID}/stream":                  "room-adjacent session traffic",
-	"POST /sessions/{sessionID}/awards":                 "room-adjacent session traffic (in-room award)",
-	"POST /awards/{entryID}/correct":                    "room-adjacent session traffic (award correction)",
-	"GET /sessions/{sessionID}/absences":                "room-adjacent session traffic",
-	"GET /sessions/{sessionID}/absences.csv":            "room-adjacent session traffic",
-	"POST /sessions/{sessionID}/checkins/manual":        "room-adjacent session traffic",
-	"DELETE /sessions/{sessionID}/checkins/{studentID}": "room-adjacent session traffic",
-	"PUT /sessions/{sessionID}/absences/{studentID}":    "room-adjacent session traffic",
-
-	"GET /students": "student list read for any staff session (frozen authz decision; ledger and adjustments take PermPoint)",
+	// SEC-001: the classroom surface takes PermClassAttendance in the table
+	// (see TestClassroomRoutesTakeClassAttendancePermission); it is not
+	// allowlisted here. The student search stays session-read because three
+	// picker surfaces share it, so its gate is in the handler: accounts
+	// with none of student/course/campaign are refused, and phone fields
+	// are emitted only to PermStudent consumers.
+	"GET /students": "picker search for student/course/campaign roles; handler refuses other scopes and redacts phones unless PermStudent",
 }
 
 // TestStaffRoutesWithoutPermissionAreAllowlisted fails when a staff route

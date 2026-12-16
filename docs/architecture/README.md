@@ -33,11 +33,11 @@ The one-way legacy migration is built and executed: `cmd/harvest` + `scripts/har
 | Primitives | Radix UI, unstyled | Focus management, dismissal, typeahead, `aria` wiring and collision-aware positioning are the parts of a component library that are genuinely hard. Radix Themes would impose its own colours and radii, which the design forbids. |
 | Motion | Motion (`motion/react`) for sheets and the scan landing; CSS for the rest | The design requires springs and interruptibility. A sheet the teacher can catch mid-flight needs a real spring, not a CSS transition. Everything else is a 140ms colour change that CSS does better and cheaper. |
 | Backend | Go 1.26, chi v5, pgx v5 | Same as your `check in auto` project. chi because the middleware chain is explicit and the router is `net/http`. pgx because we want `COPY`, `LISTEN/NOTIFY` and typed scanning, not `database/sql`. |
-| Queries | sqlc | Generated typed Go from SQL. No ORM. The roster query and the ledger query are the product; they should be SQL you can read and `EXPLAIN`. |
+| Queries | Hand-written SQL over pgx | No ORM, no code generator. The roster query and the ledger query are the product; they should be SQL you can read and `EXPLAIN`. |
 | Migrations | golang-migrate, embedded | Same as your prior project. Run as an explicit deploy step, never on boot. |
 | Realtime | **SSE**, not WebSocket | The roster needs server to client only. Every client to server action is a REST mutation with a response. SSE is one-way, reconnects itself, survives proxies, works over HTTP/2, and needs no protocol upgrade, no ping/pong, no separate auth path. A WebSocket here would be a second transport earning nothing. |
 | Auth | Server session cookie, `HttpOnly; Secure; SameSite=Lax`, plus a CSRF token | Single origin, no third-party clients. A JWT would add key management and revocation problems to solve a problem we do not have. |
-| QR | Rendered server-side as SVG | The QR is the product, so its rendering must be deterministic and independent of whatever QR library the browser happens to bundle. `boombuler/barcode` writes QR SVG directly. |
+| QR | Rendered server-side as SVG | The QR is the product, so its rendering must be deterministic and independent of whatever QR library the browser happens to bundle. `skip2/go-qrcode` supplies the module bitmap; `internal/qr` writes the SVG itself. |
 | Deploy | One Go binary, `go:embed` of the built SPA, one Postgres | Single origin means no CORS, no preflight, and `SameSite=Lax` cookies just work. Two deployables instead of four. |
 
 ## Layout
@@ -49,33 +49,28 @@ check-in reward/
   cmd/
     api/            main.go, wiring, graceful shutdown
     migrate/        up/down/status against $DATABASE_URL
-    seed/           one-way import from a Warwick export
+    seed/           staff bootstrap and, in dev, a demo term
   internal/
     config/         env parsing, validated at boot
     domain/         entities and rules, no imports outside stdlib
-    store/          pgx repositories over sqlc-generated queries
+    store/          pgx repositories over hand-written SQL
     service/        use cases: attendance, points, rewards, auth, import
     httpapi/        router, handlers, DTOs, middleware, problem+json
     realtime/       SSE hub, per-session fan-out
-    auth/           argon2id, sessions, CSRF, rate limit
     qr/             token issue/verify, SVG render
+    session auth lives in service/auth.go; legacy migration tooling lives in internal/legacy
   db/
     migrations/     0001_init.up.sql ...
-    queries/        courses.sql, sessions.sql, points.sql ...
   web/
     src/
       app/          router, providers, shell
       routes/       one folder per route
-      features/     courses, room, absences, ledger, rewards, redemptions, checkin
       shared/
         ui/         Radix-based primitives, styled to tokens
         api/        fetch client, query keys, typed endpoints
-        realtime/   SSE hook
-        i18n/       typed dictionaries
-        lib/        format, dates, points
+        (SSE handling lives in the room route)
       styles/       theme.css (the @theme block)
   docs/             design + architecture
-  sqlc.yaml
 ```
 
 The rule that keeps this clean: `domain` imports nothing of ours, `service` imports `domain` and `store`, `httpapi` imports `service`. A handler never touches `store`, and a repository never knows what a request is.
@@ -91,7 +86,7 @@ chi router -> recoverer -> requestID -> slog -> session auth -> CSRF (mutations 
                                                                                       v
                                                                             service.Room(ctx, 42)
                                                                               |            |
-                                                                       store (sqlc)   domain rules
+                                                                       store (pgx)    domain rules
                                                                               |
                                                                               v
                                                                            pgxpool
@@ -100,7 +95,7 @@ chi router -> recoverer -> requestID -> slog -> session auth -> CSRF (mutations 
                                                                           PostgreSQL
 ```
 
-A mutation carries an `Idempotency-Key` header; the middleware stores the key with a hash of the body and replays the stored response on a repeat, so a double-tapped button in a classroom is free.
+A mutation is retry-safe per action, not through a global header: check-in is idempotent by `(session_id, student_id)`; bulk actions carry a client `operation_id` with a server receipt; awards are additive ledger rows reversed by a correction (02-backend §8).
 
 A live room adds one more path:
 
@@ -121,7 +116,7 @@ Mapped onto the handoff order in `docs/design/04-designer-decisions.md`, with th
 | Phase | Ships | Backend | Database |
 |---|---|---|---|
 | 1 | Shell, auth, courses list, room read-only | auth, courses, sessions, room read | migrations 0001: identity, courses, sessions |
-| 2 | Live room: QR rotation, SSE, roster settle | qr, SSE hub, check-in endpoint | qr_tokens, checkins |
+| 2 | Live room: QR rotation, SSE, roster settle | qr, SSE hub, check-in endpoint | qr_rotations, checkins |
 | 3 | Award points with undo | awards, idempotency, advisory-lock limits | points_ledger |
 | 4 | Absences and corrections | absences, manual check-in | absence_notes, audit_log |
 | 5 | Rewards and redemption queue | rewards, redemptions, bulk | rewards, redemptions |
@@ -142,7 +137,7 @@ Phase 2 is the one to get right. Everything before it is scaffolding and everyth
 ## What we deliberately do not build
 
 - No GraphQL. The screens need about twenty endpoints, each shaped exactly for its screen. A schema would be ceremony over the same SQL.
-- No ORM. sqlc already gives typed access; an ORM would hide the one query that matters.
+- No ORM and no query generator. Hand-written SQL over pgx keeps the one query that matters readable and `EXPLAIN`-able.
 - No microservices, no queue, no Redis. One process, one database, and SSE. The load is a school: tens of concurrent rooms, thousands of check-ins a day. A queue would be a distributed system in exchange for latency we do not have.
 - No SSR, no server components, no edge runtime.
 - No component library that ships its own visual language. Radix gives behaviour, the tokens give looks.

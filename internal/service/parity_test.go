@@ -88,10 +88,12 @@ func newParityFixture(t *testing.T, pool *pgxpool.Pool) parityFixture {
 	var studentID uuid.UUID
 	for attempt := 0; ; attempt++ {
 		wcode := nextWCode(t, pool)
+		ph0812 := TestPhoneCrypto().Hash("0812345678")
+		pe0812, _ := TestPhoneCrypto().Encrypt("0812345678")
 		err := pool.QueryRow(ctx, `
-			insert into students (wcode, first_name_en, last_name_en, phone)
-			values ($1, 'Parity', $2, '0812345678') returning id`,
-			wcode, tag).Scan(&studentID)
+			insert into students (wcode, first_name_en, last_name_en, phone_hash, phone_enc)
+			values ($1, 'Parity', $2, $3, $4) returning id`,
+			wcode, tag, ph0812, pe0812).Scan(&studentID)
 		if err == nil {
 			break
 		}
@@ -102,7 +104,7 @@ func newParityFixture(t *testing.T, pool *pgxpool.Pool) parityFixture {
 	return parityFixture{
 		courseID: courseID, session1: s1, session2: s2, studentID: studentID,
 		enrollCampID: enrollCamp, attendCampID: attendCamp,
-		actor: domain.User{ID: actorID, FullName: "Parity Admin", IsActive: true},
+		actor: domain.User{ID: actorID, FullName: "Parity Admin", IsActive: true, Role: domain.Role{Name: "Administrator", Permissions: domain.AllPermissions}},
 	}
 }
 
@@ -110,7 +112,7 @@ func TestEnrollAwardsEnrollmentCampaignOnce(t *testing.T) {
 	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
 	ledger := testLedger(store.New(pool), nil)
-	admin := NewAdmin(store.New(pool), store.NewAdmin(pool), store.NewStudentSessions(pool), store.NewUsers(pool), ledger)
+	admin := NewAdmin(store.New(pool), store.NewAdmin(pool), store.NewStudentSessions(pool), store.NewUsers(pool), ledger, TestPhoneCrypto())
 	ctx := context.Background()
 
 	res, err := admin.Enroll(ctx, fx.courseID, []uuid.UUID{fx.studentID}, fx.actor)
@@ -196,7 +198,7 @@ func TestClassAwardManualDoorBoundedByClassCapOnly(t *testing.T) {
 func TestRoleCreateDeleteGuards(t *testing.T) {
 	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
-	admin := NewAdmin(store.New(pool), store.NewAdmin(pool), store.NewStudentSessions(pool), store.NewUsers(pool), nil)
+	admin := NewAdmin(store.New(pool), store.NewAdmin(pool), store.NewStudentSessions(pool), store.NewUsers(pool), nil, TestPhoneCrypto())
 	ctx := context.Background()
 
 	role, err := admin.CreateRole(ctx, "ParityRole-"+fx.actor.ID.String()[:8],
@@ -233,7 +235,7 @@ func TestAdjustByPreset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create preset: %v", err)
 	}
-	bal, err := points.AdjustByPreset(ctx, fx.studentID, preset.ID, fx.actor)
+	bal, err := points.AdjustByPreset(ctx, fx.studentID, preset.ID, fx.actor, uuid.Nil)
 	if err != nil {
 		t.Fatalf("adjust by preset: %v", err)
 	}
@@ -243,7 +245,7 @@ func TestAdjustByPreset(t *testing.T) {
 	if err := points.DeletePreset(ctx, preset.ID, fx.actor); err != nil {
 		t.Fatalf("delete preset: %v", err)
 	}
-	if _, err := points.AdjustByPreset(ctx, fx.studentID, preset.ID, fx.actor); err == nil {
+	if _, err := points.AdjustByPreset(ctx, fx.studentID, preset.ID, fx.actor, uuid.Nil); err == nil {
 		t.Fatal("adjust by deleted preset: expected refusal")
 	}
 	ledgerDrift(t, pool, fx.studentID)
@@ -299,7 +301,7 @@ func TestImportStudentsEnrollmentsAndAwards(t *testing.T) {
 	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
 	ledger := testLedger(store.New(pool), nil)
-	admin := NewAdmin(store.New(pool), store.NewAdmin(pool), store.NewStudentSessions(pool), store.NewUsers(pool), ledger)
+	admin := NewAdmin(store.New(pool), store.NewAdmin(pool), store.NewStudentSessions(pool), store.NewUsers(pool), ledger, TestPhoneCrypto())
 	imp := NewImporter(store.New(pool), store.NewStudents(pool), store.NewImports(pool), admin, ledger)
 	ctx := context.Background()
 
@@ -345,7 +347,7 @@ func TestImportStudentsEnrollmentsAndAwards(t *testing.T) {
 func TestMediaUploadValidation(t *testing.T) {
 	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
-	media := NewMediaService(store.NewMediaStore(pool))
+	media := NewMediaService(store.NewMediaStore(pool), nil)
 	ctx := context.Background()
 
 	if _, err := media.Upload(ctx, []byte("not an image"), "x.png", fx.actor); err == nil {
@@ -380,7 +382,7 @@ func TestImportCampaignsCoursesAndAwards(t *testing.T) {
 	pool := testdb.Open(t)
 	fx := newParityFixture(t, pool)
 	ledger := testLedger(store.New(pool), nil)
-	admin := NewAdmin(store.New(pool), store.NewAdmin(pool), store.NewStudentSessions(pool), store.NewUsers(pool), ledger)
+	admin := NewAdmin(store.New(pool), store.NewAdmin(pool), store.NewStudentSessions(pool), store.NewUsers(pool), ledger, TestPhoneCrypto())
 	imp := NewImporter(store.New(pool), store.NewStudents(pool), store.NewImports(pool), admin, ledger)
 	ctx := context.Background()
 	tag := uuid.NewString()[:6]

@@ -1,0 +1,1 @@
+drop index points_ledger_movement_idx;

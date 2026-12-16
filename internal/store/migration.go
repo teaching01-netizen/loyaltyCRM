@@ -89,7 +89,7 @@ func (s *Store) ExportRange(ctx context.Context, from, to time.Time) (map[string
 		"campaigns.csv": `select id::text, coalesce(code,''), name, kind, points::text, coalesce(limit_per_student::text,''), is_active::text, ` +
 			tsText("created_at") + `, ` + tsText("updated_at") + ` from campaigns where ` + rangePred("created_at", "updated_at") + ` order by id`,
 		"students.csv": `select id::text, wcode, first_name_en, last_name_en, coalesce(nickname,''), coalesce(school,''), ` +
-			`coalesce(phone,''), coalesce(parent_phone,''), coalesce(avatar_url,''), is_active::text, ` + tsText("terminated_at") + `, ` +
+			`coalesce(phone_enc,''), coalesce(parent_phone_enc,''), coalesce(avatar_url,''), is_active::text, ` + tsText("terminated_at") + `, ` +
 			tsText("expires_at") + `, ` + tsText("created_at") + `, ` + tsText("updated_at") +
 			` from students where ` + rangePred("created_at", "updated_at") + ` order by id`,
 		"courses.csv": `select id::text, name, coalesce(detail,''), coalesce(image_url,''), coalesce(teacher_id::text,''), ` +
@@ -188,7 +188,19 @@ func queryTextRows(ctx context.Context, q Querier, sql string, args ...any) ([][
 // StageBundleRows inserts one upload's validated bundle rows into mig2.
 // An upload is one upload_id across every table, so concurrent uploads never
 // collide, and rows older than the staging TTL are swept here first.
-func (s *Store) StageBundleRows(ctx context.Context, uploadID uuid.UUID, files map[string][][]string) error {
+// PhoneHasher is the at-rest phone transform applied at staging time
+// (SEC-002): staged students carry hashes + encrypted copies, and the
+// plaintext staging columns are nulled in the same transaction, so bundle
+// plaintext never rests in mig2 either.
+type PhoneHasher interface {
+	Hash(digits string) string
+	Encrypt(digits string) (string, error)
+}
+
+func (s *Store) StageBundleRows(ctx context.Context, uploadID uuid.UUID, files map[string][][]string, hasher PhoneHasher, sanitizeDesc func(string) string) error {
+	if hasher == nil {
+		return fmt.Errorf("stage bundle rows: phone hasher required")
+	}
 	return s.InTx(ctx, func(tx Querier) error {
 		pgTx, ok := tx.(pgx.Tx)
 		if !ok {
@@ -211,15 +223,101 @@ func (s *Store) StageBundleRows(ctx context.Context, uploadID uuid.UUID, files m
 				return fmt.Errorf("stage %s: %w", sp.File, err)
 			}
 		}
+		// SEC-002 transform: hash + encrypt staged phones, flag malformed
+		// ones for quarantine, then null the plaintext staging columns.
+		staged, err := tx.Query(ctx, `select id, phone, parent_phone from mig2.stg_students where upload_id = $1`, uploadID)
+		if err != nil {
+			return fmt.Errorf("stage students read: %w", err)
+		}
+		type stagedPhone struct{ id, phone, parent string }
+		var pending []stagedPhone
+		for staged.Next() {
+			var sp stagedPhone
+			if err := staged.Scan(&sp.id, &sp.phone, &sp.parent); err != nil {
+				staged.Close()
+				return fmt.Errorf("stage students scan: %w", err)
+			}
+			pending = append(pending, sp)
+		}
+		staged.Close()
+		if err := staged.Err(); err != nil {
+			return fmt.Errorf("stage students read: %w", err)
+		}
+		for _, sp := range pending {
+			phoneHash, phoneEnc, parentHash, parentEnc, bad := "", "", "", "", false
+			for _, pair := range []struct {
+				v         string
+				hash, enc *string
+			}{
+				{sp.phone, &phoneHash, &phoneEnc},
+				{sp.parent, &parentHash, &parentEnc},
+			} {
+				if pair.v == "" {
+					continue
+				}
+				if !isTenDigits(pair.v) {
+					bad = true
+					continue
+				}
+				*pair.hash = hasher.Hash(pair.v)
+				enc, err := hasher.Encrypt(pair.v)
+				if err != nil {
+					return fmt.Errorf("stage students encrypt: %w", err)
+				}
+				*pair.enc = enc
+			}
+			if _, err := tx.Exec(ctx, `update mig2.stg_students set phone_hash = nullif($2,''), parent_phone_hash = nullif($3,''), phone_enc = nullif($4,''), parent_phone_enc = nullif($5,''), phone_bad = $6, phone = '', parent_phone = '' where upload_id = $7 and id = $1`, sp.id, phoneHash, parentHash, phoneEnc, parentEnc, bad, uploadID); err != nil {
+				return fmt.Errorf("stage students transform %s: %w", sp.id, err)
+			}
+		}
+		// SEC-006: reward descriptions are sanitized on the staging rows so
+		// apply only ever writes sanitized markup to the live table.
+		if sanitizeDesc != nil {
+			rewardRows, err := tx.Query(ctx, `select id, coalesce(description,'') from mig2.stg_rewards where upload_id = $1`, uploadID)
+			if err != nil {
+				return fmt.Errorf("stage rewards read: %w", err)
+			}
+			type stagedReward struct{ id, description string }
+			var pendingRewards []stagedReward
+			for rewardRows.Next() {
+				var sr stagedReward
+				if err := rewardRows.Scan(&sr.id, &sr.description); err != nil {
+					rewardRows.Close()
+					return fmt.Errorf("stage rewards scan: %w", err)
+				}
+				pendingRewards = append(pendingRewards, sr)
+			}
+			rewardRows.Close()
+			if err := rewardRows.Err(); err != nil {
+				return fmt.Errorf("stage rewards read: %w", err)
+			}
+			for _, sr := range pendingRewards {
+				if _, err := tx.Exec(ctx, `update mig2.stg_rewards set description = $2 where upload_id = $3 and id = $1`, sr.id, sanitizeDesc(sr.description), uploadID); err != nil {
+					return fmt.Errorf("stage rewards sanitize %s: %w", sr.id, err)
+				}
+			}
+		}
 		return nil
 	})
+}
+
+func isTenDigits(s string) bool {
+	if len(s) != 10 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // stagedRows prepends the upload id CopyFrom needs as its first column.
 type stagedRows struct {
 	recs [][]string
 	id   string
-	idx  int // -1 until first Next (see csvRows in migrationload.go)
+	idx  int // -1 until first Next
 }
 
 func (r *stagedRows) Next() bool { r.idx++; return r.idx >= 0 && r.idx < len(r.recs) }

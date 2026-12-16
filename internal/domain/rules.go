@@ -23,6 +23,14 @@ type AwardRequest struct {
 	// limit that bounds the automatic award does not bind the manual one;
 	// the per-class participation cap still does.
 	Manual bool
+	// CheckedIn reports whether the student holds a check-in in this
+	// Session. A closed class awards only to students who attended it,
+	// on every surface (glossary: Eligibility is one rule).
+	CheckedIn bool
+	// AccountBlocked reports whether the student's own record refuses
+	// points (terminated or expired, see Student.BlockedAt). Every award
+	// door refuses a blocked student, and the roster says so too.
+	AccountBlocked bool
 }
 
 // AwardDecision is either an error code or an acceptance.
@@ -52,6 +60,8 @@ type EligibilityRequest struct {
 	Session                    Session
 	AlreadyAwardedThisSession  int32
 	AlreadyAwardedFromCampaign int32
+	CheckedIn                  bool
+	AccountBlocked             bool
 }
 
 // closedDetail is the sentence a closed class gives. Both entry points use it,
@@ -66,6 +76,9 @@ func AwardEligibility(req EligibilityRequest) AwardDecision {
 	if !req.Session.IsOpen() {
 		return AwardDecision{Code: "SESSION_CLOSED", Detail: closedDetail}
 	}
+	if req.AccountBlocked {
+		return AwardDecision{Code: "NOT_ENROLLED", Detail: blockedDetail}
+	}
 	return withinCaps(req.Session, req.AlreadyAwardedThisSession,
 		req.AlreadyAwardedFromCampaign, 1)
 }
@@ -77,6 +90,9 @@ func EvaluateAward(req AwardRequest) AwardDecision {
 	if !req.Session.IsOpen() && !(req.Manual && req.Session.Status == StatusClosed) {
 		return AwardDecision{Code: "SESSION_CLOSED", Detail: closedDetail}
 	}
+	if req.AccountBlocked {
+		return AwardDecision{Code: "NOT_ENROLLED", Detail: blockedDetail}
+	}
 	if req.Points <= 0 {
 		return AwardDecision{Code: "VALIDATION", Detail: "Points must be greater than zero."}
 	}
@@ -85,15 +101,22 @@ func EvaluateAward(req AwardRequest) AwardDecision {
 	}
 	// The manual door answers to the per-class participation cap alone.
 	if req.Manual {
+		// After the class ends, only students who were checked in can be
+		// awarded: attendance is what the kept roster is awarding for.
+		if req.Session.Status == StatusClosed && !req.CheckedIn {
+			return AwardDecision{Code: "NOT_CHECKED_IN", Detail: notCheckedInDetail}
+		}
 		return withinClassCap(req.Session, req.AlreadyAwardedThisSession, req.Points)
 	}
 	return withinCaps(req.Session, req.AlreadyAwardedThisSession,
 		req.AlreadyAwardedFromCampaign, req.Points)
 }
 
-// withinCaps is the per-class participation cap and the per-campaign cap, in
-// that order: the class first, because it is the one a teacher set on the
-// course in front of them.
+const (
+	blockedDetail      = "This student is not active or their account has expired."
+	notCheckedInDetail = "Only students who checked in can be awarded after this class is closed."
+)
+
 // withinClassCap is the per-class participation cap: the most points this
 // class may give one student, however they were earned.
 func withinClassCap(session Session, alreadyThisSession, points int32) AwardDecision {
@@ -105,9 +128,8 @@ func withinClassCap(session Session, alreadyThisSession, points int32) AwardDeci
 	return AwardDecision{Allowed: true}
 }
 
-// withinCaps adds the campaign limit on top of the class cap. It is the
-// automatic (scan) door's rule: the campaign bounds how often its own
-// award may land.
+// withinCaps is the automatic (scan) door's rule: the per-class participation
+// cap first, then the per-campaign limit.
 func withinCaps(session Session, alreadyThisSession, alreadyFromCampaign, points int32) AwardDecision {
 	if d := withinClassCap(session, alreadyThisSession, points); !d.Allowed {
 		return d

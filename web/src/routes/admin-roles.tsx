@@ -1,3 +1,4 @@
+import { snackbar } from '../shared/snackbar'
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { problemDetail } from '../shared/api/client'
@@ -6,7 +7,7 @@ import { qk } from '../shared/api/keys'
 import type { RoleList, RoleRow } from '../shared/api/types'
 import { queryGate } from '../shared/ui/async'
 import { Button } from '../shared/ui/button'
-import { BottomDialog } from '../shared/ui/dialog'
+import { BottomDialog, DialogClose } from '../shared/ui/dialog'
 import { ConfirmDialog } from '../shared/ui/form'
 
 // Role and permission. The ten flags are the whole model, and this is the only
@@ -20,6 +21,7 @@ export function AdminRolesRoute() {
   const remove = useMutation({
     mutationFn: (id: number) => deleteRole(id),
     onSuccess: (_data, id) => {
+      snackbar.show('Role deleted.')
       setDeleting(null)
       queryClient.setQueryData<RoleList>(qk.roles(), (old) =>
         old ? { ...old, roles: old.roles.filter((r) => r.role_id !== id) } : old,
@@ -40,7 +42,7 @@ export function AdminRolesRoute() {
         A role decides which parts of the system its people can reach.
       </p>
       <div className="mt-4">
-        <Button variant="secondary" size="sm" onClick={() => setCreating(true)}>
+        <Button variant="primary" size="sm" onClick={() => setCreating(true)}>
           Create role
         </Button>
       </div>
@@ -77,6 +79,7 @@ export function AdminRolesRoute() {
             queryClient.setQueryData<RoleList>(qk.roles(), (old) =>
               old ? { ...old, roles: [...old.roles, role] } : old,
             )
+            snackbar.show('Role created.')
             setCreating(false)
           }}
         />
@@ -97,6 +100,7 @@ export function AdminRolesRoute() {
                 roles: old.roles.map((row) => (row.role_id === role.role_id ? role : row)),
               }
             })
+            snackbar.show('Permissions saved.')
             setSelected(null)
           }}
         />
@@ -133,12 +137,12 @@ function PermissionChecklist({
     <ul className="mt-4 grid grid-cols-2 gap-x-4">
       {allPermissions.map((permission) => (
         <li key={permission}>
-          <label className="flex h-10 items-center gap-2.5 text-base text-ink">
+          <label className="flex min-h-11 items-center gap-2.5 text-base text-ink">
             <input
               type="checkbox"
               checked={flags.includes(permission)}
               onChange={() => onToggle(permission)}
-              className="h-4 w-4 rounded-sm border border-line accent-tealdeep"
+              className="h-4 w-4 shrink-0 rounded-sm border border-line accent-tealdeep"
             />
             {permissionLabel(permission)}
           </label>
@@ -168,6 +172,7 @@ function PermissionSheet({
   const [flags, setFlags] = useState<string[]>(role.permissions)
   const [error, setError] = useState<string | null>(null)
 
+  const [review, setReview] = useState(false)
   const save = useMutation({
     mutationFn: () => updateRolePermissions(role.role_id, flags),
     onSuccess: onSaved,
@@ -181,6 +186,7 @@ function PermissionSheet({
   return (
     <BottomDialog
       open
+      dismissible={!save.isPending}
       onOpenChange={(next) => {
         if (!next && !save.isPending) onClose()
       }}
@@ -192,6 +198,9 @@ function PermissionSheet({
       }}
     >
 
+        <ConfirmDialog open={review} title={`Change access for everyone with the ${role.name} role?`}
+          description={`Add: ${flags.filter(p => !role.permissions.some(old => old === p)).map(permissionLabel).join(', ') || 'none'}. Remove: ${role.permissions.filter(p => !flags.includes(p)).map(permissionLabel).join(', ') || 'none'}.`}
+          confirmLabel="Apply permissions" onClose={() => setReview(false)} onConfirm={() => { setReview(false); save.mutate() }} />
         <PermissionChecklist allPermissions={allPermissions} flags={flags} onToggle={toggle} />
 
         {error ? (
@@ -201,12 +210,10 @@ function PermissionSheet({
         ) : null}
 
       <div className="mt-6 flex items-center gap-3">
-        <Button className="flex-1" pending={save.isPending} pendingLabel="Saving" onClick={() => save.mutate()}>
+        <Button className="flex-1" pending={save.isPending} pendingLabel="Saving" onClick={() => setReview(true)}>
           Save permissions
         </Button>
-        <Button variant="quiet" disabled={save.isPending} onClick={onClose}>
-          Cancel
-        </Button>
+        <DialogClose asChild><Button variant="quiet" disabled={save.isPending}>Cancel</Button></DialogClose>
       </div>
     </BottomDialog>
   )
@@ -239,6 +246,7 @@ function CreateRoleSheet({
   return (
     <BottomDialog
       open
+      dismissible={!create.isPending}
       onOpenChange={(next) => {
         if (!next && !create.isPending) onClose()
       }}
@@ -278,9 +286,7 @@ function CreateRoleSheet({
         >
           Create role
         </Button>
-        <Button variant="quiet" disabled={create.isPending} onClick={onClose}>
-          Cancel
-        </Button>
+        <DialogClose asChild><Button variant="quiet" disabled={create.isPending}>Cancel</Button></DialogClose>
       </div>
     </BottomDialog>
   )

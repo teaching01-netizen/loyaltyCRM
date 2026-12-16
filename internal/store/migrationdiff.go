@@ -86,12 +86,11 @@ func diffQueriesFor() []diffQueries {
 		// keep in sync with domain.ValidWCode
 		{entity: "students",
 			quar: `s.wcode !~ '^W[0-9]{6}$'
-			   or (s.phone <> '' and s.phone !~ '^[0-9]{10}$')
-			   or (s.parent_phone <> '' and s.parent_phone !~ '^[0-9]{10}$')
+			   or s.phone_bad
 			   or exists (select 1 from students l where l.wcode = s.wcode and l.id <> s.id::uuid)`,
 			newQ:      `not exists (select 1 from students l where l.id = s.id::uuid)`,
-			changedQ:  `exists (select 1 from students l where l.id = s.id::uuid and (l.wcode <> s.wcode or l.first_name_en <> s.first_name_en or l.last_name_en <> s.last_name_en or l.nickname is distinct from nullif(s.nickname,'') or l.school is distinct from nullif(s.school,'') or l.phone is distinct from nullif(s.phone,'') or l.parent_phone is distinct from nullif(s.parent_phone,'') or l.avatar_url is distinct from nullif(s.avatar_url,'') or l.is_active <> s.is_active::boolean or l.terminated_at is distinct from nullif(s.terminated_at,'')::timestamptz or l.expires_at is distinct from nullif(s.expires_at,'')::timestamptz))`,
-			conflictQ: `exists (select 1 from students l where l.id = s.id::uuid and (l.wcode <> s.wcode or l.first_name_en <> s.first_name_en or l.last_name_en <> s.last_name_en or l.nickname is distinct from nullif(s.nickname,'') or l.school is distinct from nullif(s.school,'') or l.phone is distinct from nullif(s.phone,'') or l.parent_phone is distinct from nullif(s.parent_phone,'') or l.avatar_url is distinct from nullif(s.avatar_url,'') or l.is_active <> s.is_active::boolean or l.terminated_at is distinct from nullif(s.terminated_at,'')::timestamptz or l.expires_at is distinct from nullif(s.expires_at,'')::timestamptz) and $2::timestamptz is not null and l.updated_at > $2::timestamptz)`},
+			changedQ:  `exists (select 1 from students l where l.id = s.id::uuid and (l.wcode <> s.wcode or l.first_name_en <> s.first_name_en or l.last_name_en <> s.last_name_en or l.nickname is distinct from nullif(s.nickname,'') or l.school is distinct from nullif(s.school,'') or l.phone_hash is distinct from nullif(s.phone_hash,'') or l.parent_phone_hash is distinct from nullif(s.parent_phone_hash,'') or l.avatar_url is distinct from nullif(s.avatar_url,'') or l.is_active <> s.is_active::boolean or l.terminated_at is distinct from nullif(s.terminated_at,'')::timestamptz or l.expires_at is distinct from nullif(s.expires_at,'')::timestamptz))`,
+			conflictQ: `exists (select 1 from students l where l.id = s.id::uuid and (l.wcode <> s.wcode or l.first_name_en <> s.first_name_en or l.last_name_en <> s.last_name_en or l.nickname is distinct from nullif(s.nickname,'') or l.school is distinct from nullif(s.school,'') or l.phone_hash is distinct from nullif(s.phone_hash,'') or l.parent_phone_hash is distinct from nullif(s.parent_phone_hash,'') or l.avatar_url is distinct from nullif(s.avatar_url,'') or l.is_active <> s.is_active::boolean or l.terminated_at is distinct from nullif(s.terminated_at,'')::timestamptz or l.expires_at is distinct from nullif(s.expires_at,'')::timestamptz) and $2::timestamptz is not null and l.updated_at > $2::timestamptz)`},
 		{entity: "courses",
 			quar: `s.teacher_id <> '' and not exists (select 1 from users l where l.id = s.teacher_id::uuid)
 			   and not exists (select 1 from mig2.stg_users u where u.upload_id = $1 and u.id = s.teacher_id)`,
@@ -368,7 +367,20 @@ const mappingInsertSQL = `
 const ledgerGuardSQL = `do $guard$ declare up uuid := current_setting('staff.upload_id')::uuid; begin
   if exists (
     select 1 from mig2.stg_ledger s
-    where s.upload_id = up and s.origin = 'redemption' and s.redemption_id <> ''
+    join redemptions r on r.id=nullif(s.redemption_id,'')::bigint
+    where s.upload_id=up and s.origin='redemption'
+      and (r.student_id<>s.student_id::uuid or r.reward_id is distinct from nullif(s.reward_id,'')::bigint
+        or (select count(*) from points_ledger d where d.redemption_id=r.id and d.corrects_entry_id is null and d.origin='redemption')<>1
+        or (s.corrects_entry_id='' and s.points::int<>-r.points)
+        or (s.corrects_entry_id<>'' and (s.points::int<>r.points or r.status not in ('cancelled','rejected')
+          or not exists(select 1 from points_ledger x where x.id=s.corrects_entry_id::bigint and x.redemption_id=r.id
+            and x.origin='redemption' and x.corrects_entry_id is null and x.points=-r.points))))
+  ) then
+    raise exception 'inconsistent redemption history' using errcode='check_violation';
+  end if;
+  if exists (
+    select 1 from mig2.stg_ledger s
+    where s.upload_id = up and s.origin = 'redemption' and s.redemption_id <> '' and s.corrects_entry_id = ''
     group by s.redemption_id having count(*) <> 1
   ) then
     raise exception 'linked bundle import rejected: a redemption has more than one staged spend' using errcode = 'check_violation';
@@ -376,7 +388,7 @@ const ledgerGuardSQL = `do $guard$ declare up uuid := current_setting('staff.upl
   if exists (
     select 1 from mig2.stg_ledger s
     where s.upload_id = up and s.origin = 'redemption' and s.redemption_id <> ''
-      and not exists (select 1 from points_ledger l where l.id = s.id::bigint)
+      and not exists (select 1 from points_ledger l where l.id = s.id::bigint and (` + ledgerTuple + `))
   ) then
     raise exception 'linked bundle import rejected: a staged spend did not land with its redemption; fix the bundle and re-apply' using errcode = 'check_violation';
   end if;
@@ -384,7 +396,7 @@ const ledgerGuardSQL = `do $guard$ declare up uuid := current_setting('staff.upl
     select 1
     from mig2.stg_redemptions r
     join redemptions l on l.id = r.id::bigint
-    join mig2.stg_ledger s on s.upload_id = up and s.origin = 'redemption' and s.redemption_id = r.id
+    join mig2.stg_ledger s on s.upload_id = up and s.origin = 'redemption' and s.redemption_id = r.id and s.corrects_entry_id = ''
     where r.upload_id = up
       and (s.student_id::uuid is distinct from l.student_id
            or nullif(s.points,'')::int is distinct from -l.points
@@ -396,6 +408,15 @@ const ledgerGuardSQL = `do $guard$ declare up uuid := current_setting('staff.upl
     select 1
     from mig2.stg_redemptions s
     join redemptions l on l.id = s.id::bigint
+    where s.upload_id = up
+      and not exists (select 1 from points_ledger debit where debit.redemption_id=l.id and debit.origin='redemption'
+        and debit.corrects_entry_id is null and debit.student_id=l.student_id and debit.reward_id=l.reward_id and debit.points=-l.points)
+      and not (l.status <> 'awaiting' and (` + redemptionLiveDiffers + `))
+  ) then
+    raise exception 'missing matching debit' using errcode='check_violation';
+  end if;
+  if exists (
+    select 1 from mig2.stg_redemptions s join redemptions l on l.id=s.id::bigint
     where s.upload_id = up
       and not exists (select 1 from mig2.stg_ledger st where st.upload_id = up and st.origin = 'redemption' and st.redemption_id = s.id)
       and not exists (select 1 from points_ledger x where x.redemption_id = l.id)
@@ -436,7 +457,7 @@ func ledgerExtras() []string {
 	for i := 0; i < 8; i++ {
 		extras = append(extras, correctionInsertSQL)
 	}
-	extras = append(extras, mappingInsertSQL, `
+	extras = append(extras, mappingInsertSQL, `select student_id from point_balances where student_id in (select student_id::uuid from mig2.stg_ledger where upload_id=$1) order by student_id for update`, `
 				update point_balances b set balance = coalesce((select sum(points) from points_ledger where student_id = b.student_id), 0),
 				       updated_at = now()
 				where b.student_id in (select distinct student_id::uuid from mig2.stg_ledger where upload_id = $1)`, `
@@ -496,22 +517,21 @@ func applyStmts() []applyStmt {
 			where ` + fmt.Sprintf(wm, "campaigns")},
 		// keep in sync with domain.ValidWCode
 		{entity: "students", safe: true, sql: `
-			insert into students (id, wcode, first_name_en, last_name_en, nickname, school, phone, parent_phone,
+			insert into students (id, wcode, first_name_en, last_name_en, nickname, school, phone_hash, parent_phone_hash, phone_enc, parent_phone_enc,
 			       avatar_url, is_active, terminated_at, expires_at, created_at, updated_at)
 			select s.id::uuid, s.wcode, s.first_name_en, s.last_name_en, nullif(s.nickname,''), nullif(s.school,''),
-			       nullif(s.phone,''), nullif(s.parent_phone,''), nullif(s.avatar_url,''), s.is_active::boolean,
+			       nullif(s.phone_hash,''), nullif(s.parent_phone_hash,''), nullif(s.phone_enc,''), nullif(s.parent_phone_enc,''), nullif(s.avatar_url,''), s.is_active::boolean,
 			       nullif(s.terminated_at,'')::timestamptz, nullif(s.expires_at,'')::timestamptz,
 			       coalesce(nullif(s.created_at,'')::timestamptz, now()),
 			       coalesce(nullif(s.updated_at,'')::timestamptz, now())
 			from mig2.stg_students s
 			where s.upload_id = $1
 			  and s.wcode ~ '^W[0-9]{6}$'
-			  and (s.phone = '' or s.phone ~ '^[0-9]{10}$')
-			  and (s.parent_phone = '' or s.parent_phone ~ '^[0-9]{10}$')
+			  and not s.phone_bad
 			  and not exists (select 1 from students l where l.wcode = s.wcode and l.id <> s.id::uuid)
 			on conflict (id) do update set wcode = excluded.wcode, first_name_en = excluded.first_name_en,
 			       last_name_en = excluded.last_name_en, nickname = excluded.nickname, school = excluded.school,
-			       phone = excluded.phone, parent_phone = excluded.parent_phone, avatar_url = excluded.avatar_url,
+			       phone_hash = excluded.phone_hash, parent_phone_hash = excluded.parent_phone_hash, phone_enc = excluded.phone_enc, parent_phone_enc = excluded.parent_phone_enc, avatar_url = excluded.avatar_url,
 			       is_active = excluded.is_active, terminated_at = excluded.terminated_at,
 			       expires_at = excluded.expires_at, updated_at = excluded.updated_at
 			where ` + fmt.Sprintf(wm, "students")},
@@ -578,7 +598,7 @@ func applyStmts() []applyStmt {
 			  and not exists (select 1 from attendance_sessions l where l.course_id = s.course_id::bigint and l.seq = s.seq::smallint and l.id <> s.id::bigint)
 			on conflict (id) do update set course_id = excluded.course_id, campaign_id = excluded.campaign_id,
 			       seq = excluded.seq, name = excluded.name, starts_at = excluded.starts_at, ends_at = excluded.ends_at,
-			       status = excluded.status, closed_at = excluded.closed_at, closed_by = excluded.closed_by`},
+			       status = excluded.status, closed_at = excluded.closed_at, closed_by = excluded.closed_by where attendance_sessions.status <> 'live'`},
 		{entity: "checkins", safe: true, sql: `
 			insert into checkins (session_id, student_id, checked_in_at, source, qr_rotation, actor_id, note)
 			select s.session_id::bigint, s.student_id::uuid,

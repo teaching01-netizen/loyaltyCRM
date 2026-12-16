@@ -2,7 +2,6 @@ package legacy
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -23,17 +22,7 @@ import (
 // transaction. The live database is never written except sync_jobs +
 // audit (INV-R1); cutover is manual (INV-R6).
 
-func tempStaffPassword() (string, error) {
-	const alphabet = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!#"
-	b := make([]byte, 18)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	for i, v := range b {
-		b[i] = alphabet[int(v)%len(alphabet)]
-	}
-	return string(b), nil
-}
+// Temp passwords come from service.GenerateTempPassword (SEC-011).
 
 // FullSyncConfigured is on Migration (migration.go); this file owns the
 // rebuild worker.
@@ -211,12 +200,12 @@ func (m *Legacy) runFullSyncJob(jobID int64, owner, lakeDir string, started time
 			rollback("loading", err)
 			return
 		}
-		creds, err := store.AssignTempPasswords(ctx, tx, tempStaffPassword, service.HashPassword)
+		creds, err := store.AssignTempPasswords(ctx, tx, service.GenerateTempPassword, service.HashPassword)
 		if err != nil {
 			rollback("loading", err)
 			return
 		}
-		loaded, err := store.InsertFreshStaged(ctx, tx)
+		loaded, err := store.InsertFreshStaged(ctx, tx, m.phones, service.SanitizeRichText)
 		if err != nil {
 			rollback("loading", err)
 			return
@@ -249,7 +238,7 @@ func (m *Legacy) runFullSyncJob(jobID int64, owner, lakeDir string, started time
 		}
 		// Credentials file pre-commit (INV-R4): deleted by fail() on rollback.
 		var sb strings.Builder
-		sb.WriteString("# Legacy migration: temporary staff passwords (rotate on first use). Generated " + m.now().UTC().Format(time.RFC3339) + "\n")
+		sb.WriteString("# Legacy migration: temporary staff passwords. Each account MUST change its password at first sign-in (enforced server-side). Delete this file after handing each password to its person. Generated " + m.now().UTC().Format(time.RFC3339) + "\n")
 		for _, c := range creds {
 			fmt.Fprintf(&sb, "%s\t%s\t%s\n", c.Email, c.Password, c.ID)
 		}

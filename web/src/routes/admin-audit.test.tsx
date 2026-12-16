@@ -40,11 +40,11 @@ function stubAudit(total = 100) {
   })
 }
 
-function renderAudit() {
+function renderAudit(url = "/admin/audit") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[url]}>
         <AdminAuditRoute />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -73,7 +73,7 @@ describe('Admin audit pagination (S18)', () => {
     ).toBe(true)
 
     // Changing the search resets the cursor stack to the first page.
-    fireEvent.change(screen.getByPlaceholderText('Student or entity id'), {
+    fireEvent.change(screen.getByPlaceholderText('W-code or record number'), {
       target: { value: 'someone' },
     })
     await waitFor(
@@ -144,7 +144,7 @@ describe('Admin audit pagination (S18)', () => {
 
     // Two rapid changes before the search debounce settles: type twice,
     // then switch the entity filter — all in the same tick.
-    const search = screen.getByPlaceholderText('Student or entity id')
+    const search = screen.getByPlaceholderText('W-code or record number')
     fireEvent.change(search, { target: { value: 'x' } })
     fireEvent.change(search, { target: { value: 'some' } })
     const entitySelect = screen.getAllByRole('combobox')[1] as HTMLElement
@@ -170,4 +170,21 @@ describe('Admin audit pagination (S18)', () => {
     const last = auditCalls(calls)[auditCalls(calls).length - 1]
     expect(last?.path).not.toContain('after=')
   })
+})
+
+it('shows a W-code instead of the internal student identifier', async () => {
+  const id = '353a76ce-028b-4129-bdbc-6d4f025b5158'
+  stubFetch(path => ({status:200,body:path.startsWith('/audit/actions') ? {actions:[]} : {entries:[{...entry(1),entity_id:id,wcode:'W123456'}]}}))
+  renderAudit()
+  expect(await screen.findByText('W123456')).toBeVisible()
+  expect(document.body.textContent).not.toContain(id)
+})
+
+it('restores an older page from the URL and returns to its previous page', async () => {
+  stubAudit(150)
+  renderAudit('/admin/audit?auditPages=101,51')
+  expect(await screen.findByText('e50')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', {name:/Newer entries/}))
+  expect(await screen.findByText('e100')).toBeVisible()
+  expect(screen.queryByText('e150')).toBeNull()
 })

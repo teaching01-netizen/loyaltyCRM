@@ -23,7 +23,7 @@ func scanUser(row interface {
 	var roleName string
 	var perms []string
 
-	err := row.Scan(&u.ID, &u.Email, &u.FullName, &u.PasswordHash, &u.IsActive,
+	err := row.Scan(&u.ID, &u.Email, &u.FullName, &u.PasswordHash, &u.IsActive, &u.MustChangePassword,
 		&roleID, &roleName, &perms)
 	if err != nil {
 		return domain.User{}, err
@@ -123,14 +123,14 @@ func (r *Users) SessionByID(ctx context.Context, sessionID string) (Session, dom
 
 	err := r.db.QueryRow(ctx, `
 		select s.id, s.user_id, s.csrf_token, s.created_at, s.last_seen_at, s.expires_at,
-		       u.id, u.email, u.full_name, u.password_hash, u.is_active,
+		       u.id, u.email, u.full_name, u.password_hash, u.is_active, u.must_change_password,
 		       r.id, r.name, r.permissions
 		from auth_sessions s
 		join users u on u.id = s.user_id
 		join roles r on r.id = u.role_id
 		where s.id = $1`, HashToken(sessionID)).
 		Scan(&s.ID, &s.UserID, &s.CSRFToken, &s.CreatedAt, &s.LastSeenAt, &s.ExpiresAt,
-			&u.ID, &u.Email, &u.FullName, &u.PasswordHash, &u.IsActive,
+			&u.ID, &u.Email, &u.FullName, &u.PasswordHash, &u.IsActive, &u.MustChangePassword,
 			&roleID, &roleName, &perms)
 	if err != nil {
 		return Session{}, domain.User{}, err
@@ -148,6 +148,22 @@ func (r *Users) SessionByID(ctx context.Context, sessionID string) (Session, dom
 // already hold the stored form; only SessionByID takes a raw cookie token.
 func (r *Users) DeleteSession(ctx context.Context, sessionID string) error {
 	_, err := r.db.Exec(ctx, `delete from auth_sessions where id = $1`, sessionID)
+	return err
+}
+
+// UpdatePassword replaces a password hash and clears the must-change flag:
+// the credential is now one the account holder chose (SEC-004).
+func (r *Users) UpdatePasswordQ(ctx context.Context, q Querier, id uuid.UUID, hash string) error {
+	_, err := q.Exec(ctx, `
+		update users set password_hash = $2, must_change_password = false, updated_at = now()
+		where id = $1`, id, hash)
+	return err
+}
+
+// DeleteUserSessionsExcept signs every session of one user out except the
+// stored session id kept (the session that just proved the current password).
+func (r *Users) DeleteUserSessionsExceptQ(ctx context.Context, q Querier, userID uuid.UUID, keepStoredID string) error {
+	_, err := q.Exec(ctx, `delete from auth_sessions where user_id = $1 and id <> $2`, userID, keepStoredID)
 	return err
 }
 

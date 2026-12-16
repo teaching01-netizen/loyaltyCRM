@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -16,6 +17,19 @@ import (
 // Room
 // ---------------------------------------------------------------------------
 
+// Use the configured student site behind split hosts. Never use forwarded host headers.
+func (s *Server) roomContext(r *http.Request) context.Context {
+	origin := s.Config.CheckInOrigin
+	if origin == "" {
+		scheme := "https"
+		if s.Config.Env == "dev" && r.TLS == nil {
+			scheme = "http"
+		}
+		origin = scheme + "://" + r.Host
+	}
+	return service.WithCheckInOrigin(r.Context(), origin)
+}
+
 func (s *Server) handleRoom(w http.ResponseWriter, r *http.Request) {
 	id, err := pathInt(r, "sessionID")
 	if err != nil {
@@ -23,7 +37,7 @@ func (s *Server) handleRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	room, err := s.Room.State(r.Context(), id)
+	room, err := s.Room.State(s.roomContext(r), id)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -39,7 +53,7 @@ func (s *Server) handleOpenRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	user, _ := UserFrom(r.Context())
 
-	room, err := s.Room.Open(r.Context(), id, user)
+	room, err := s.Room.Open(s.roomContext(r), id, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -70,12 +84,35 @@ func (s *Server) handleRotateQR(w http.ResponseWriter, r *http.Request) {
 	}
 	user, _ := UserFrom(r.Context())
 
-	payload, err := s.Room.Rotate(r.Context(), id, user)
+	ctx := s.roomContext(r)
+	if raw := r.Header.Get("X-Rotation-Expiry"); raw != "" {
+		expiry, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			writeProblem(w, r, errs.Validation("Invalid rotation expiry."))
+			return
+		}
+		ctx = service.WithRotationExpiry(ctx, expiry)
+	}
+	payload, err := s.Room.Rotate(ctx, id, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) handlePauseQR(w http.ResponseWriter, r *http.Request) {
+	id, err := pathInt(r, "sessionID")
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	user, _ := UserFrom(r.Context())
+	if err = s.Room.Pause(r.Context(), id, user); err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleRestartQR(w http.ResponseWriter, r *http.Request) {
@@ -86,7 +123,7 @@ func (s *Server) handleRestartQR(w http.ResponseWriter, r *http.Request) {
 	}
 	user, _ := UserFrom(r.Context())
 
-	payload, err := s.Room.Restart(r.Context(), id, user)
+	payload, err := s.Room.Restart(s.roomContext(r), id, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -124,8 +161,20 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	events, cancel := s.Hub.Subscribe(id, lastID)
 	defer cancel()
 
-	fmt.Fprint(w, "retry: 3000\n\n")
-	flusher.Flush()
+	// A blocked socket cannot observe context cancellation or a closed
+	// subscriber channel. Bound each flush without limiting stream lifetime.
+	controller := http.NewResponseController(w)
+	send := func(frame string) bool {
+		_ = controller.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		if _, err := fmt.Fprint(w, frame); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+	if !send("retry: 3000\n\n") {
+		return
+	}
 
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
@@ -139,16 +188,14 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			if _, err := fmt.Fprint(w, formatEvent(ev.Type, ev.ID, ev.Data)); err != nil {
+			if !send(formatEvent(ev.Type, ev.ID, ev.Data)) {
 				return
 			}
-			flusher.Flush()
 
 		case <-ticker.C:
-			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+			if !send(": keepalive\n\n") {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }
@@ -158,8 +205,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 type awardRequest struct {
-	StudentID uuid.UUID `json:"student_id"`
-	Points    int32     `json:"points"`
+	OperationID uuid.UUID `json:"operation_id"`
+	StudentID   uuid.UUID `json:"student_id"`
+	Points      int32     `json:"points"`
 }
 
 func (s *Server) handleAward(w http.ResponseWriter, r *http.Request) {
@@ -176,7 +224,7 @@ func (s *Server) handleAward(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, _ := UserFrom(r.Context())
-	res, err := s.Ledger.AwardClass(r.Context(), sessionID, in.StudentID, in.Points, user)
+	res, err := s.Ledger.AwardClassWithOperation(r.Context(), sessionID, in.StudentID, in.Points, user, in.OperationID)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
@@ -189,8 +237,11 @@ func (s *Server) handleAward(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// correctRequest is the correction body. A correction always reverses the
+// whole original entry (the server reads the amount from the ledger row and
+// writes its negation); there is no caller-named amount, so a stale client
+// cannot ask for a partial reversal that the ledger model does not support.
 type correctRequest struct {
-	Points int32  `json:"points"`
 	Reason string `json:"reason"`
 }
 
@@ -237,9 +288,10 @@ func (s *Server) handleLedger(w http.ResponseWriter, r *http.Request) {
 }
 
 type adjustRequest struct {
-	Points   int32  `json:"points"`
-	Reason   string `json:"reason"`
-	PresetID *int64 `json:"preset_id"`
+	OperationID uuid.UUID `json:"operation_id"`
+	Points      int32     `json:"points"`
+	Reason      string    `json:"reason"`
+	PresetID    *int64    `json:"preset_id"`
 }
 
 func (s *Server) handleAdjustment(w http.ResponseWriter, r *http.Request) {
@@ -258,10 +310,10 @@ func (s *Server) handleAdjustment(w http.ResponseWriter, r *http.Request) {
 	user, _ := UserFrom(r.Context())
 	var balance int32
 	if in.PresetID != nil {
-		balance, err = s.Points.AdjustByPreset(r.Context(), studentID, *in.PresetID, user)
+		balance, err = s.Points.AdjustByPreset(r.Context(), studentID, *in.PresetID, user, in.OperationID)
 	} else {
 		var res service.Result
-		res, err = s.Ledger.Adjust(r.Context(), studentID, in.Points, in.Reason, user)
+		res, err = s.Ledger.AdjustWithOperation(r.Context(), studentID, in.Points, in.Reason, user, in.OperationID)
 		balance = res.Balance
 	}
 	if err != nil {

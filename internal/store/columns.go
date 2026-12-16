@@ -6,7 +6,7 @@ package store
 // instead of hunting every copy of the list.
 const studentColumns = `s.id, s.wcode, s.first_name_en, s.last_name_en,
 coalesce(s.nickname, ''), s.full_name, coalesce(s.school, ''),
-coalesce(s.phone, ''), coalesce(s.parent_phone, ''),
+coalesce(s.phone_hash, ''), coalesce(s.parent_phone_hash, ''), coalesce(s.phone_enc, ''), coalesce(s.parent_phone_enc, ''),
 coalesce(s.avatar_url, ''), s.is_active, s.expires_at`
 
 const courseColumns = `c.id, c.name, coalesce(c.detail, ''), coalesce(c.image_url, ''),
@@ -22,5 +22,5 @@ rd.reward_id, rw.name, rd.points, rd.status, coalesce(rd.reason, ''),
 rd.created_at, rd.resolved_at, coalesce(u.full_name, ''), coalesce(rw.image_url, '')`
 
 const userColumns = `
-	u.id, u.email, u.full_name, u.password_hash, u.is_active,
+	u.id, u.email, u.full_name, u.password_hash, u.is_active, u.must_change_password,
 	r.id, r.name, r.permissions`

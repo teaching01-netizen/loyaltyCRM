@@ -506,7 +506,7 @@ func validateBundleRowRules(entity string, idx map[string]int, row []string) str
 		}
 	case "checkins":
 		switch get("source") {
-		case "qr", "manual", "import":
+		case "qr", "manual", "import", "login":
 		default:
 			return "unknown check-in source"
 		}

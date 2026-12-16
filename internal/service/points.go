@@ -218,7 +218,7 @@ func (p *Points) DeletePreset(ctx context.Context, id int64, actor domain.User) 
 // AdjustByPreset applies a preset to one student through the same ledger
 // write as a free-form adjustment: the row carries the preset's reason and
 // amount, audited like any other correction.
-func (p *Points) AdjustByPreset(ctx context.Context, studentID uuid.UUID, presetID int64, actor domain.User) (int32, error) {
+func (p *Points) AdjustByPreset(ctx context.Context, studentID uuid.UUID, presetID int64, actor domain.User, operationID uuid.UUID) (int32, error) {
 	preset, err := p.presets.ByID(ctx, presetID)
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -226,7 +226,7 @@ func (p *Points) AdjustByPreset(ctx context.Context, studentID uuid.UUID, preset
 		}
 		return 0, errs.Internal(err)
 	}
-	res, err := p.ledger.Adjust(ctx, studentID, preset.Points, preset.Reason, actor)
+	res, err := p.ledger.AdjustWithOperation(ctx, studentID, preset.Points, preset.Reason, actor, operationID)
 	if err != nil {
 		return 0, err
 	}

@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Providers } from './app/providers'
 import './styles/theme.css'
+import './styles/staff.css'
 
 const container = document.getElementById('root')
 if (!container) {

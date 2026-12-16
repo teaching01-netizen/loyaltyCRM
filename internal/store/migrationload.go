@@ -5,6 +5,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,38 +102,36 @@ create table mig.stg_expected_balances (
 );
 `
 
-type csvRows struct {
-	recs [][]string
-	idx  int
-}
-
-func (r *csvRows) Next() bool { r.idx++; return r.idx < len(r.recs) }
-func (r *csvRows) Values() ([]any, error) {
-	row := r.recs[r.idx]
-	out := make([]any, len(row))
-	for i, v := range row {
-		out[i] = v
-	}
-	return out, nil
-}
-func (r *csvRows) Err() error { return nil }
-
-func readDerivedCSV(path string) (*csvRows, error) {
+// Stream one CSV at a time. CopyFrom consumes the source before the file closes.
+func copyDerivedCSV(ctx context.Context, tx pgx.Tx, path string, sp DerivedSpec) (int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	defer f.Close()
 	r := csv.NewReader(f)
+	r.ReuseRecord = true
 	r.FieldsPerRecord = -1
-	recs, err := r.ReadAll()
-	if err != nil {
-		return nil, err
+	if _, err := r.Read(); err == io.EOF {
+		return 0, nil
+	} else if err != nil {
+		return 0, err
 	}
-	if len(recs) > 0 {
-		recs = recs[1:] // header
-	}
-	return &csvRows{recs: recs, idx: -1}, nil
+	r.FieldsPerRecord = len(sp.Columns)
+	values := make([]any, len(sp.Columns))
+	return tx.CopyFrom(ctx, pgx.Identifier{sp.Schema, sp.Table}, sp.Columns, pgx.CopyFromFunc(func() ([]any, error) {
+		row, err := r.Read()
+		if err == io.EOF {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		for i, v := range row {
+			values[i] = v
+		}
+		return values, nil
+	}))
 }
 
 // StageDerivedCSV COPYs every derived CSV in dir into mig staging. The caller
@@ -140,11 +139,7 @@ func readDerivedCSV(path string) (*csvRows, error) {
 func StageDerivedCSV(ctx context.Context, tx pgx.Tx, dir string) (map[string]int64, error) {
 	staged := map[string]int64{}
 	for _, sp := range DerivedSpecs {
-		rows, err := readDerivedCSV(filepath.Join(dir, sp.File))
-		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", sp.File, err)
-		}
-		n, err := tx.CopyFrom(ctx, pgx.Identifier{sp.Schema, sp.Table}, sp.Columns, rows)
+		n, err := copyDerivedCSV(ctx, tx, filepath.Join(dir, sp.File), sp)
 		if err != nil {
 			return nil, fmt.Errorf("COPY %s: %w", sp.File, err)
 		}
@@ -217,8 +212,8 @@ func FreshInserts() []FreshInsert {
 			       COALESCE(NULLIF(updated_at,'')::timestamptz, now())
 			FROM mig.stg_roles
 			ON CONFLICT (name) DO UPDATE SET permissions=EXCLUDED.permissions, updated_at=EXCLUDED.updated_at`},
-		{"users", `INSERT INTO users (id, email, full_name, password_hash, role_id, is_active, created_at, updated_at)
-			SELECT id::uuid, email, full_name, password_hash, role_id::bigint, is_active::boolean,
+		{"users", `INSERT INTO users (id, email, full_name, password_hash, role_id, is_active, must_change_password, created_at, updated_at)
+			SELECT id::uuid, email, full_name, password_hash, role_id::bigint, is_active::boolean, true,
 			       COALESCE(NULLIF(created_at,'')::timestamptz, now()),
 			       COALESCE(NULLIF(updated_at,'')::timestamptz, now())
 			FROM mig.stg_users`},
@@ -231,9 +226,9 @@ func FreshInserts() []FreshInsert {
 			       COALESCE(NULLIF(created_at,'')::timestamptz, now()),
 			       COALESCE(NULLIF(updated_at,'')::timestamptz, now())
 			FROM mig.stg_campaigns`},
-		{"students", `INSERT INTO students (id, wcode, first_name_en, last_name_en, nickname, school, phone, parent_phone, avatar_url, is_active, expires_at, created_at)
+		{"students", `INSERT INTO students (id, wcode, first_name_en, last_name_en, nickname, school, avatar_url, is_active, expires_at, created_at)
 			SELECT id::uuid, wcode, first_name_en, last_name_en, NULLIF(nickname,''), NULLIF(school,''),
-			       NULLIF(phone,''), NULLIF(parent_phone,''), CASE WHEN NULLIF(image_file_id,'') IS NOT NULL THEN '/media/'||image_file_id ELSE NULLIF(avatar_url,'') END, is_active::boolean,
+			       CASE WHEN NULLIF(image_file_id,'') IS NOT NULL THEN '/media/'||image_file_id ELSE NULLIF(avatar_url,'') END, is_active::boolean,
 			       NULLIF(expires_at,'')::timestamptz,
 			       COALESCE(NULLIF(created_at,'')::timestamptz, now())
 			FROM mig.stg_students`},
@@ -281,7 +276,10 @@ func FreshInserts() []FreshInsert {
 }
 
 // InsertFreshStaged runs the fresh-load insert program inside tx.
-func InsertFreshStaged(ctx context.Context, tx pgx.Tx) (map[string]int64, error) {
+func InsertFreshStaged(ctx context.Context, tx pgx.Tx, hasher PhoneHasher, sanitizeDesc func(string) string) (map[string]int64, error) {
+	if hasher == nil {
+		return nil, fmt.Errorf("insert fresh: phone hasher required")
+	}
 	out := map[string]int64{}
 	for _, st := range FreshInserts() {
 		tag, err := tx.Exec(ctx, st.SQL)
@@ -289,6 +287,78 @@ func InsertFreshStaged(ctx context.Context, tx pgx.Tx) (map[string]int64, error)
 			return nil, fmt.Errorf("insert %s: %w", st.Name, err)
 		}
 		out[st.Name] = tag.RowsAffected()
+		if st.Name == "rewards" && sanitizeDesc != nil {
+			// SEC-006: descriptions loaded from staging are sanitized before
+			// they rest in the live table, same boundary as API writes.
+			rewardRows, err := tx.Query(ctx, `select id, coalesce(description,'') from rewards where description is not null and description <> ''`)
+			if err != nil {
+				return nil, fmt.Errorf("insert rewards sanitize read: %w", err)
+			}
+			type stagedReward struct {
+				id          int64
+				description string
+			}
+			var pendingRewards []stagedReward
+			for rewardRows.Next() {
+				var sr stagedReward
+				if err := rewardRows.Scan(&sr.id, &sr.description); err != nil {
+					rewardRows.Close()
+					return nil, fmt.Errorf("insert rewards sanitize scan: %w", err)
+				}
+				pendingRewards = append(pendingRewards, sr)
+			}
+			rewardRows.Close()
+			if err := rewardRows.Err(); err != nil {
+				return nil, fmt.Errorf("insert rewards sanitize read: %w", err)
+			}
+			for _, sr := range pendingRewards {
+				if cleaned := sanitizeDesc(sr.description); cleaned != sr.description {
+					if _, err := tx.Exec(ctx, `update rewards set description = $2 where id = $1`, sr.id, cleaned); err != nil {
+						return nil, fmt.Errorf("insert rewards sanitize %d: %w", sr.id, err)
+					}
+				}
+			}
+		}
+		if st.Name == "students" {
+			// SEC-002: staged plaintext becomes hash+enc on the live rows;
+			// the insert above deliberately carried no phone columns.
+			rows, err := tx.Query(ctx, `select id, coalesce(phone,''), coalesce(parent_phone,'') from mig.stg_students`)
+			if err != nil {
+				return nil, fmt.Errorf("insert students phones read: %w", err)
+			}
+			type stagedPhone struct{ id, phone, parent string }
+			var pending []stagedPhone
+			for rows.Next() {
+				var sp stagedPhone
+				if err := rows.Scan(&sp.id, &sp.phone, &sp.parent); err != nil {
+					rows.Close()
+					return nil, fmt.Errorf("insert students phones scan: %w", err)
+				}
+				pending = append(pending, sp)
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return nil, fmt.Errorf("insert students phones read: %w", err)
+			}
+			for _, sp := range pending {
+				phoneHash, phoneEnc, parentHash, parentEnc := "", "", "", ""
+				if sp.phone != "" {
+					phoneHash = hasher.Hash(sp.phone)
+					if phoneEnc, err = hasher.Encrypt(sp.phone); err != nil {
+						return nil, fmt.Errorf("insert students encrypt: %w", err)
+					}
+				}
+				if sp.parent != "" {
+					parentHash = hasher.Hash(sp.parent)
+					if parentEnc, err = hasher.Encrypt(sp.parent); err != nil {
+						return nil, fmt.Errorf("insert students encrypt parent: %w", err)
+					}
+				}
+				if _, err := tx.Exec(ctx, `update students set phone_hash = nullif($2,''), parent_phone_hash = nullif($3,''), phone_enc = nullif($4,''), parent_phone_enc = nullif($5,'') where id = $1`, sp.id, phoneHash, parentHash, phoneEnc, parentEnc); err != nil {
+					return nil, fmt.Errorf("insert students phones %s: %w", sp.id, err)
+				}
+			}
+		}
 	}
 	return out, nil
 }

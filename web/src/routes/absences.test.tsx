@@ -129,3 +129,10 @@ describe('Absences note dialog', () => {
     expect(screen.getByRole('link', { name: /Back to courses/ })).toHaveAttribute('href', '/courses')
   })
 })
+
+it('hides ledger actions for attendance-only staff', async () => {
+  stubFetch(path=>({status:200,body:path==='/auth/me'?{permissions:['class_attendance']}:REPORT}))
+  renderAbsences()
+  expect(await screen.findByText('Ada Srisai')).toBeVisible()
+  expect(screen.queryByText('Ledger')).toBeNull()
+})

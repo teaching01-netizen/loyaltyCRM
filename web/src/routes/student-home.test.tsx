@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react'
+import { fireEvent, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { stubFetch, problem } from '../test/fetch-stub'
 import { mountPocket } from '../test/mount-pocket'
@@ -135,7 +135,7 @@ function renderHome() {
 }
 
 describe('StudentHome next-up ring', () => {
-  it('marks the live class as the one teal-ringed next cell, with no in-list Scan', async () => {
+  it('marks the live class as the one teal-ringed next cell, with a class-specific scan', async () => {
     stubFetch((path, method) => {
       if (method === 'GET' && path === '/student/me') return { status: 200, body: homeBody(false) }
       return problem(404, 'not stubbed')
@@ -146,9 +146,10 @@ describe('StudentHome next-up ring', () => {
     expect(liveCell).not.toBeNull()
     expect(liveCell).toHaveClass('border-tealdeep')
     expect(liveCell).toHaveTextContent('1')
-    // Scanning lives in the frame top bar (not mounted in this harness)
-    // and on the course page — never as a second state on Home.
-    expect(screen.queryByRole('button', { name: /Scan to check in/ })).toBeNull()
+    expect(screen.getByRole('button', { name: /Scan to check in/ })).toBeVisible()
+    expect(screen.getByText('Live')).toBeVisible()
+    expect(screen.getByText(/✕ missed/)).toBeVisible()
+    expect(screen.getByText('Pin')).toBeVisible()
   })
 
   it('shows a plain sequence label when nothing is live', async () => {
@@ -197,7 +198,7 @@ describe('StudentHome one-list layout', () => {
     expect(screen.getByRole('link', { name: /View details for English/ })).toHaveAttribute('href', '/student/courses/2')
   })
 
-  it('marks each live course\'s current cell with the one teal ring and no in-list Scan', async () => {
+  it('marks each live course\'s current cell with the one teal ring and its own Scan', async () => {
     const rows = [
       cls({ session_id: 201, session_name: 'ห้องเอ', course_id: 1, course_name: 'Science', status: 'live', starts_at: at(0, 10) }),
       cls({ session_id: 202, session_name: 'ห้องบี', course_id: 2, course_name: 'English', status: 'live', starts_at: at(0, 10), points: 20 }),
@@ -215,14 +216,14 @@ describe('StudentHome one-list layout', () => {
     })
     const { container } = renderHome()
     await screen.findByRole('heading', { name: 'Your classes' })
-    expect(screen.queryByRole('button', { name: /Scan to check in/ })).toBeNull()
+    expect(screen.getAllByRole('button', { name: /Scan to check in/ })).toHaveLength(2)
     expect(container.querySelectorAll('[data-attendance-dot="live"]').length).toBe(2)
     for (const cell of container.querySelectorAll('[data-attendance-dot="live"]')) {
       expect(cell).toHaveClass('border-tealdeep')
     }
   })
 
-  it('renders numbered attendance cells a student can read without a legend', async () => {
+  it('renders numbered attendance cells a student can read with a legend', async () => {
     const row = cls({ session_id: 401, session_name: 'เช้านี้', starts_at: at(0, 10), status: 'live' })
     stubFetch((path, method) => {
       if (method === 'GET' && path === '/student/me')
@@ -330,10 +331,11 @@ describe('StudentHome points card', () => {
       { reward_id: 9, name: 'Movie ticket', points: 280, redeemed: false, insufficient_point: true },
     ])
     renderHome()
-    const card = await screen.findByRole('link', { name: /240 points\. 4 classes to Movie ticket\. View rewards\./ })
+    const card = await screen.findByRole('link', { name: /240 points\. 4 more classes to Movie ticket\. View rewards\./ })
     expect(card).toHaveAttribute('href', '/student/rewards')
+    expect(card).not.toHaveTextContent('Student Pass')
     expect(screen.getByRole('progressbar', { name: 'Movie ticket' })).toBeInTheDocument()
-    expect(card.textContent).toContain('4 classes to Movie ticket')
+    expect(card.textContent).toContain('4 more classes to Movie ticket')
   })
 
   it('announces redeemable rewards instead of distance', async () => {
@@ -349,12 +351,66 @@ describe('StudentHome points card', () => {
     expect(screen.queryByRole('progressbar', { name: 'Movie ticket' })).toBeNull()
   })
 
-  it('tells a zero-balance student what the first class earns', async () => {
+  it('shows distance even at zero balance', async () => {
     stubCatalogue(0, 10, [
       { reward_id: 1, name: 'Coffee voucher', points: 150, redeemed: false, insufficient_point: true },
     ])
     renderHome()
-    const card = await screen.findByRole('link', { name: /0 points\. First class earns 10 points\. View rewards\./ })
-    expect(card.textContent).toContain('First class earns 10 points')
+    const card = await screen.findByRole('link', { name: /0 points\. 150 more points to Coffee voucher\. View rewards\./ })
+    expect(card.textContent).toContain('150 more points to Coffee voucher')
+  })
+})
+describe('StudentHome search and pins', () => {
+  function setup(count = 4) {
+    const courses = [...multiCourses(), summary({
+      course_id: 4, course_name: 'ACT Science', teacher_name: 'Pi Johm',
+      starts_on: '2026-08-01', ends_on: '2026-09-30',
+    })].slice(0, count)
+    const body = multiBody([], courses)
+    stubFetch(path => path === '/student/me' ? { status: 200, body } : problem(404, 'not stubbed'))
+    return body
+  }
+
+  it('keeps short lists free of search controls', async () => {
+    setup(3)
+    renderHome()
+    await screen.findByRole('button', { name: 'Pin Maths' })
+    expect(screen.queryByRole('searchbox')).toBeNull()
+  })
+
+  it('filters by combined course, teacher and cycle terms and clears without losing focus', async () => {
+    setup()
+    renderHome()
+    const input = await screen.findByRole('searchbox')
+    fireEvent.change(input, { target: { value: 'ACT johm AUG–Sep 2026' } })
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    expect(screen.getByRole('link', { name: 'View details for ACT Science' })).toBeVisible()
+    fireEvent.change(input, { target: { value: 'Johm December' } })
+    expect(screen.getByText(/No matching classes/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+    expect(input).toHaveFocus()
+    expect(screen.getAllByRole('link', { name: /View details for/ })).toHaveLength(4)
+  })
+
+  it('moves pins first, persists for the same student and keeps accounts separate', async () => {
+    const body = setup()
+    body.student.student_id = 'pin-test'
+    const first = renderHome()
+    fireEvent.click(await screen.findByRole('button', { name: 'Pin Science' }))
+    expect(screen.getAllByRole('listitem')[0]).toHaveTextContent(/^Science/)
+    first.unmount()
+    const second = renderHome()
+    const pin = await screen.findByRole('button', { name: 'Pin Science' })
+    expect(pin).toHaveAttribute('aria-pressed', 'true')
+    second.unmount()
+    body.student.student_id = 'pin-other'
+    const third = renderHome()
+    expect(await screen.findByRole('button', { name: 'Pin Science' })).toHaveAttribute('aria-pressed', 'false')
+    third.unmount()
+    body.student.student_id = 'pin-test'
+    renderHome()
+    fireEvent.click(await screen.findByRole('button', { name: 'Pin Science' }))
+    expect(screen.getAllByRole('listitem')[0]).toHaveTextContent(/^ACT Science/)
+    localStorage.removeItem('warwick.coursePins.pin-test')
   })
 })

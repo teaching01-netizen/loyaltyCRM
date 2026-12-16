@@ -1,9 +1,12 @@
-import { useState } from 'react'
+import '../styles/student-entry.css'
+import { lazy, Suspense, useState } from 'react'
 import { Navigate, Link, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { meQuery } from '../shared/api/ops/session'
-import { QrScanner } from '../shared/ui/qr-scanner'
-import { LandingSpot, QrIcon, Skeleton, StudentShell, WarwickLogo } from '../shared/ui/student'
+import { isStudent401 } from '../shared/api/keys'
+import { meQuery, useStudentEntry } from '../shared/api/ops/session'
+import { LandingSpot, PrimaryButton, QrIcon, Skeleton, StudentShell, WarwickLogo } from '../shared/ui/student'
+
+const QrScanner = lazy(() => import('../shared/ui/qr-scanner').then(m => ({ default: m.QrScanner })))
 
 // The front door. A student standing in a corridor with a phone is the person
 // this product is for, so the front door is theirs and it says one thing: scan
@@ -13,13 +16,17 @@ import { LandingSpot, QrIcon, Skeleton, StudentShell, WarwickLogo } from '../sha
 // bottom, because a teacher knows they are a teacher and a student should not
 // read the word "staff" before they know where to go.
 export function LandingRoute() {
-  const me = useQuery({ ...meQuery, retry: false })
+  const me = useQuery({ ...meQuery, retry: false, networkMode: 'always' })
+  const student = useStudentEntry(!me.data)
   const navigate = useNavigate()
   const [scanning, setScanning] = useState(false)
 
-  if (me.isPending) {
+  if (me.data) return <Navigate to="/courses" replace />
+
+  if (me.isPending || student.isPending || student.isFetching) {
     return (
       <StudentShell>
+        <p role="status">Checking sign-in…</p>
         <Skeleton className="mt-8 h-7 w-48" />
         <Skeleton className="mt-3 h-5 w-64" />
         <Skeleton className="mt-10 h-pocket-control w-full rounded-xl" />
@@ -27,63 +34,51 @@ export function LandingRoute() {
     )
   }
 
-  if (me.data) {
-    return <Navigate to="/courses" replace />
-  }
+  if (student.isSuccess) return <Navigate to="/student" replace />
 
   return (
-    <StudentShell>
-      <div className="flex-1">
-        <div className="rounded-3xl bg-rail px-6 py-8">
-          <WarwickLogo className="h-12 w-auto [filter:brightness(0)_invert(1)]" />
-          <h1 className="mt-8 text-2xl font-semibold leading-snug tracking-tight text-surface">
-            Check in to today's class
-          </h1>
-          <p className="mt-3 text-md leading-relaxed text-surface/80">
-            Scan the code your teacher has open in class to check in
-          </p>
-        </div>
+    <StudentShell entry>
+      <header className="entry-header">
+        <WarwickLogo className="h-9 w-auto" />
+      </header>
 
-        <div className="mt-8 flex justify-center">
-          <LandingSpot className="h-36 w-auto" />
+      <div className="entry-content">
+        <LandingSpot />
+        <div className="entry-actions">
+          <h1>Class check-in</h1>
+          <p>Scan your teacher’s QR code to check in. No sign-in needed.</p>
+          <PrimaryButton type="button" onClick={() => setScanning(true)}>
+            <QrIcon />
+            Scan a QR code
+          </PrimaryButton>
+          {student.isError && !isStudent401(student.error) && (
+            <p role="alert">Couldn’t check student sign-in. <button className="min-h-touch text-tealdeep" onClick={() => void student.refetch()}>Try again</button></p>
+          )}
+          <Link to="/student/login" className="student-secondary">Student sign in</Link>
         </div>
+      </div>
 
-        <button
-          type="button"
-          onClick={() => setScanning(true)}
-          className="mt-8 flex h-pocket-control w-full items-center justify-center gap-2 rounded-xl bg-tealdeep text-base font-medium text-surface shadow-control transition-[background-color,transform,opacity] duration-140 hover:bg-tealdark active:scale-[0.98]"
-        >
-          <QrIcon />
-          <span>Scan a QR code</span>
-        </button>
-        <Link
-          to="/student/login"
-          className="mt-3 flex h-pocket-control items-center justify-center rounded-xl border border-line bg-surface text-base font-medium text-ink transition-colors duration-140 hover:border-muted"
-        >
-          Have a student number? Sign in
+      <footer className="entry-footer">
+        <Link to="/login">
+          Staff sign in
+          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M4 12l8-8M4 4h8v8"/>
+          </svg>
         </Link>
-        <p className="mt-5 text-center text-base leading-relaxed text-secondary">
-          No code? Ask your teacher — every class has its own code
-        </p>
-      </div>
+      </footer>
 
-      <div className="mt-10 border-t border-line pt-5">
-        <p className="text-center text-sub text-secondary">
-          <span>Teachers and staff</span> ·{' '}
-          <Link to="/login" className="font-medium text-secondary underline-offset-4 transition-colors hover:text-ink hover:underline">
-            <span>Sign in</span>
-          </Link>
-        </p>
-      </div>
-
-      <QrScanner
-        open={scanning}
-        onClose={() => setScanning(false)}
-        onScanned={(token) => {
-          setScanning(false)
-          navigate('/checkin/' + encodeURIComponent(token))
-        }}
-      />
+      {scanning && (
+        <Suspense fallback={<p role="status">Opening scanner…</p>}>
+          <QrScanner
+            open
+            onClose={() => setScanning(false)}
+            onScanned={(token) => {
+              setScanning(false)
+              navigate('/checkin/' + encodeURIComponent(token))
+            }}
+          />
+        </Suspense>
+      )}
     </StudentShell>
   )
 }

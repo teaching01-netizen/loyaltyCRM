@@ -22,7 +22,9 @@ func TestStaffProbeExportQueueOverflow(t *testing.T) {
 
 	var studentID uuid.UUID
 	wcode := fmt.Sprintf("W%06d", uuid.New().ID()%1000000)
-	if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone) values ($1, 'Export', 'Kid', '0812345678') returning id`, wcode).Scan(&studentID); err != nil {
+	ph0812 := service.TestPhoneCrypto().Hash("0812345678")
+	pe0812, _ := service.TestPhoneCrypto().Encrypt("0812345678")
+	if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone_hash, phone_enc) values ($1, 'Export', 'Kid', $2, $3) returning id`, wcode, ph0812, pe0812).Scan(&studentID); err != nil {
 		t.Fatal(err)
 	}
 	var rewardID int64

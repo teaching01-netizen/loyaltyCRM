@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
@@ -123,12 +125,44 @@ func Templates(kind string) (string, [][]string, bool) {
 	return "", nil, false
 }
 
-type sheet struct {
-	header map[string]int
-	rows   [][]string // data rows only; sheet row number is index+2
+type ImportKind string
+
+const (
+	SheetStudents       ImportKind = "Students"
+	SheetCampaigns      ImportKind = "Campaigns"
+	SheetCourses        ImportKind = "Courses"
+	SheetEnrollments    ImportKind = "Enrollments"
+	SheetCampaignAwards ImportKind = "CampaignAwards"
+)
+
+var requiredColumns = map[ImportKind][]string{
+	SheetStudents:       {"wcode", "first_name", "last_name"},
+	SheetCampaigns:      {"code", "name", "kind", "points"},
+	SheetCourses:        {"name", "starts_on", "ends_on"},
+	SheetEnrollments:    {"wcode"},
+	SheetCampaignAwards: {"wcode"},
 }
 
-func parseSheet(data []byte, required []string) (sheet, error) {
+// PreviewImport uses the same structural checks as apply, without starting a batch.
+func PreviewImport(data []byte, kind ImportKind) ([][]string, error) {
+	sh, err := parseSheet(data, kind)
+	if err != nil {
+		return nil, err
+	}
+	return append([][]string{sh.columns}, sh.rows...), nil
+}
+
+type sheet struct {
+	columns []string
+	header  map[string]int
+	rows    [][]string // data rows only; sheet row number is index+2
+}
+
+func parseSheet(data []byte, kind ImportKind) (sheet, error) {
+	required, ok := requiredColumns[kind]
+	if !ok {
+		return sheet{}, errs.FieldValidation("file", "Unknown import template.")
+	}
 	all, err := xlsx.Read(data)
 	if err != nil {
 		return sheet{}, errs.FieldValidation("file", "That file is not a readable spreadsheet. Use the template.")
@@ -163,7 +197,7 @@ func parseSheet(data []byte, required []string) (sheet, error) {
 		return sheet{}, errs.FieldValidation("file",
 			"That file has more than "+strconv.Itoa(MaxImportRows)+" rows. Split it into smaller imports.")
 	}
-	return sheet{header: header, rows: body}, nil
+	return sheet{columns: all[0], header: header, rows: body}, nil
 }
 
 func isBlankRow(row []string) bool {
@@ -201,14 +235,28 @@ func detachedCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 // startBatch opens the batch record BEFORE the first row is written. The
 // previous shape recorded the batch only at the end, so an interrupted
 // import left committed rows with no evidence they were ever imported.
-func (imp *Importer) startBatch(ctx context.Context, kind, filename string, total int, actor domain.User) (int64, error) {
+func (imp *Importer) startBatch(ctx context.Context, kind, filename string, total int, actor domain.User) (int64, ImportResult, error) {
 	dctx, cancel := detachedCtx(ctx)
 	defer cancel()
+	var prior ImportResult
 	id, err := imp.imports.Start(dctx, imp.db, kind, filename, total, &actor.ID)
-	if err != nil {
-		return 0, errs.Internal(err)
+	if store.IsUniqueViolation(err, "import_batches_operation") {
+		raw, lookupErr := store.ImportReceipt(dctx, imp.db, actor.ID, kind, ActImport)
+		if lookupErr != nil {
+			return 0, prior, errs.Internal(lookupErr)
+		}
+		if len(raw) == 0 {
+			return 0, prior, errs.Conflict("This import already started. Check the imported records before uploading another file.")
+		}
+		if err := json.Unmarshal(raw, &prior); err != nil {
+			return 0, ImportResult{}, errs.Internal(err)
+		}
+		return 0, prior, nil
 	}
-	return id, nil
+	if err != nil {
+		return 0, prior, errs.Internal(err)
+	}
+	return id, prior, nil
 }
 
 // importBreakdown is an enrolment import's truthful award partition
@@ -293,13 +341,13 @@ func fail(failures []store.ImportFailure, row int, err error) []store.ImportFail
 // ImportStudents creates students from wcode, first_name, last_name and the
 // optional nickname, school, phone, parent_phone, avatar_url columns.
 func (imp *Importer) ImportStudents(ctx context.Context, data []byte, filename string, actor domain.User) (ImportResult, error) {
-	sh, err := parseSheet(data, []string{"wcode", "first_name", "last_name"})
+	sh, err := parseSheet(data, SheetStudents)
 	if err != nil {
 		return ImportResult{}, err
 	}
-	batchID, err := imp.startBatch(ctx, "students", filename, len(sh.rows), actor)
-	if err != nil {
-		return ImportResult{}, err
+	batchID, prior, err := imp.startBatch(ctx, "students", filename, len(sh.rows), actor)
+	if err != nil || batchID == 0 {
+		return prior, err
 	}
 	var failures []store.ImportFailure
 	succeeded := 0
@@ -330,13 +378,13 @@ func (imp *Importer) ImportStudents(ctx context.Context, data []byte, filename s
 // ImportCampaigns creates point rules from code, name, kind, points and the
 // optional limit_per_student and is_active columns.
 func (imp *Importer) ImportCampaigns(ctx context.Context, data []byte, filename string, actor domain.User) (ImportResult, error) {
-	sh, err := parseSheet(data, []string{"code", "name", "kind", "points"})
+	sh, err := parseSheet(data, SheetCampaigns)
 	if err != nil {
 		return ImportResult{}, err
 	}
-	batchID, err := imp.startBatch(ctx, "campaign", filename, len(sh.rows), actor)
-	if err != nil {
-		return ImportResult{}, err
+	batchID, prior, err := imp.startBatch(ctx, "campaign", filename, len(sh.rows), actor)
+	if err != nil || batchID == 0 {
+		return prior, err
 	}
 	var failures []store.ImportFailure
 	succeeded := 0
@@ -388,7 +436,7 @@ func (imp *Importer) ImportCampaigns(ctx context.Context, data []byte, filename 
 // records (teacher_email, *_campaign_code) so a row can never invent a
 // teacher or point rule by typo — it fails with the row instead.
 func (imp *Importer) ImportCourses(ctx context.Context, data []byte, filename string, actor domain.User) (ImportResult, error) {
-	sh, err := parseSheet(data, []string{"name", "starts_on", "ends_on"})
+	sh, err := parseSheet(data, SheetCourses)
 	if err != nil {
 		return ImportResult{}, err
 	}
@@ -411,9 +459,9 @@ func (imp *Importer) ImportCourses(ctx context.Context, data []byte, filename st
 		}
 	}
 
-	batchID, err := imp.startBatch(ctx, "courses", filename, len(sh.rows), actor)
-	if err != nil {
-		return ImportResult{}, err
+	batchID, prior, err := imp.startBatch(ctx, "courses", filename, len(sh.rows), actor)
+	if err != nil || batchID == 0 {
+		return prior, err
 	}
 	var failures []store.ImportFailure
 	succeeded := 0
@@ -496,13 +544,13 @@ func (imp *Importer) ImportCourses(ctx context.Context, data []byte, filename st
 // chunks the enrol service accepts. Enrolment-campaign awards ride along
 // through Admin.Enroll.
 func (imp *Importer) ImportEnrollments(ctx context.Context, courseID int64, data []byte, filename string, actor domain.User) (ImportResult, error) {
-	sh, err := parseSheet(data, []string{"wcode"})
+	sh, err := parseSheet(data, SheetEnrollments)
 	if err != nil {
 		return ImportResult{}, err
 	}
-	batchID, err := imp.startBatch(ctx, "enrollments", filename, len(sh.rows), actor)
-	if err != nil {
-		return ImportResult{}, err
+	batchID, prior, err := imp.startBatch(ctx, "enrollments", filename, len(sh.rows), actor)
+	if err != nil || batchID == 0 {
+		return prior, err
 	}
 	type pending struct {
 		rowNo int
@@ -606,14 +654,23 @@ func (imp *Importer) ImportEnrollments(ctx context.Context, courseID int64, data
 
 // ImportCampaignAwards gives one campaign's points to the W-codes in the
 // file, one ledger write per student, recording refusals per row.
+type campaignImportKey struct{}
+
+func WithCampaignImportID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, campaignImportKey{}, id)
+}
 func (imp *Importer) ImportCampaignAwards(ctx context.Context, campaignID int64, data []byte, filename string, actor domain.User) (ImportResult, error) {
-	sh, err := parseSheet(data, []string{"wcode"})
+	sh, err := parseSheet(data, SheetCampaignAwards)
 	if err != nil {
 		return ImportResult{}, err
 	}
-	batchID, err := imp.startBatch(ctx, "campaign_awards", filename, len(sh.rows), actor)
-	if err != nil {
-		return ImportResult{}, err
+	nonce, _ := ctx.Value(campaignImportKey{}).(string)
+	digest := sha256.Sum256(data)
+	op := uuid.NewSHA1(actor.ID, append([]byte(strconv.FormatInt(campaignID, 10)+":"+nonce+":"), digest[:]...))
+	seen := map[uuid.UUID]bool{}
+	batchID, prior, err := imp.startBatch(ctx, "campaign_awards", filename, len(sh.rows), actor)
+	if err != nil || batchID == 0 {
+		return prior, err
 	}
 	var failures []store.ImportFailure
 	succeeded := 0
@@ -631,7 +688,12 @@ func (imp *Importer) ImportCampaignAwards(ctx context.Context, campaignID int64,
 			}
 			continue
 		}
-		if _, err := imp.ledger.AwardCampaign(ctx, campaignID, student.ID, actor); err != nil {
+		if seen[student.ID] {
+			failures = fail(failures, i+2, errs.Validation("Duplicate student in this file."))
+			continue
+		}
+		seen[student.ID] = true
+		if _, _, err := imp.ledger.awardCampaign(ctx, campaignID, student.ID, actor, nil, op); err != nil {
 			failures = fail(failures, i+2, err)
 			continue
 		}

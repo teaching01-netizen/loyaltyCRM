@@ -43,17 +43,20 @@ func TestStudentMutationRequiresCSRFToken(t *testing.T) {
 	srv := &Server{
 		Config:     &config.Config{Env: "dev"},
 		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Capability: &fakeCapability{student: student},
+		Capability: &fakeCapability{student: student, kind: store.SessionLogin},
 		Ledger:     &fakeLedgerWriter{redeemErr: errs.NotFound("reward")},
 		Started:    time.Now(),
 	}
 	router := srv.Router()
 
-	do := func(csrf string) *httptest.ResponseRecorder {
+	do := func(csrf string, expected ...string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/student/redeem",
 			strings.NewReader(`{"reward_id": 424242}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.AddCookie(&http.Cookie{Name: studentCookie, Value: token})
+		if len(expected) > 0 {
+			req.Header.Set("X-Expected-Student", expected[0])
+		}
 		if csrf != "" {
 			req.Header.Set("X-CSRF-Token", csrf)
 		}
@@ -84,11 +87,36 @@ func TestStudentMutationRequiresCSRFToken(t *testing.T) {
 
 	// With the derived header the request passes the middleware and reaches
 	// the handler, which then refuses the unknown reward on its merits.
-	rec = do(wantCSRF)
+	if mismatch := do(wantCSRF, uuid.NewString()); mismatch.Code != http.StatusConflict {
+		t.Fatalf("account switch returned %d", mismatch.Code)
+	}
+	rec = do(wantCSRF, student.ID.String())
 	if rec.Code == http.StatusForbidden {
 		t.Fatalf("mutation with CSRF header still forbidden: %s", rec.Body.String())
 	}
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("mutation with CSRF header: got status %d, want 404 from handler (body %s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestScanSessionCannotReadHistoryOrSpend(t *testing.T) {
+	srv := &Server{
+		Config: &config.Config{Env: "dev"}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Capability: &fakeCapability{kind: store.SessionScan}, Started: time.Now(),
+	}
+	router := srv.Router()
+	for _, test := range []struct{ method, path string }{
+		{"GET", "/student/me"}, {"GET", "/student/bag"}, {"GET", "/student/courses/1"},
+		{"POST", "/student/redeem"}, {"DELETE", "/student/redemptions/1"},
+		{"POST", "/checkin/token/redeem"}, {"DELETE", "/checkin/token/redemptions/1"},
+	} {
+		req := httptest.NewRequest(test.method, "/api/v1"+test.path, nil)
+		req.AddCookie(&http.Cookie{Name: studentCookie, Value: "scan-only"})
+		req.Header.Set("X-CSRF-Token", service.StudentCSRFToken(store.HashToken("scan-only")))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s: want 401, got %d", test.method, test.path, rec.Code)
+		}
 	}
 }

@@ -258,7 +258,7 @@ func TestStaffProbeEnrollmentImportBreakdown(t *testing.T) {
 	fx := newParityFixture(t, pool)
 	db := store.New(pool)
 	ledger := testLedger(db, nil)
-	admin := NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), ledger)
+	admin := NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), ledger, TestPhoneCrypto())
 	imp := NewImporter(db, db.Students(), db.Imports(), admin, ledger)
 	ctx := context.Background()
 
@@ -278,7 +278,9 @@ func TestStaffProbeEnrollmentImportBreakdown(t *testing.T) {
 
 	wcode2 := nextWCode(t, pool)
 	var student2 uuid.UUID
-	if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone) values ($1, 'Second', 'Kid', '0812345678') returning id`, wcode2).Scan(&student2); err != nil {
+	ph0812 := TestPhoneCrypto().Hash("0812345678")
+	pe0812, _ := TestPhoneCrypto().Encrypt("0812345678")
+	if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone_hash, phone_enc) values ($1, 'Second', 'Kid', $2, $3) returning id`, wcode2, ph0812, pe0812).Scan(&student2); err != nil {
 		t.Fatal(err)
 	}
 
@@ -322,7 +324,9 @@ func TestStaffProbeEnrollmentImportBreakdown(t *testing.T) {
 	}
 	wcode3 := nextWCode(t, pool)
 	var student3 uuid.UUID
-	if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone) values ($1, 'Third', 'Kid', '0812345678') returning id`, wcode3).Scan(&student3); err != nil {
+	ph0812b := TestPhoneCrypto().Hash("0812345678")
+	pe0812b, _ := TestPhoneCrypto().Encrypt("0812345678")
+	if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone_hash, phone_enc) values ($1, 'Third', 'Kid', $2, $3) returning id`, wcode3, ph0812b, pe0812b).Scan(&student3); err != nil {
 		t.Fatal(err)
 	}
 	data2, err := xlsx.Write("Enrollments", [][]string{{"wcode"}, {wcode3}, {wcode3}})

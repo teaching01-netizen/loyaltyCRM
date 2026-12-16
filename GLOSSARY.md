@@ -21,11 +21,11 @@ _Avoid_: promotion, offer
 ### Points
 
 **Ledger entry**:
-One signed, append-only row moving a student's points, of an origin: class, scan, campaign, adjustment, spend, refund.
+One signed, append-only row moving a student's points, of an origin: class, campaign, adjustment, redemption. A scan that earns points is a `class` entry with no staff actor; a spend, a student cancellation and a staff rejection are `redemption` entries, and a reversal is linked to the entry it reverses.
 _Avoid_: transaction, balance edit
 
 **Correction**:
-A new ledger entry that reverses an earlier entry, linked to it. History is never rewritten. A Correction reverses Balance but does not reopen Eligibility: the corrected award still counts toward both caps.
+A new ledger entry that reverses an earlier entry, linked to it. History is never rewritten. A Correction reverses Balance but does not reopen Eligibility: the corrected award still counts toward both caps. A Correction always reverses the whole entry, at most once, and cannot itself be corrected.
 _Avoid_: undo-as-delete, edit
 
 **Balance**:

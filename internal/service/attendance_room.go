@@ -15,8 +15,22 @@ import (
 // and the rows the teacher reads.
 type Room struct{ deps }
 
+type checkInOriginKey struct{}
+type rotationExpectationKey struct{}
+
+// WithRotationExpiry binds a projector refresh to the displayed rotation.
+func WithRotationExpiry(ctx context.Context, expiry time.Time) context.Context {
+	return context.WithValue(ctx, rotationExpectationKey{}, expiry)
+}
+
+// WithCheckInOrigin supplies the student site for QR codes issued in this request.
+func WithCheckInOrigin(ctx context.Context, origin string) context.Context {
+	return context.WithValue(ctx, checkInOriginKey{}, origin)
+}
+
 // QRPayload is what the room screen draws.
 type QRPayload struct {
+	Paused             bool      `json:"paused,omitempty"`
 	Rotation           int16     `json:"rotation"`
 	SVG                string    `json:"svg"`
 	Token              string    `json:"token"`
@@ -42,6 +56,9 @@ type RoomView struct {
 // published only after commit -- a scan racing the open either lands
 // entirely before it or re-reads the new state after it.
 func (a *Room) Open(ctx context.Context, sessionID int64, actor domain.User) (RoomView, error) {
+	if !actor.Can(domain.PermClassAttendance) {
+		return RoomView{}, errs.Forbidden("You do not have access to this part of the system.")
+	}
 	publishLive := false
 	err := a.db.InTx(ctx, func(q store.Querier) error {
 		locked, err := a.attend.LockSession(ctx, q, sessionID)
@@ -54,6 +71,9 @@ func (a *Room) Open(ctx context.Context, sessionID int64, actor domain.User) (Ro
 		// An archived course cannot run a class. The design keeps archived
 		// courses visible in admin so they can be restored, but a retired
 		// course must not collect attendance.
+		if locked.Status == domain.StatusCancelled {
+			return errs.Conflict("A cancelled class cannot be opened.")
+		}
 		if !locked.CourseIsActive {
 			return errs.Conflict("That course is archived. Restore it before opening the room.")
 		}
@@ -63,7 +83,7 @@ func (a *Room) Open(ctx context.Context, sessionID int64, actor domain.User) (Ro
 			}
 			publishLive = true
 		}
-		if locked.Status == domain.StatusClosed || locked.Status == domain.StatusCancelled {
+		if locked.Status == domain.StatusClosed {
 			// A reopened class starts a fresh code cycle: bump the cycle
 			// generation atomically under the lock (finding 09) so every
 			// token from the old cycle -- same rotation, same second --
@@ -92,12 +112,24 @@ func (a *Room) Open(ctx context.Context, sessionID int64, actor domain.User) (Ro
 // scan in flight either committed whole before the close or refuses
 // against the closed state it re-reads.
 func (a *Room) Close(ctx context.Context, sessionID int64, actor domain.User) error {
+	if !actor.Can(domain.PermClassAttendance) {
+		return errs.Forbidden("You do not have access to this part of the system.")
+	}
 	err := a.db.InTx(ctx, func(q store.Querier) error {
-		if _, err := a.attend.LockSession(ctx, q, sessionID); err != nil {
+		locked, err := a.attend.LockSession(ctx, q, sessionID)
+		if err != nil {
 			if store.IsNotFound(err) {
 				return errs.NotFound("class")
 			}
 			return err
+		}
+		if locked.Status == domain.StatusCancelled {
+			return errs.Conflict("A cancelled class cannot be closed.")
+		}
+		if locked.QRPaused {
+			if err := store.SetQRPaused(ctx, q, sessionID, false); err != nil {
+				return err
+			}
 		}
 		return a.attend.SetSessionStatusQ(ctx, q, sessionID, domain.StatusClosed, actor.ID)
 	})
@@ -119,6 +151,9 @@ func (a *Room) Close(ctx context.Context, sessionID int64, actor domain.User) er
 // judged against a rotation that changed under it. The QR event publishes
 // only after commit.
 func (a *Room) Rotate(ctx context.Context, sessionID int64, actor domain.User) (QRPayload, error) {
+	if !actor.Can(domain.PermClassAttendance) {
+		return QRPayload{}, errs.Forbidden("You do not have access to this part of the system.")
+	}
 	var next int16
 	var generation int64
 	err := a.db.InTx(ctx, func(q store.Querier) error {
@@ -132,9 +167,21 @@ func (a *Room) Rotate(ctx context.Context, sessionID int64, actor domain.User) (
 		if locked.Status != domain.StatusLive {
 			return errs.SessionClosed()
 		}
+		if locked.QRPaused {
+			return errs.Conflict("QR check-in is paused. Resume it first.")
+		}
 		current, err := a.attend.CurrentRotationQ(ctx, q, sessionID)
 		if err != nil {
 			return err
+		}
+		if expiry, ok := ctx.Value(rotationExpectationKey{}).(time.Time); ok {
+			var matches bool
+			if err := q.QueryRow(ctx, `select exists(select 1 from qr_rotations where session_id=$1 and rotation=$2 and expires_at=$3)`, sessionID, current, expiry).Scan(&matches); err != nil {
+				return err
+			}
+			if !matches {
+				return errs.Conflict("The code changed. Refresh the room.")
+			}
 		}
 		candidate := current + 1
 		if int(candidate) >= a.rotations {
@@ -160,6 +207,9 @@ func (a *Room) Rotate(ctx context.Context, sessionID int64, actor domain.User) (
 // never a silent blank code. Delete + reissue run in one transaction under
 // the session row lock (finding 08); the QR event publishes after commit.
 func (a *Room) Restart(ctx context.Context, sessionID int64, actor domain.User) (QRPayload, error) {
+	if !actor.Can(domain.PermClassAttendance) {
+		return QRPayload{}, errs.Forbidden("You do not have access to this part of the system.")
+	}
 	var generation int64
 	err := a.db.InTx(ctx, func(q store.Querier) error {
 		locked, err := a.attend.LockSession(ctx, q, sessionID)
@@ -171,6 +221,11 @@ func (a *Room) Restart(ctx context.Context, sessionID int64, actor domain.User) 
 		}
 		if locked.Status != domain.StatusLive {
 			return errs.SessionClosed()
+		}
+		if locked.QRPaused {
+			if err := store.SetQRPaused(ctx, q, sessionID, false); err != nil {
+				return err
+			}
 		}
 		// Restart-with-rotation-reset starts a new cycle (finding 09):
 		// bump the generation under the lock so codes from the spent
@@ -194,6 +249,37 @@ func (a *Room) Restart(ctx context.Context, sessionID int64, actor domain.User) 
 	}
 	a.hub.Publish(sessionID, "qr", payload)
 	return payload, nil
+}
+
+// Pause ends the current cycle under the scan lock, leaving the class live.
+func (a *Room) Pause(ctx context.Context, sessionID int64, actor domain.User) error {
+	if !actor.Can(domain.PermClassAttendance) {
+		return errs.Forbidden("You do not have access to this part of the system.")
+	}
+	err := a.db.InTx(ctx, func(q store.Querier) error {
+		locked, err := a.attend.LockSession(ctx, q, sessionID)
+		if store.IsNotFound(err) {
+			return errs.NotFound("class")
+		}
+		if err != nil {
+			return err
+		}
+		if locked.Status != domain.StatusLive {
+			return errs.SessionClosed()
+		}
+		if locked.QRPaused {
+			return nil
+		}
+		if _, err = a.attend.BumpSessionGenerationQ(ctx, q, sessionID); err != nil {
+			return err
+		}
+		return store.SetQRPaused(ctx, q, sessionID, true)
+	})
+	if err != nil {
+		return errs.As(err)
+	}
+	a.hub.Publish(sessionID, "qr", QRPayload{Paused: true})
+	return nil
 }
 
 // State returns the session, its current code and the roster.
@@ -225,6 +311,9 @@ func (a *Room) State(ctx context.Context, sessionID int64) (RoomView, error) {
 		return RoomView{}, errs.Internal(err)
 	}
 
+	if rotation == store.PausedRotation {
+		return RoomView{Session: session, QR: QRPayload{Paused: true}, Roster: roster}, nil
+	}
 	payload, err := a.qrPayload(ctx, sessionID, rotation, generation)
 	if err != nil {
 		return RoomView{}, err
@@ -233,15 +322,23 @@ func (a *Room) State(ctx context.Context, sessionID int64) (RoomView, error) {
 	return RoomView{Session: session, QR: payload, Roster: roster}, nil
 }
 
-func (a *deps) currentRotation(ctx context.Context, sessionID int64) (int16, error) {
-	return a.attend.CurrentRotation(ctx, sessionID)
-}
-
 func (a *Room) qrPayload(ctx context.Context, sessionID int64, rotation int16, generation int64) (QRPayload, error) {
 	now := a.now()
+	if clock, ok := a.attend.(interface {
+		RotationExpiry(context.Context, int64, int16, int64) (time.Time, error)
+	}); ok {
+		expiry, err := clock.RotationExpiry(ctx, sessionID, rotation, generation)
+		if err != nil && !store.IsNotFound(err) {
+			return QRPayload{}, err
+		}
+		if err == nil {
+			now = expiry.Add(-a.qr.TTL())
+		}
+	}
 	token := a.qr.IssueWithGeneration(sessionID, generation, rotation, now)
 
-	svg, err := qr.RenderSVG(token, a.qrSize)
+	origin, _ := ctx.Value(checkInOriginKey{}).(string)
+	svg, err := qr.RenderSVG(origin+"/checkin/"+token, a.qrSize)
 	if err != nil {
 		return QRPayload{}, errs.Internal(err)
 	}
@@ -264,20 +361,18 @@ func (a *Room) qrPayload(ctx context.Context, sessionID int64, rotation int16, g
 
 // withEligibility fills each row's CanAward from the Eligibility module. The
 // roster query returns the two counts (campaign count scoped to this
-// Session) and the session carries the caps, so the stepper the room draws
-// and the award the service accepts are the same answer to the same question.
-// The roster asks the count-only question: one more point, amount 1. The
-// stepper is the manual door in every state, so it asks the manual
-// question; a closed class additionally requires the student to have
-// checked in before points can be added.
+// Session) and the session and student carry the rest of the facts — checked
+// in, active and unexpired — so the stepper the room draws and the award the
+// service accepts are the same answer to the same question. The stepper is
+// the manual door in every state, so it asks the manual question; the closed
+// class's checked-in requirement is the domain rule, not a second copy here.
 func (a *Room) withEligibility(session domain.Session, roster []domain.RosterEntry) []domain.RosterEntry {
+	now := a.now()
 	out := make([]domain.RosterEntry, 0, len(roster))
 	for _, e := range roster {
-		if session.Status == domain.StatusClosed {
-			e.CanAward = e.CheckedIn && a.eligibility.DecideManualClassAward(session, e.AwardedThisSession, e.AwardedFromCampaign, 1).Allowed
-		} else {
-			e.CanAward = a.eligibility.DecideManualClassAward(session, e.AwardedThisSession, e.AwardedFromCampaign, 1).Allowed
-		}
+		e.CanAward = a.eligibility.DecideManualClassAward(
+			session, e.AwardedThisSession, e.AwardedFromCampaign, 1,
+			e.CheckedIn, e.Student.BlockedAt(now)).Allowed
 		out = append(out, e)
 	}
 	return out

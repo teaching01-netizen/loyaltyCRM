@@ -164,11 +164,15 @@ func (f *fakeBulkLedgerDeps) IsEnrolledQ(context.Context, store.Querier, int64, 
 	return false, nil
 }
 
+func (f *fakeBulkLedgerDeps) StudentBlockedQ(context.Context, store.Querier, uuid.UUID) (bool, error) {
+	return false, nil
+}
+
 func (f *fakeBulkLedgerDeps) CheckIn(context.Context, store.Querier, int64, uuid.UUID, string, *int16, *uuid.UUID, *string) (int64, bool, error) {
 	return 0, false, nil
 }
 
-func (f *fakeBulkLedgerDeps) LockSession(context.Context, store.Querier, int64) (store.SessionLock, error) {
+func (f *fakeBulkLedgerDeps) ShareSession(context.Context, store.Querier, int64) (store.SessionLock, error) {
 	return store.SessionLock{Status: domain.StatusLive}, nil
 }
 

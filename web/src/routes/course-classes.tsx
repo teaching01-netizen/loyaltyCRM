@@ -1,5 +1,8 @@
+import { useListContext } from '../shared/use-filter'
+import { meQuery } from '../shared/api/ops/session'
 import { Link, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
+import { warmRoom } from '../app/attendance-intent'
 import { getCourse } from '../shared/api/ops/courses'
 import { qk } from '../shared/api/keys'
 import type { Session } from '../shared/api/types'
@@ -15,6 +18,8 @@ import { ChevronRight } from '../shared/ui/icons'
 // shortcut card, so a teacher who needs the room now does not hunt —
 // but the row tap itself never jumps rooms silently any more.
 export function CourseClassesRoute() {
+  const { source } = useListContext()
+  const allowed = useQuery(meQuery).data?.permissions.includes('class_attendance') ?? false
   const params = useParams()
   const courseId = Number(params.courseId)
   const valid = Number.isFinite(courseId) && courseId > 0
@@ -29,7 +34,7 @@ export function CourseClassesRoute() {
   if (!valid) {
     return (
       <section>
-        <BackLink to="/courses">Back to courses</BackLink>
+        <BackLink to={source ?? "/courses"}>Back to courses</BackLink>
         <p className="mt-4 text-base text-ink">That course address is not valid.</p>
       </section>
     )
@@ -38,10 +43,10 @@ export function CourseClassesRoute() {
   if (course.isPending || course.isError) {
     return (
       <section>
-        <BackLink to="/courses">Back to courses</BackLink>
+        <BackLink to={source ?? "/courses"}>Back to courses</BackLink>
         {queryGate(course, 'this course', {
           action: (
-            <BackLink to="/courses" className="ml-4">
+            <BackLink to={source ?? "/courses"} className="ml-4">
               Back to courses
             </BackLink>
           ),
@@ -55,11 +60,11 @@ export function CourseClassesRoute() {
   // class, the same rule the course list's Open room used.
   const live = detail.sessions.find((s) => s.status === 'live')
   const next = detail.sessions.find((s) => s.status === 'scheduled')
-  const featured = live ?? next
+  const featured = allowed ? live ?? next : undefined
 
   return (
     <section>
-      <BackLink to="/courses">Back to courses</BackLink>
+      <BackLink to={source ?? "/courses"}>Back to courses</BackLink>
 
       <h1 className="mt-3 text-xl">{detail.name}</h1>
       <p className="mt-1 text-sub text-secondary">
@@ -69,6 +74,7 @@ export function CourseClassesRoute() {
       </p>
       {detail.detail ? <p className="mt-2 text-base text-body">{detail.detail}</p> : null}
 
+      {!allowed && <p role="status">You can view classes. Opening a room requires Class attendance access.</p>}
       {featured ? (
         <div className="mt-6 flex max-w-[36rem] flex-wrap items-center gap-4 rounded-xl border border-line bg-surface p-5">
           <div className="min-w-0 flex-1">
@@ -78,8 +84,10 @@ export function CourseClassesRoute() {
             <p className="mt-0.5 truncate text-md font-medium text-ink">{featured.name}</p>
             <p className="mt-0.5 text-sub text-secondary">{sessionWhen(featured)}</p>
           </div>
-          <Link
+          <Link state={{staffList: source}}
             to={`/rooms/${featured.session_id}`}
+            onPointerEnter={warmRoom}
+            onFocus={warmRoom}
             className={buttonClass({ variant: 'primary', size: 'sm' })}
           >
             Open room
@@ -97,7 +105,7 @@ export function CourseClassesRoute() {
       ) : (
         <ul className="mt-4 border-t border-line">
           {detail.sessions.map((session) => (
-            <SessionListRow key={session.session_id} session={session} />
+            <SessionListRow allowed={allowed} key={session.session_id} session={session} />
           ))}
         </ul>
       )}
@@ -105,7 +113,8 @@ export function CourseClassesRoute() {
   )
 }
 
-function SessionListRow({ session }: { session: Session }) {
+function SessionListRow({ session, allowed }: { session: Session; allowed: boolean }) {
+  const { source } = useListContext()
   const cancelled = session.status === 'cancelled'
   const content = (
     <>
@@ -126,7 +135,7 @@ function SessionListRow({ session }: { session: Session }) {
         <span className="num text-ink">{session.checked_in}</span>/{session.enrolled} in
       </p>
 
-      {cancelled ? (
+      {!allowed ? <span className="md:hidden">{statusLabel(session)}</span> : cancelled ? (
         <span className="shrink-0 text-sub text-secondary">Cancelled</span>
       ) : (
         <span className="inline-flex shrink-0 items-center gap-2">
@@ -144,11 +153,13 @@ function SessionListRow({ session }: { session: Session }) {
 
   return (
     <li className="border-b border-line">
-      {cancelled ? (
+      {cancelled || !allowed ? (
         <div className="flex items-center gap-4 py-3">{content}</div>
       ) : (
-        <Link
+        <Link state={{staffList: source}}
           to={`/rooms/${session.session_id}`}
+          onPointerEnter={warmRoom}
+          onFocus={warmRoom}
           className="flex items-center gap-4 py-3 transition-[color,background-color,border-color,opacity,transform] hover:bg-subtle active:bg-subtle"
         >
           {content}

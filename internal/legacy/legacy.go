@@ -75,6 +75,7 @@ type Legacy struct {
 	db      *store.Store
 	imports *store.Imports
 	cfg     service.MigrationConfig
+	phones  *service.PhoneCrypto
 	// log is the injected job logger (composition root). It may be nil
 	// on struct literals that bypass New (tests, standalone transform);
 	// logger() then falls back to slog.Default().
@@ -94,7 +95,7 @@ type Legacy struct {
 
 // New builds a Legacy over db with the service MigrationConfig and the
 // job logger. A nil log uses slog.Default().
-func New(db *store.Store, cfg service.MigrationConfig, log *slog.Logger) *Legacy {
+func New(db *store.Store, cfg service.MigrationConfig, log *slog.Logger, phones *service.PhoneCrypto) *Legacy {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -102,9 +103,10 @@ func New(db *store.Store, cfg service.MigrationConfig, log *slog.Logger) *Legacy
 		db:         db,
 		imports:    db.Imports(),
 		cfg:        cfg,
+		phones:     phones,
 		log:        log,
 		now:        time.Now,
-		httpClient: &http.Client{Timeout: 120 * time.Second},
+		httpClient: &http.Client{Timeout: 120 * time.Second, CheckRedirect: SameHostRedirectPolicy},
 	}
 }
 

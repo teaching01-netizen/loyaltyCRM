@@ -1,12 +1,16 @@
 package httpapi
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"strconv"
 
+	"github.com/google/uuid"
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/service"
+	"github.com/warwick/checkin/internal/store"
 	"github.com/warwick/checkin/internal/xlsx"
 )
 
@@ -48,16 +52,59 @@ func (s *Server) handleTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Disposition", "attachment; filename="+filename)
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }
 
-func (s *Server) handleImportStudents(w http.ResponseWriter, r *http.Request) {
+func previewSheet(w http.ResponseWriter, r *http.Request, data []byte, kind service.ImportKind) bool {
+	if r.URL.Query().Get("preview") != "1" {
+		return false
+	}
+	rows, err := service.PreviewImport(data, kind)
+	if err != nil {
+		writeProblem(w, r, err)
+		return true
+	}
+	writePreview(w, data, rows)
+	return true
+}
+
+func writePreview(w http.ResponseWriter, data []byte, rows [][]string) {
+	w.Header().Set("Cache-Control", "no-store")
+	digest := sha256.Sum256(data)
+	writeJSON(w, http.StatusOK, map[string]any{"rows": rows, "digest": hex.EncodeToString(digest[:])})
+}
+
+func readImport(w http.ResponseWriter, r *http.Request, kind service.ImportKind) ([]byte, string, *http.Request, bool) {
 	data, filename, err := readUpload(w, r, 10<<20)
 	if err != nil {
 		writeProblem(w, r, err)
+		return nil, "", r, false
+	}
+	if previewSheet(w, r, data, kind) {
+		return nil, "", r, false
+	}
+	if raw := r.URL.Query().Get("operation_id"); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil || id == uuid.Nil {
+			writeProblem(w, r, errs.FieldValidation("operation_id", "Select the file again."))
+			return nil, "", r, false
+		}
+		// Bind the retry to the same workbook and enrolment target.
+		h := sha256.New()
+		h.Write([]byte(r.URL.Query().Get("course_id") + "\x00"))
+		h.Write(data)
+		r = r.WithContext(store.WithImportOperation(r.Context(), id, h.Sum(nil)))
+	}
+	return data, filename, r, true
+}
+
+func (s *Server) handleImportStudents(w http.ResponseWriter, r *http.Request) {
+	data, filename, r, ok := readImport(w, r, service.SheetStudents)
+	if !ok {
 		return
 	}
 	user, _ := UserFrom(r.Context())
@@ -70,9 +117,8 @@ func (s *Server) handleImportStudents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleImportCampaigns(w http.ResponseWriter, r *http.Request) {
-	data, filename, err := readUpload(w, r, 10<<20)
-	if err != nil {
-		writeProblem(w, r, err)
+	data, filename, r, ok := readImport(w, r, service.SheetCampaigns)
+	if !ok {
 		return
 	}
 	user, _ := UserFrom(r.Context())
@@ -85,9 +131,8 @@ func (s *Server) handleImportCampaigns(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleImportCourses(w http.ResponseWriter, r *http.Request) {
-	data, filename, err := readUpload(w, r, 10<<20)
-	if err != nil {
-		writeProblem(w, r, err)
+	data, filename, r, ok := readImport(w, r, service.SheetCourses)
+	if !ok {
 		return
 	}
 	user, _ := UserFrom(r.Context())
@@ -109,9 +154,8 @@ func (s *Server) handleImportEnrollments(w http.ResponseWriter, r *http.Request)
 		writeProblem(w, r, errs.FieldValidation("course_id", "Choose a course first."))
 		return
 	}
-	data, filename, err := readUpload(w, r, 10<<20)
-	if err != nil {
-		writeProblem(w, r, err)
+	data, filename, r, ok := readImport(w, r, service.SheetEnrollments)
+	if !ok {
 		return
 	}
 	user, _ := UserFrom(r.Context())
@@ -138,8 +182,12 @@ func (s *Server) handleImportCampaignAwards(w http.ResponseWriter, r *http.Reque
 		writeProblem(w, r, err)
 		return
 	}
+	if previewSheet(w, r, data, service.SheetCampaignAwards) {
+		return
+	}
+
 	user, _ := UserFrom(r.Context())
-	result, err := s.Importer.ImportCampaignAwards(r.Context(), *campaignID, data, filename, user)
+	result, err := s.Importer.ImportCampaignAwards(service.WithCampaignImportID(r.Context(), r.URL.Query().Get("operation_id")), *campaignID, data, filename, user)
 	if err != nil {
 		writeProblem(w, r, err)
 		return

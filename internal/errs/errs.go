@@ -21,6 +21,7 @@ const (
 	CodeLimitReached     Code = "LIMIT_REACHED"
 	CodeAlreadyAwarded   Code = "ALREADY_AWARDED"
 	CodeAlreadyChecked   Code = "ALREADY_CHECKED_IN"
+	CodeNotCheckedIn     Code = "NOT_CHECKED_IN"
 	CodeSessionClosed    Code = "SESSION_CLOSED"
 	CodeQRExpired        Code = "QR_EXPIRED"
 	CodeQRExhausted      Code = "QR_CYCLE_EXHAUSTED"
@@ -34,6 +35,9 @@ const (
 	CodeInternal         Code = "INTERNAL"
 	CodeUnavailable      Code = "SERVICE_UNAVAILABLE"
 	CodeMethodNotAllowed Code = "METHOD_NOT_ALLOWED"
+	// CodePasswordChangeRequired is the must-change restriction (SEC-004):
+	// the session is valid but may only change the password until it does.
+	CodePasswordChangeRequired Code = "PASSWORD_CHANGE_REQUIRED"
 )
 
 // Error carries everything a response needs, including the sentence the UI
@@ -107,6 +111,13 @@ func Forbidden(detail string) *Error {
 	return newError(CodeForbidden, http.StatusForbidden, "Not allowed", detail)
 }
 
+// PasswordChangeRequired refuses everything but the password change itself
+// while an initial credential is still in place.
+func PasswordChangeRequired() *Error {
+	return newError(CodePasswordChangeRequired, http.StatusForbidden, "Change your password",
+		"Change your password to continue.")
+}
+
 func NotFound(what string) *Error {
 	return newError(CodeNotFound, http.StatusNotFound, "Not found",
 		fmt.Sprintf("That %s no longer exists.", what))
@@ -169,6 +180,13 @@ func InvalidToken() *Error {
 func NotEnrolled() *Error {
 	return newError(CodeNotEnrolled, http.StatusForbidden, "Not enrolled",
 		"You are not enrolled in this class.")
+}
+
+// NotCheckedIn refuses a manual award after a class closed to a student who
+// never checked in: attendance is what the kept roster awards for.
+func NotCheckedIn() *Error {
+	return newError(CodeNotCheckedIn, http.StatusConflict, "Not checked in",
+		"Only students who checked in can be awarded after this class is closed.")
 }
 
 // Terminated refuses a student whose account was closed. Saying "not enrolled"

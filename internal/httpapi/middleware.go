@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/warwick/checkin/internal/config"
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/service"
@@ -19,11 +20,11 @@ import (
 type ctxKey string
 
 const (
-	ctxKeyRequestID ctxKey = "request_id"
-	ctxKeyUser      ctxKey = "user"
-	ctxKeyCSRF      ctxKey = "csrf"
-	ctxKeySessionID ctxKey = "session_id"
-	ctxKeyCause     ctxKey = "cause"
+	ctxKeyRequestID   ctxKey = "request_id"
+	ctxKeyUser        ctxKey = "user"
+	ctxKeyCSRF        ctxKey = "csrf"
+	ctxKeySessionID   ctxKey = "session_id"
+	ctxKeyCause       ctxKey = "cause"
 )
 
 // causeBox carries the error behind a response to the request logger. Without it
@@ -87,7 +88,7 @@ func requestLogger(log *slog.Logger) func(http.Handler) http.Handler {
 					// Log the route pattern, never the raw path: paths here
 					// can carry capability tokens (/checkin/{token}/...),
 					// and a panic line must not become a token leak.
-					pattern := r.URL.Path
+					pattern := "unmatched"
 					if rc := chi.RouteContext(r.Context()); rc != nil && rc.RoutePattern() != "" {
 						pattern = rc.RoutePattern()
 					}
@@ -98,7 +99,7 @@ func requestLogger(log *slog.Logger) func(http.Handler) http.Handler {
 				}
 
 				route := chi.RouteContext(r.Context())
-				pattern := r.URL.Path
+				pattern := "unmatched"
 				if route != nil && route.RoutePattern() != "" {
 					pattern = route.RoutePattern()
 				}
@@ -136,15 +137,27 @@ func requestLogger(log *slog.Logger) func(http.Handler) http.Handler {
 // requireSession resolves the cookie and refuses anything without one.
 func (s *Server) requireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cookie, err := r.Cookie(sessionCookie)
+		cookie, err := r.Cookie(cookieName(sessionCookie, s.Config.Env != "dev"))
 		if err != nil || cookie.Value == "" {
 			writeProblem(w, r, errs.Unauthenticated())
 			return
 		}
 
-		user, csrf, storedID, err := s.Auth.Authenticate(r.Context(), cookie.Value)
+		// Group middleware runs before the handler deadline, including for SSE.
+		authCtx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		user, csrf, storedID, err := s.Auth.Authenticate(authCtx, cookie.Value)
+		cancel()
 		if err != nil {
 			writeProblem(w, r, err)
+			return
+		}
+
+		// SEC-004: an initial credential grants only the password change
+		// (plus reading who is signed in and signing out). Everything else
+		// waits until the password is replaced, so an initial password can
+		// never operate the system indefinitely.
+		if user.MustChangePassword && !mustChangeAllowedPath(r.URL.Path) {
+			writeProblem(w, r, errs.PasswordChangeRequired())
 			return
 		}
 
@@ -155,7 +168,7 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 		// cookie is rewritten — this response rewrites it, so the next
 		// request (including after a plain page reload) sends the right one.
 		http.SetCookie(w, &http.Cookie{
-			Name:     csrfCookie,
+			Name:     cookieName(csrfCookie, s.Config.Env != "dev"),
 			Value:    csrf,
 			Path:     "/",
 			Secure:   s.Config.Env != "dev",
@@ -167,6 +180,17 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 		ctx = context.WithValue(ctx, ctxKeySessionID, storedID)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// mustChangeAllowedPath reports whether a must-change session may reach
+// this path: changing the password, confirming the session, or ending it.
+func mustChangeAllowedPath(path string) bool {
+	for _, suffix := range []string{"/auth/me", "/auth/logout", "/auth/password/change"} {
+		if strings.HasSuffix(path, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // requirePermission gates a route on one of the fixed permission flags.
@@ -231,8 +255,7 @@ func clientIP(r *http.Request, trustProxy bool) string {
 	return host
 }
 
-// requestTimeout bounds ordinary API handlers. WriteTimeout stays 0 on the
-// server (the SSE stream must live as long as the room), so without a
+// requestTimeout bounds ordinary API handlers. Without a
 // per-request deadline a stalled query holds its goroutine and pool
 // connection indefinitely -- at classroom scale that is an outage that
 // looks like slowness. The stream route is exempt (it ends on client
@@ -269,6 +292,66 @@ func withDeadline(d time.Duration) func(http.Handler) http.Handler {
 			ctx, cancel := context.WithTimeout(r.Context(), d)
 			defer cancel()
 			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+// securityHeaders is the SEC-003 header set, applied to every response class
+// (API JSON, problems, CSV/XLSX downloads, media, SPA, SSE) by the router
+// chain. Per-class cache policy stays where it is owned: writeJSON/writeCSV
+// set no-store, hashed assets and public media keep immutable caching, the
+// SPA index keeps no-cache, and this middleware never touches Cache-Control.
+//
+// CSP rationale, per directive (sources discovered from the built app, not
+// guessed): script/style/connect/worker/manifest are same-origin (the binary
+// serves the built SPA and the API on one origin; SSE is same-origin
+// EventSource). img-src adds data: (inline favicon), blob: (upload previews
+// via createObjectURL), and the legacy media host (config MediaBaseURL:
+// synced course/reward images still referenced by URL). frame-src is exactly
+// the two sanctioned embed hosts the rich-text sanitizer emits
+// (sanitize.ts: youtube-nocookie, player.vimeo). media-src blob:/data: covers
+// file previews; the QR scanner's camera stream is a MediaStream, not a
+// media-element fetch, and is governed by Permissions-Policy camera=(self)
+// below. object-src 'none' kills plugin content; base-uri/form-action 'self'
+// pin the remaining navigation sinks; frame-ancestors 'none' denies
+// clickjacking embedding outright. upgrade-insecure-requests is deliberately
+// absent: in dev the app is served over plain HTTP and the directive would
+// rewrite same-origin requests the dev server cannot satisfy; HSTS (non-dev
+// only) carries the transport upgrade in deployment instead.
+const contentSecurityPolicy = "default-src 'self'; " +
+	"script-src 'self'; " +
+	"style-src 'self'; " +
+	"img-src 'self' data: blob: https://warwick-content.humantix.cloud; " +
+	"font-src 'self'; " +
+	"connect-src 'self'; " +
+	"frame-src https://www.youtube-nocookie.com https://player.vimeo.com; " +
+	"media-src 'self' blob: data:; " +
+	"worker-src 'self'; " +
+	"manifest-src 'self'; " +
+	"object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+
+// permissionsPolicy is minimal: the camera is the one capability the product
+// uses (QR scanning, same-origin only); everything else listed is denied.
+const permissionsPolicy = "camera=(self), microphone=(), geolocation=(), payment=()"
+
+func securityHeaders(cfg *config.Config) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h := w.Header()
+			h.Set("Content-Security-Policy", contentSecurityPolicy)
+			h.Set("X-Content-Type-Options", "nosniff")
+			h.Set("Referrer-Policy", "no-referrer")
+			h.Set("Permissions-Policy", permissionsPolicy)
+			h.Set("X-Frame-Options", "DENY")
+			// HSTS only outside dev: it is meaningless (and harmful) on the
+			// plain-HTTP dev server. Deployment requires a TLS-terminating
+			// edge in front of the binary (see README); browsers honour this
+			// header only over HTTPS, so a misdeployment that skips TLS gets
+			// no protection from it.
+			if cfg == nil || cfg.Env != "dev" {
+				h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+			}
+			next.ServeHTTP(w, r)
 		})
 	}
 }

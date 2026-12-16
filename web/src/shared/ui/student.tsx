@@ -1,3 +1,4 @@
+import '../../styles/student.css'
 import warwickMarkUrl from '../../assets/warwick-mark.webp'
 import warwickLogoUrl from '../../assets/warwick-logo.webp'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
@@ -11,17 +12,15 @@ import { prefetchStudentBag, prefetchStudentCatalogue, prefetchStudentHome } fro
 // loud number where the design calls for one. Colours come only from the
 // theme tokens; no component here invents a hex.
 
-// StudentShell is the pocket page. With a bottom bar, the shell gives up its
-// own bottom padding: the bar must sit on the viewport edge so its
-// safe-area padding and background cover the home-indicator strip. A padded
-// shell under a sticky bar leaves a canvas gap and floats the bar 40px up.
 export function StudentShell({
   children,
   tabs = false,
+  entry = false,
   footer,
 }: {
   children: ReactNode
   tabs?: boolean
+  entry?: boolean
   // Rendered after the page-transition wrapper, never inside it: the tab
   // bar must not re-animate (fade/slide/sticky re-stick) on navigation.
   footer?: ReactNode
@@ -45,7 +44,8 @@ export function StudentShell({
     <main
       ref={mainRef}
       className={[
-        'mx-auto flex min-h-[100dvh] w-full max-w-pocket flex-col bg-canvas px-5 pt-8 [padding-top:max(2rem,env(safe-area-inset-top))]',
+        'student-ui student-shell mx-auto flex min-h-[100dvh] w-full flex-col',
+        entry ? 'student-entry' : '',
         tabs ? 'pb-0' : 'pb-10',
       ].join(' ')}
     >
@@ -58,14 +58,7 @@ export function StudentShell({
   )
 }
 
-// The Warwick mark: the four house blades (two grey, teal, red) cropped
-// pixel-exact from the official logo artwork — gradient fades, top-left
-// notches, pointed tips and all. A redraw was tried first and read as a
-// different logo at arm's length, so the mark is the artwork itself
-// (320px-wide lossless WebP; largest render is 16px tall); the wordmark
-// beside it is WarwickLogo below.
-// The accent and danger tokens are the brand teal/red shades (see
-// theme.css); the favicon/touch icon are derived from this same crop.
+// Use the original artwork for the mark and full lockup.
 export function WarwickMark({ className = '' }: { className?: string }) {
   return (
     <img
@@ -90,13 +83,13 @@ export function WarwickLogo({ className = '' }: { className?: string }) {
       src={warwickLogoUrl}
       alt="Warwick Institute"
       draggable={false}
-      className={className}
+      className={`warwick-logo ${className}`}
     />
   )
 }
 
 export function BrandMark() {
-  return <WarwickLogo className="h-10 w-auto" />
+  return <WarwickLogo className="h-8 w-auto" />
 }
 
 export function PrimaryButton({
@@ -117,7 +110,7 @@ export function PrimaryButton({
       {...rest}
       disabled={rest.disabled || pending}
       className={[
-        'flex h-pocket-control w-full items-center justify-center gap-2 rounded-xl px-4 text-md font-medium shadow-control transition-[background-color,transform,opacity] duration-140 ease-spring active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45',
+        'student-primary flex h-pocket-control w-full items-center justify-center gap-2 rounded-xl px-4 text-md font-medium shadow-control transition-[background-color,transform,opacity] duration-140 ease-spring active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45',
         tone === 'onHero'
           ? 'bg-surface text-ink hover:bg-subtle focus-visible:outline-surface'
           : 'bg-tealdeep text-surface hover:bg-tealdark focus-visible:outline-tealdeep',
@@ -157,7 +150,7 @@ export function StudentTabs({
   const { pathname } = useLocation()
   // The course detail is a push screen under the classes tab: the tab stays
   // lit there even though /student itself is not the current path.
-  const onCourse = pathname.startsWith('/student/courses/')
+  const onCourse = pathname.startsWith('/student/courses/') || pathname.startsWith('/checkin/')
   // Solid bar, no backdrop blur: blurring over scrolling content repaints
   // every frame, which low-end phones feel as scroll jank.
   //
@@ -189,13 +182,13 @@ export function StudentTabs({
   return (
     <nav
       aria-label="Student menu"
-      className="sticky bottom-0 z-tabs -mx-5 mt-auto border-t border-line bg-canvas px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1.5 shadow-tabbar"
+      className="student-tabs sticky bottom-0 z-tabs mt-auto"
     >
       <ul ref={listRef} className="relative flex items-stretch">
         {pill ? (
           <span
             aria-hidden="true"
-            className="absolute top-0 h-12 rounded-lg border border-line bg-surface shadow-control"
+            className="student-selection absolute top-0 h-full rounded-full bg-surface"
             style={{
               width: pill.w,
               transform: `translateX(${pill.x}px)`,
@@ -254,12 +247,11 @@ function Tab({
         end={end}
         onPointerDown={onWarm}
         onFocus={onWarm}
-        data-tab-active={undefined}
         className={({ isActive }) => {
           const eff = active || isActive
           return [
-            'relative flex h-12 flex-col items-center justify-center gap-0.5 rounded-lg text-sub transition-colors duration-140',
-            eff ? 'font-medium text-ink' : 'text-secondary hover:text-body',
+            'student-tab relative flex flex-col items-center justify-center gap-0.5 rounded-full transition-colors duration-140',
+            eff ? 'font-medium text-tealdeep' : 'text-secondary hover:text-body',
           ].join(' ')
         }}
       >
@@ -366,7 +358,7 @@ export function Field({
       <label htmlFor={id} className="mb-2 block text-base font-medium text-ink">
         {label}
       </label>
-      <div className="relative">
+      <div className="student-field relative">
         {left ? (
           <span aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-secondary">
             {left}
@@ -374,6 +366,7 @@ export function Field({
         ) : null}
         <input
           id={id}
+          aria-describedby={helper && id ? id + '-hint' : undefined}
           {...rest}
           className={[
             'num h-pocket-control w-full rounded-xl border border-line bg-surface text-md text-ink shadow-control outline-none transition-[border-color,box-shadow] duration-140 placeholder:text-secondary/70 focus:border-tealdeep focus:ring-2 focus:ring-tealdeep',
@@ -382,11 +375,30 @@ export function Field({
         />
       </div>
       {helper ? (
-        <p className="mt-2 text-base leading-relaxed text-secondary">
+        <p id={id ? id + '-hint' : undefined} className="mt-2 text-sub leading-relaxed text-secondary">
           {helper}
         </p>
       ) : null}
     </div>
+  )
+}
+
+export function StudentNumberField({ id, digits, onDigits, login = false }: {
+  id: string; digits: string; onDigits: (value: string) => void; login?: boolean
+}) {
+  const [touched, setTouched] = useState(false)
+  const invalid = touched && !/^[0-9]{6}$/.test(digits)
+  return (
+    <Field
+      id={id} label="Student number" name="wcode" inputMode="numeric"
+      autoComplete={login ? 'username' : 'off'} spellCheck={false}
+      required pattern="[0-9]{6}" placeholder="000000"
+      value={digits} aria-invalid={invalid || undefined}
+      onBlur={() => setTouched(true)}
+      onChange={event => onDigits(event.target.value.trim().replace(/^w/i, ''))}
+      helper={invalid ? 'Use exactly six digits after W.' : 'Enter the six digits after W on your student card.'}
+      left={<strong className="font-mono text-ink">W</strong>}
+    />
   )
 }
 
@@ -471,25 +483,34 @@ export function BagSpot({ className = '' }: { className?: string }) {
   )
 }
 
-// The front-door scene: a phone framing a QR code, with the teal check-in
-// pill waiting below it. QR modules are finder-pattern sized. One authored
-// moment on the public landing; everywhere else stays quiet.
-export function LandingSpot({ className = '' }: { className?: string }) {
+// Fine engraved lines tie the entry pass to the signed-in points card.
+// Vary the curvature of each line so the bundle twists across the surface.
+export function PassLines() {
   return (
-    <svg aria-hidden="true" viewBox="0 0 220 160" fill="none" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" className={className}>
-      <rect x="71" y="14" width="78" height="132" rx="13" className="stroke-ink" />
-      <path d="M102 28h16" className="stroke-muted" />
-      <path d="M101 136h18" className="stroke-muted" />
-      <rect x="91" y="47" width="16" height="16" strokeWidth="3" className="stroke-ink" />
-      <rect x="96" y="52" width="6" height="6" className="fill-ink stroke-none" />
-      <rect x="113" y="47" width="16" height="16" strokeWidth="3" className="stroke-ink" />
-      <rect x="118" y="52" width="6" height="6" className="fill-ink stroke-none" />
-      <rect x="91" y="67" width="16" height="16" strokeWidth="3" className="stroke-ink" />
-      <rect x="96" y="72" width="6" height="6" className="fill-ink stroke-none" />
-      <rect x="114" y="68" width="7" height="7" className="fill-ink stroke-none" />
-      <rect x="122" y="77" width="7" height="7" className="fill-ink stroke-none" />
-      <rect x="95" y="106" width="30" height="10" rx="5" className="fill-teal stroke-none" />
+    <svg className="pass-lines" aria-hidden="true" viewBox="0 0 400 200" preserveAspectRatio="none" fill="none" stroke="currentColor" strokeWidth="0.7">
+      {Array.from({ length: 36 }, (_, i) => (
+        <path key={i} d={`M-10 ${100+i*4} C130 ${260+i*2} 260 ${-74+i*8} 420 ${20+i*3}`} />
+      ))}
     </svg>
+  )
+}
+
+export function LandingSpot() {
+  return (
+    <div aria-hidden="true" className="pass-art">
+      <div className="pass-back" />
+      <div className="pass-face">
+        <PassLines />
+        <WarwickLogo className="pass-emblem" />
+        <span className="pass-title">Student Pass</span>
+      </div>
+      <div className="pass-scanner">
+        <svg aria-hidden="true" viewBox="0 0 64 64" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M5 18v-6a7 7 0 0 1 7-7h6m28 0h6a7 7 0 0 1 7 7v6m0 28v6a7 7 0 0 1-7 7h-6m-28 0h-6a7 7 0 0 1-7-7v-6"/>
+          <path d="M18 18h10v10H18zM36 18h10v10H36zM18 36h10v10H18zM36 36h2v2h-2zM46 36v.1M36 46v.1M44 44h2v2h-2z"/>
+        </svg>
+      </div>
+    </div>
   )
 }
 
@@ -504,7 +525,7 @@ export function LivePill() {
 
 export function CheckBadge({ size = 48 }: { size?: number }) {
   return (
-    <span aria-hidden="true" className="flex shrink-0 items-center justify-center rounded-full bg-ink" style={{ width: size, height: size }}>
+    <span aria-hidden="true" className="student-check flex shrink-0 items-center justify-center rounded-full bg-tealdeep" style={{ width: size, height: size }}>
       <svg width={size * 0.45} height={size * 0.45} viewBox="0 0 20 16" fill="none" stroke="var(--color-surface)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
         <path d="M2 8.5 7.5 14 18 2" />
       </svg>
@@ -539,25 +560,26 @@ export function ProgressBar({ value, max, label, onDark = false }: { value: numb
         aria-valuemin={0}
         aria-valuemax={100}
         aria-label={label}
-        className={`h-1.5 w-full overflow-hidden rounded-full ${onDark ? 'bg-surface/25' : 'bg-subtle'}`}
+        className={`h-1.5 w-full overflow-hidden rounded-full ${onDark ? 'bg-white/25' : 'bg-subtle'}`}
       >
-        <div className={`h-full w-full origin-left rounded-full transition-transform duration-300 ease-spring ${onDark ? 'bg-surface' : 'bg-ink'}`} style={{ transform: `scaleX(${pct / 100})` }} />
+        <div className={`h-full w-full origin-left rounded-full transition-transform duration-300 ease-spring ${onDark ? 'bg-white' : 'bg-tealdeep'}`} style={{ transform: `scaleX(${pct / 100})` }} />
       </div>
     </div>
   )
 }
 
-// BalanceNumber crossfades when the value moves — a quiet acknowledge that
-// the money changed, without counting (counting would imply a precision
-// the optimistic state does not have yet). The arrival number in
-// checkin.tsx is the one counted exception.
-// PointsPill is the one balance presentation outside the wallet card:
-// the same pill, in the same place, on every pocket surface (and the
-// pocket frame's top bar), so the eye never re-learns where the money is.
-export function PointsPill({ value }: { value: number }) {
+// Compact balance shared by the student headers. The emblem is decorative.
+export function WarwickPoints({ value }: { value: number }) {
   return (
-    <span className="shrink-0 rounded-full bg-subtle px-3 py-1.5 text-sub font-medium text-ink">
-      <BalanceNumber value={value} /> <span>points</span>
+    <span className="warwick-points" aria-live="polite" aria-atomic="true">
+      <span className="points-medallion" aria-hidden="true">
+        <WarwickMark className="points-mark" />
+        <span key={value} className="points-reflection" />
+      </span>
+      <span className="points-readout">
+        <BalanceNumber value={value} />{' '}
+        <span className="points-caption">Warwick Points</span>
+      </span>
     </span>
   )
 }
@@ -569,7 +591,7 @@ export function BalanceNumber({ value }: { value: number }) {
   // library out of the entry chunk; reduced motion collapses the
   // keyframes via the theme.css media block.
   return (
-    <span className="num inline-flex overflow-hidden align-baseline">
+    <span className="inline-flex overflow-hidden align-bottom tabular-nums">
       <span key={value} className="animate-balance-in">
         {formatPoints(value)}
       </span>

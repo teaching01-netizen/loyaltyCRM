@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/errs"
 	"github.com/warwick/checkin/internal/service"
 )
@@ -53,7 +54,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	secure := s.Config.Env != "dev"
 	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookie,
+		Name:     cookieName(sessionCookie, secure),
 		Value:    session.ID,
 		Path:     "/",
 		HttpOnly: true,
@@ -62,7 +63,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Expires:  session.ExpiresAt,
 	})
 	http.SetCookie(w, &http.Cookie{
-		Name:     csrfCookie,
+		Name:     cookieName(csrfCookie, secure),
 		Value:    session.CSRFToken,
 		Path:     "/",
 		Secure:   secure,
@@ -78,8 +79,33 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, err)
 		return
 	}
-	for _, name := range []string{sessionCookie, csrfCookie} {
-		http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1})
+	secure := s.Config.Env != "dev"
+	for _, base := range []string{sessionCookie, csrfCookie} {
+		http.SetCookie(w, &http.Cookie{Name: cookieName(base, secure), Value: "", Path: "/", Secure: secure, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	}
+	// SEC-003: signing out on a shared device also drops site storage, so
+	// no cached page data outlives the session.
+	w.Header().Set("Clear-Site-Data", `"cookies", "storage"`)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type passwordChangeRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
+// handlePasswordChange is the self-service rotation (SEC-004): the caller
+// re-proves the current password and the service clears must-change.
+func (s *Server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
+	var in passwordChangeRequest
+	if err := decodeStrict(r, &in); err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	user, _ := UserFrom(r.Context())
+	if err := s.Auth.ChangePassword(r.Context(), user.ID, SessionIDFrom(r.Context()), in.CurrentPassword, in.NewPassword); err != nil {
+		writeProblem(w, r, err)
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -198,6 +224,17 @@ func (s *Server) handleStudents(w http.ResponseWriter, r *http.Request) {
 		limit = parsed
 	}
 
+	// SEC-001 field-level gate: the search feeds picker surfaces (enrol,
+	// campaign awards) as well as the student editor, so it stays readable
+	// by those permissions but a home-only account is refused, and the
+	// login-credential phones ride only to PermStudent consumers.
+	user, _ := UserFrom(r.Context())
+	if !user.Can(domain.PermStudent) && !user.Can(domain.PermCourse) && !user.Can(domain.PermCampaign) {
+		writeProblem(w, r, errs.Forbidden("You do not have access to this part of the system."))
+		return
+	}
+	includePhones := user.Can(domain.PermStudent)
+
 	students, err := s.Catalog.Students(r.Context(), r.URL.Query().Get("q"), limit)
 	if err != nil {
 		writeProblem(w, r, err)
@@ -206,7 +243,11 @@ func (s *Server) handleStudents(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]studentResponse, 0, len(students))
 	for _, st := range students {
-		out = append(out, toStudent(st))
+		if includePhones {
+			out = append(out, toStudent(st, s.PhoneCrypto))
+		} else {
+			out = append(out, toStudentRedacted(st))
+		}
 	}
 	writeJSON(w, http.StatusOK, studentListResponse{Students: out})
 }

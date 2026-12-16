@@ -88,6 +88,21 @@ func TestMalformedToken(t *testing.T) {
 	}
 }
 
+// V9.2.1: a token issued in the future is not yet valid beyond the
+// clock-skew grace; inside the grace it still verifies (skew tolerance).
+func TestFutureTokenRejected(t *testing.T) {
+	g := testGen()
+	now := time.Now()
+	future := g.Issue(42, 3, now.Add(time.Hour))
+	if _, err := g.Verify(future, now); err == nil {
+		t.Fatal("future-dated token accepted")
+	}
+	soon := g.Issue(42, 3, now.Add(5*time.Second))
+	if _, err := g.Verify(soon, now); err != nil {
+		t.Fatalf("within-grace future token refused: %v", err)
+	}
+}
+
 func TestCheckRotation(t *testing.T) {
 	if err := CheckRotation(Token{Rotation: 3}, 3); err != nil {
 		t.Fatalf("current rotation refused: %v", err)

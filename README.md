@@ -16,10 +16,10 @@ Design: [docs/design/](docs/design/README.md). Architecture:
 | Room: persistent QR, rotation, roster | Working. Server-rendered SVG, 5 rotations, explicit restart, live stream over SSE |
 | Award points with limit and undo by correction | Working. Row lock, append-only ledger, `LIMIT_REACHED` as a sentence in the row |
 | Absences, manual check-in with a note | Working. The correction the Warwick admin never offered |
-| Student check-in by QR link | Working. No login: the token is the capability, the scan is idempotent |
-| Student sign-in with number and phone, then their own home | Working. `POST /student/login`, `/student` lists live classes with a check-in, no code needed |
-| Student surface: rewards, redeem, cancel, my bag | Working. A short student session, points spent and refunded by correction |
-| Student arrival, prototyped and promoted | Working. Thai only, the number carries it, the next reward says how many classes away, and a reload restores it |
+| Student check-in by QR link | Scan with a phone camera, enter six digits or paste a W-code, then confirm. Repeat scans do not award points twice. |
+| Student sign-in | Student number and registered phone unlock classes, account history and the reward bag (30-day idle, 365-day cap, five devices max; phones hashed/encrypted at rest; attempts logged). |
+| Warwick Points | Classroom sessions can browse rewards. Redemption and cancellation require full sign-in. |
+| Student arrival | Attendance confirmation, points earned and optional sign-in. Rescanning in the same page keeps an unfinished number. |
 | Ledger, adjustments, reconciliation query | Working |
 | Rewards, redemption queue, bulk deliver, reject | Working. Partial failure reported per row |
 | Admin: courses, campaigns, students, staff, rewards, enrolments | Working. Search-first lists with real write paths |
@@ -32,6 +32,12 @@ Design: [docs/design/](docs/design/README.md). Architecture:
 | Global points movement, balances, adjustment presets | Working. `/points` searches all movements (CSV export), lists balances, and maintains named adjustment presets applied from the student ledger |
 | Image upload, role create/delete, staff password reset | Working. Course/reward images upload (PNG/JPEG, served by the binary); roles can be created and deleted with guards; an administrator can reset a staff password (sessions revoked in the same transaction) |
 
+
+## Classroom QR links
+
+The room encodes a full check-in URL on every rotation. By default it uses the request host with HTTPS in staging and production. If a proxy rewrites the host or staff use a separate domain, set `CHECKIN_PUBLIC_ORIGIN` to the student-facing HTTPS origin (scheme and host, no path). Route both `/checkin/*` and `/api/*` to the app on that origin. A phone cannot use the projector computer's localhost address.
+
+Before opening a live class, scan a test room from a fresh mobile browser. Confirm the right class appears and a test student can check in once. Test a new rotation and verify the roster still has one entry.
 
 ## Prerequisites
 
@@ -47,9 +53,19 @@ createdb checkin
 export DATABASE_URL="postgres://$(whoami)@localhost:5432/checkin?sslmode=disable"
 ./scripts/go.sh run ./cmd/migrate up
 
-# 2. A staff account and a demo term
+# 2. A staff account and a demo term (dev only gets the demo term)
+#    Put a stable QR_SECRET in .env first (openssl rand -base64 32): the seed
+#    hashes demo student phones with it, and the api must share the value or
+#    demo student logins will not verify.
 ./scripts/go.sh run ./cmd/seed
-#    admin@warwick.test / warwick-dev-password
+#    There is no default password: the seed generates one per account and
+#    prints it once (admin@warwick.test, teacher@warwick.test), flagged
+#    must-change, so each account chooses its own at first sign-in. To pick
+#    dev passwords instead, set SEED_ADMIN_PASSWORD / SEED_TEACHER_PASSWORD.
+#    Outside dev the seed refuses to run without an explicit generation:
+#      APP_ENV=prod ./scripts/go.sh run ./cmd/seed -generate-password
+#    That creates only the bootstrap administrator (no demo data) with a
+#    generated must-change password, printed once.
 
 # 3. The app
 cd web && npm install && npm run build && cd ..
@@ -70,6 +86,82 @@ makes the session cookie a cookie. For front-end work with reload, run
 TEST_DATABASE_URL="postgres://$(whoami)@localhost:5432/checkin_test?sslmode=disable" \
   ./scripts/go.sh test -race ./...
 cd web && npm run typecheck && npm run build
+```
+
+CI (`.github/workflows/ci.yml`) runs the same gates on every push: vet, Go
+tests against PostgreSQL, `govulncheck`, `npm audit`, web typecheck/build/
+tests, and SBOM generation.
+
+## Running in production
+
+The binary itself serves plain HTTP. **A TLS-terminating edge (reverse proxy
+or load balancer) is mandatory in staging/production**: terminate HTTPS
+there, forward to the binary, and set `CHECKIN_PUBLIC_ORIGIN` to the public
+HTTPS origin for projected QR codes. The non-dev security headers depend on
+it — HSTS and the `__Host-` session cookies are only honoured by browsers
+over HTTPS, so exposing the binary directly on HTTP quietly disables both.
+All subdomains of the public origin must also be HTTPS (the HSTS header
+sets `includeSubDomains`).
+
+Uploads are antivirus-scanned before storage: install ClamAV (provides
+`clamdscan`) on the host and set `MEDIA_SCAN_CMD=clamdscan` (see
+`.env.example`). Outside dev the binary **refuses to boot** without it —
+the check is fail-closed by design, so provision the scanner before the
+first production start, not after. In dev the variable is optional and
+uploads skip scanning.
+
+## Staff sign-in
+
+Staff sign-in is email + password (argon2id, 64 MiB) over a server-side
+session (12 hour idle, 7 day absolute), with CSRF on every mutation and a
+dimensioned per-IP/per-account login throttle. `users.must_change_password`
+restricts an initial credential to changing the password.
+
+Two-factor sign-in (TOTP) was added in migration 0022 and removed by
+migration 0027 (owner decision, 2026-12): sessions are password-only again,
+and privileged actions rely on session + permission + CSRF. The earlier
+break-glass SQL no longer applies because its columns are gone; an
+administrator uses the Staff screens (role, active, password reset and
+session termination, each audited) instead.
+
+## Migration tooling custody (SEC-011)
+
+The legacy load/full-sync tooling works with credential material. Custody rules:
+
+- `harvest-lake/` (the working lake) and any backup SQL dump are **never
+  committed** (gitignored) and must stay access-restricted: lake directory
+  `0700`, files `0600`. Backup dumps containing password hashes and student
+  phones must be encrypted at rest or deleted after cutover — never left
+  world-readable in a synced folder.
+- `staff-temp-passwords.txt` files (0600, in the lake's derived folder) are
+  the one-time handover channel for load-created accounts, which are forced
+  to change password at first sign-in. **Delete each file (shred/rm) as soon
+  as its passwords have been handed to their owners**; never copy them into
+  tickets, email, or chat. Full-sync rebuilds delete their copy automatically
+  when the job fails and reports its path on success — delete it then too.
+- Tool binaries and logs (`mig10api*`, `*.log`) are gitignored; keep it that
+  way (`git check-ignore` proves it). `.env` stays 0600 and uncommitted.
+
+Security documentation set: [cryptographic inventory](docs/security/crypto-inventory.md) /
+[data classification](docs/security/data-classification.md) /
+[logging inventory](docs/security/logging-inventory.md) — keys and rotation,
+PII tiers and handling, and what is logged where. Re-audit posture and
+remaining deployment verifications live in `security-audit/reaudit-2026-12-13/`.
+
+## Supply chain
+
+The Go toolchain is pinned in `go.mod` to a patched release; `govulncheck
+./...` and `cd web && npm audit` must both report zero vulnerabilities
+before a release. Remediation time frames (risk-based, V15.1.1): critical
+called vulnerabilities and compromised-secret rotations within **7 days**
+of disclosure; high within **30 days**; moderate within **90 days** (or the
+next release, whichever is sooner); toolchain patch releases are taken at
+the next release window and immediately when a called critical lands in
+the standard library. The SBOM is regenerated per release so the inventory
+and the deployed artifact never drift. Regenerate the release SBOMs with one command:
+
+```sh
+./scripts/sbom.sh   # writes sbom/go.cdx.json and sbom/web.cdx.json
 ```
 
 ## The shape

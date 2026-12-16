@@ -22,14 +22,27 @@ import (
 // and store suites; permission strings stay covered by routes_test.go.
 
 type fakeAuthResult struct {
-	user   domain.User
-	csrf   string
-	stored string
+	user        domain.User
+	csrf        string
+	stored      string
 }
 
 type fakeAuth struct {
 	authSvc
-	bySession map[string]fakeAuthResult
+	bySession         map[string]fakeAuthResult
+	changePasswordErr error
+	signInSession     service.Session
+	signInErr         error
+}
+
+func (f *fakeAuth) SignOut(_ context.Context, _ string) error { return nil }
+
+func (f *fakeAuth) SignIn(_ context.Context, _, _, _, _ string) (service.Session, error) {
+	return f.signInSession, f.signInErr
+}
+
+func (f *fakeAuth) ChangePassword(_ context.Context, _ uuid.UUID, _, _, _ string) error {
+	return f.changePasswordErr
 }
 
 func (f *fakeAuth) Authenticate(_ context.Context, sessionID string) (domain.User, string, string, error) {
@@ -45,13 +58,26 @@ func (f *fakeAuth) Authenticate(_ context.Context, sessionID string) (domain.Use
 // (StudentCSRFToken over the stored hash), so middleware assertions keep
 // their meaning without a database row behind the session.
 type fakeCapability struct {
+	kind string
 	capabilitySvc
-	student domain.Student
+	student       domain.Student
+	loginSessions []store.LoginSessionRow
+	revokedLogin  string
+	revokeLoginOK bool
+}
+
+func (f *fakeCapability) LoginSessions(context.Context, uuid.UUID) ([]store.LoginSessionRow, error) {
+	return f.loginSessions, nil
+}
+
+func (f *fakeCapability) RevokeLoginSession(_ context.Context, _ uuid.UUID, hash string) (bool, error) {
+	f.revokedLogin = hash
+	return f.revokeLoginOK, nil
 }
 
 func (f *fakeCapability) Resolve(_ context.Context, token string) (service.Resolved, error) {
 	return service.Resolved{
-		Student:   f.student,
+		Kind: f.kind, Student: f.student,
 		CSRFToken: service.StudentCSRFToken(store.HashToken(token)),
 	}, nil
 }
@@ -61,7 +87,7 @@ type fakeLedgerWriter struct {
 	redeemErr error
 }
 
-func (f *fakeLedgerWriter) Redeem(_ context.Context, _ uuid.UUID, _ int64) (service.Redeemed, error) {
+func (f *fakeLedgerWriter) Redeem(_ context.Context, _ uuid.UUID, _ int64, _ *int32) (service.Redeemed, error) {
 	return service.Redeemed{}, f.redeemErr
 }
 
@@ -85,6 +111,19 @@ func (f *fakeMigration) Jobs(_ context.Context, _ int) ([]service.JobHistoryView
 
 func (f *fakeMigration) FullSyncConfigured() bool { return f.rebuildConfigured }
 
+func (f *fakeMigration) StageBundle(context.Context, []byte, domain.User) (service.UploadReportView, error) {
+	return service.UploadReportView{}, nil
+}
+func (f *fakeMigration) ApplyBundle(context.Context, uuid.UUID, domain.User) (service.ApplyResultView, error) {
+	return service.ApplyResultView{}, nil
+}
+func (f *fakeMigration) StartSync(context.Context, uuid.UUID) (int64, error) { return 7, nil }
+func (f *fakeMigration) GetSyncJob(context.Context, int64) (service.SyncJobView, error) {
+	return service.SyncJobView{}, nil
+}
+func (f *fakeMigration) ApplySync(context.Context, int64, uuid.UUID) (service.ApplyResultView, error) {
+	return service.ApplyResultView{}, nil
+}
 func (f *fakeMigration) StartFullSync(_ context.Context, _ uuid.UUID) (int64, error) {
 	if f.fullSyncErr != nil {
 		return 0, f.fullSyncErr

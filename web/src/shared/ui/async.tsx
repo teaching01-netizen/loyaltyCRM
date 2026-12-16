@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { problemDetail } from '../api/client'
+import { problemDetail, ProblemError } from '../api/client'
 import { Button } from './button'
 
 // The three states a query has, in one module.
@@ -57,6 +57,9 @@ function GateFailed({
   // The backend's sentence is what a person should read; the fallback only
   // covers a failure that never reached the server.
   const detail = problemDetail(query.error, '') || null
+  if (query.error instanceof ProblemError && query.error.problem.status === 403) {
+    return <div role="alert">{detail || 'You don’t have access to this page.'}{action}</div>
+  }
   const fallback = `${sentence(what)} could not load.`
 
   return (

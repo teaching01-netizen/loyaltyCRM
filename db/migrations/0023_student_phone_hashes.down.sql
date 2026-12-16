@@ -1,0 +1,10 @@
+drop table student_login_attempts;
+alter table mig2.stg_students drop column phone_bad;
+alter table mig2.stg_students drop column parent_phone_enc;
+alter table mig2.stg_students drop column phone_enc;
+alter table mig2.stg_students drop column parent_phone_hash;
+alter table mig2.stg_students drop column phone_hash;
+alter table students drop column parent_phone_enc;
+alter table students drop column phone_enc;
+alter table students drop column parent_phone_hash;
+alter table students drop column phone_hash;

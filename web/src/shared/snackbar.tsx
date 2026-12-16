@@ -1,3 +1,4 @@
+import { onStudentGenerationChange } from './api/keys'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 
 // One transient notice at a time. The pocket uses it for exactly one thing —
@@ -32,6 +33,8 @@ export const snackbar = {
     set(null)
   },
 }
+
+onStudentGenerationChange(() => snackbar.dismiss())
 
 function subscribe(listener: () => void) {
   listeners.add(listener)
@@ -100,8 +103,9 @@ export function SnackbarViewport() {
               type="button"
               className="min-h-touch shrink-0 rounded-lg px-3 py-2 font-semibold text-tealsoft transition-colors hover:bg-surface/10"
               onClick={() => {
-                display.item.action?.onAction()
+                if (display.item !== state) return
                 snackbar.dismiss()
+                display.item.action?.onAction()
               }}
             >
               <span>{display.item.action.label}</span>

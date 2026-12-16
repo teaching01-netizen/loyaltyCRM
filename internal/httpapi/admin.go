@@ -194,9 +194,17 @@ func (s *Server) handleEnrollments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// SEC-001: this list is PermCourse, but the phones are PermStudent
+	// data (the login credential) and ride only to PermStudent consumers.
+	user, _ := UserFrom(r.Context())
+	includePhones := user.Can(domain.PermStudent)
 	out := make([]studentResponse, 0, len(students))
 	for _, st := range students {
-		out = append(out, toStudent(st))
+		if includePhones {
+			out = append(out, toStudent(st, s.PhoneCrypto))
+		} else {
+			out = append(out, toStudentRedacted(st))
+		}
 	}
 	writeJSON(w, http.StatusOK, studentListResponse{Students: out})
 }

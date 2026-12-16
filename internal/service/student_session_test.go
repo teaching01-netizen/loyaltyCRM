@@ -47,7 +47,7 @@ func capabilityService(t *testing.T, pool *pgxpool.Pool, clock *testClock) *Capa
 	db := store.New(pool)
 	gen := qr.New([]byte("test-secret-test-secret-test-secret"), 45*time.Second)
 	return NewCapability(db.Students(), db.StudentSessions(), db.Courses(), gen, db.Attendance(),
-		30*time.Minute, 180*24*time.Hour, 5*365*24*time.Hour, time.Hour, clock.now)
+		30*time.Minute, 30*24*time.Hour, 365*24*time.Hour, time.Hour, clock.now, TestPhoneCrypto())
 }
 
 // nextWCode returns a six-digit W-code nobody has used in this test database.
@@ -72,10 +72,16 @@ func newSessionStudent(t *testing.T, pool *pgxpool.Pool, phone string) (uuid.UUI
 	for attempt := 0; ; attempt++ {
 		wcode := nextWCode(t, pool)
 		var id uuid.UUID
+		crypto := TestPhoneCrypto()
+		phoneHash, phoneEnc := "", ""
+		if phone != "" {
+			phoneHash = crypto.Hash(phone)
+			phoneEnc, _ = crypto.Encrypt(phone)
+		}
 		err := pool.QueryRow(context.Background(), `
-			insert into students (wcode, first_name_en, last_name_en, phone)
-			values ($1, 'Session', 'Test', nullif($2, '')) returning id`,
-			wcode, phone).Scan(&id)
+			insert into students (wcode, first_name_en, last_name_en, phone_hash, phone_enc)
+			values ($1, 'Session', 'Test', nullif($2,''), nullif($3,'')) returning id`,
+			wcode, phoneHash, phoneEnc).Scan(&id)
 		if err == nil {
 			return id, wcode
 		}
@@ -175,15 +181,15 @@ func TestLoginSlidesAndHasAnAbsoluteCap(t *testing.T) {
 
 	// Resolve at 179 days both proves the login and, being inside the
 	// refresh window, renews it in the same call.
-	clock.at = created.Add(179 * 24 * time.Hour)
+	clock.at = created.Add(29 * 24 * time.Hour)
 	res, err := svc.Resolve(ctx, identified.Token)
 	if err != nil {
-		t.Fatalf("login at 179 days: %v", err)
+		t.Fatalf("login at 29 days: %v", err)
 	}
 	if res.RenewedExpiry == nil {
 		t.Fatal("a login with a day left was not renewed")
 	}
-	if want := clock.at.Add(180 * 24 * time.Hour); !res.RenewedExpiry.Equal(want) {
+	if want := clock.at.Add(30 * 24 * time.Hour); !res.RenewedExpiry.Equal(want) {
 		t.Fatalf("renewed expiry: got %s, want %s", *res.RenewedExpiry, want)
 	}
 
@@ -195,9 +201,9 @@ func TestLoginSlidesAndHasAnAbsoluteCap(t *testing.T) {
 		t.Fatal("renew ran twice inside the refresh interval")
 	}
 
-	// The absolute cap is five years from creation, not five years from the
+	// The absolute cap is 365 days from creation (SEC-002), not from the
 	// last renewal.
-	clock.at = created.Add(5*365*24*time.Hour + time.Second)
+	clock.at = created.Add(365*24*time.Hour + time.Second)
 	if _, err := svc.Resolve(ctx, identified.Token); err == nil {
 		t.Fatal("a login outlived its absolute cap")
 	}
@@ -465,9 +471,13 @@ func TestExpiredAccountIsRefused(t *testing.T) {
 		t.Fatalf("expire student: %v", err)
 	}
 
+	// SEC-002: the unauthenticated door answers every credential failure
+	// identically — an expired account with the correct phone is
+	// indistinguishable from a wrong phone. (The authenticated-context
+	// Resolve below still gets the distinct ACCOUNT_EXPIRED.)
 	if _, err := svc.IssueLogin(ctx, wcode, "0812345678", "", ""); err == nil ||
-		errs.As(err).Code != errs.CodeAccountExpired {
-		t.Fatalf("login for an expired account: got %v, want ACCOUNT_EXPIRED", err)
+		errs.As(err).Code != errs.CodeUnauthenticated {
+		t.Fatalf("login for an expired account: got %v, want uniform BAD_CREDENTIALS", err)
 	}
 
 	// A session minted before the expiry must stop working too.
@@ -521,7 +531,7 @@ func TestTerminationEndsSessions(t *testing.T) {
 		t.Fatalf("login rows before termination: got %d, want 1", n)
 	}
 
-	admin := NewAdmin(store.New(pool), store.NewAdmin(pool), store.NewStudentSessions(pool), store.NewUsers(pool), nil)
+	admin := NewAdmin(store.New(pool), store.NewAdmin(pool), store.NewStudentSessions(pool), store.NewUsers(pool), nil, TestPhoneCrypto())
 	if err := admin.Terminate(ctx, studentID, domain.User{}); err != nil {
 		t.Fatalf("terminate: %v", err)
 	}
@@ -656,5 +666,84 @@ func TestMeReturnsPointsMonthErrorUnwrapped(t *testing.T) {
 	var e *errs.Error
 	if !errors.As(err, &e) || e.Code != errs.CodeValidation {
 		t.Fatalf("Me error code: got %v, want VALIDATION", err)
+	}
+}
+
+func TestStudentScanPreview(t *testing.T) {
+	one := int32(1)
+	session := domain.Session{Status: domain.StatusLive, Campaign: domain.Campaign{Kind: domain.KindAttendance, LimitPerStudent: &one, Points: 10}}
+	for _, tc := range []struct {
+		enrolled             bool
+		awarded, count, want int32
+		reason               string
+	}{
+		{false, 0, 0, 0, "NOT_ENROLLED"}, {true, 0, 0, 10, ""}, {true, 0, 1, 0, "ALREADY_AWARDED"}, {true, 1, 0, 0, "LIMIT_REACHED"},
+	} {
+		cap := int32(10)
+		session.LimitParticipationPoints = &cap
+		points, reason := scanPreview(session, tc.enrolled, tc.awarded, tc.count)
+		if points != tc.want || reason != tc.reason {
+			t.Fatalf("preview %+v: %d, %s", tc, points, reason)
+		}
+	}
+	session.Campaign.LimitPerStudent = nil
+	if points, _ := scanPreview(session, true, 0, 0); points != 0 {
+		t.Fatal("manual-only class promised scan points")
+	}
+}
+
+func TestStudentScanStateMatchesRecord(t *testing.T) {
+	pool := testdb.OpenWithMaxConns(t, 4)
+	ctx := context.Background()
+	one := int32(1)
+	fx := newRaceFixture(t, pool, &one)
+	student := domain.Student{ID: fx.studentID}
+	session, err := store.NewCourses(pool).SessionByID(ctx, fx.sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := sessionService(t, pool, &testClock{at: time.Now()})
+	read := func() *SessionState {
+		state, err := svc.ScanState(ctx, student, &session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	if state := read(); state.ScanPoints == nil || *state.ScanPoints != 10 {
+		t.Fatalf("before scan: %+v", state)
+	}
+	if _, err := svc.ledger.AwardScan(ctx, session.ID, student.ID); err != nil {
+		t.Fatal(err)
+	}
+	if state := read(); state.ScanReason != "ALREADY_AWARDED" || *state.ScanPoints != 0 {
+		t.Fatalf("before duplicate award: %+v", state)
+	}
+	if _, err := svc.ledger.RecordScan(ctx, recordScanCmd(fx)); err != nil {
+		t.Fatal(err)
+	}
+	if state := read(); !state.CheckedIn || state.ScanPoints != nil || state.PointsEarned != 10 {
+		t.Fatalf("after scan: %+v", state)
+	}
+}
+
+func TestStudentRedeemOnlyAtConfirmedCost(t *testing.T) {
+	pool := testdb.OpenWithMaxConns(t, 4)
+	fx := newRaceFixture(t, pool, nil)
+	ctx := context.Background()
+	ledger := testLedger(store.New(pool), nil)
+	seedLedgerBalance(t, pool, fx.studentID, 200, fx.actor.ID)
+	id := integrityReward(t, pool, 90)
+	cost := int32(60)
+	if _, err := ledger.Redeem(ctx, fx.studentID, id, &cost); err == nil {
+		t.Fatal("charged more than confirmed")
+	}
+	if balance := ledgerBalance(t, pool, fx.studentID); balance != 200 {
+		t.Fatalf("after stale price: %d", balance)
+	}
+	cost = 90
+	result, err := ledger.Redeem(ctx, fx.studentID, id, &cost)
+	if err != nil || result.Points != 90 || result.Balance != 110 {
+		t.Fatalf("confirmed price: %+v %v", result, err)
 	}
 }

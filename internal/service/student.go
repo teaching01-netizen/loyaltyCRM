@@ -35,7 +35,7 @@ type studentAttendance interface {
 	HomeCourseSummaries(ctx context.Context, studentID uuid.UUID) ([]store.HomeCourseRow, error)
 	CourseSessionsForStudent(ctx context.Context, courseID int64, studentID uuid.UUID) ([]store.CourseDetailRow, error)
 	SessionPoints(ctx context.Context, sessionID int64) (int32, error)
-	SessionState(ctx context.Context, sessionID int64, studentID uuid.UUID) (checkedIn bool, at *time.Time, source string, points int32, err error)
+	SessionState(ctx context.Context, session domain.Session, studentID uuid.UUID) (store.StudentSessionSnapshot, error)
 }
 
 type studentPoints interface {
@@ -448,6 +448,8 @@ type BagRowView struct {
 
 // SessionState is this student in this class.
 type SessionState struct {
+	ScanPoints   *int32     `json:"scan_points,omitempty"`
+	ScanReason   string     `json:"scan_reason,omitempty"`
 	SessionID    int64      `json:"session_id"`
 	SessionName  string     `json:"session_name"`
 	CourseID     int64      `json:"course_id"`
@@ -500,31 +502,56 @@ func (s *Student) Me(ctx context.Context, student domain.Student, month string, 
 
 	// Balance arrives on student from Capability.Resolve (see Home).
 
-	// This student's place in the resolved class, when there is one.
+	you, err := s.ScanState(ctx, student, session)
+	if err != nil {
+		return Profile{}, err
+	}
+	return Profile{Student: student, Months: monthEntries.Months, Month: monthEntries.Month, Entries: monthEntries.Entries, Bag: bag, You: you}, nil
+}
+
+// The preview is advisory. RecordScan rechecks enrolment and the award
+// under lock; a refused award does not prevent recording attendance.
+func scanPreview(session domain.Session, enrolled bool, awarded, count int32) (int32, string) {
+	if !enrolled {
+		return 0, "NOT_ENROLLED"
+	}
+	if !automaticScanAward(session.Campaign) {
+		return 0, ""
+	}
+	decision := domain.EvaluateAward(domain.AwardRequest{
+		Session: session, Points: session.Campaign.Points,
+		AlreadyAwardedThisSession: awarded, AlreadyAwardedFromCampaign: count,
+		// The preview only runs for an already-proven, allowed-in student;
+		// enrolment is judged above, and the scan write path rechecks the
+		// account fact inside its transaction.
+		AccountBlocked: false,
+	})
+	if !decision.Allowed {
+		return 0, decision.Code
+	}
+	return session.Campaign.Points, ""
+}
+
+// ScanState avoids loading account history for a classroom-only session.
+func (s *Student) ScanState(ctx context.Context, student domain.Student, session *domain.Session) (*SessionState, error) {
 	var you *SessionState
 	if session != nil {
-		checkedIn, at, source, earned, serr := s.attend.SessionState(ctx, session.ID, student.ID)
+		row, serr := s.attend.SessionState(ctx, *session, student.ID)
 		if serr != nil {
-			return Profile{}, errs.Internal(serr)
+			return nil, errs.Internal(serr)
 		}
 		you = &SessionState{
-			SessionID:    session.ID,
-			SessionName:  session.Name,
-			CourseID:     session.CourseID,
-			CourseName:   session.CourseName,
-			CheckedIn:    checkedIn,
-			CheckedInAt:  at,
-			Source:       source,
-			PointsEarned: earned,
+			SessionID:   session.ID,
+			SessionName: session.Name,
+			CourseID:    session.CourseID,
+			CourseName:  session.CourseName,
+			CheckedIn:   row.CheckedIn, CheckedInAt: row.At, Source: row.Source, PointsEarned: row.Earned,
+		}
+		if !row.CheckedIn {
+			points, reason := scanPreview(*session, row.Enrolled, row.Awarded, row.Automatic)
+			you.ScanPoints, you.ScanReason = &points, reason
 		}
 	}
 
-	return Profile{
-		Student: student,
-		Months:  monthEntries.Months,
-		Month:   monthEntries.Month,
-		Entries: monthEntries.Entries,
-		Bag:     bag,
-		You:     you,
-	}, nil
+	return you, nil
 }

@@ -5,8 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"io"
+	"fmt"
 	"net/http"
+	neturl "net/url"
 	"os"
 	gopath "path/filepath"
 	"regexp"
@@ -146,8 +147,13 @@ type mediaHarvester struct {
 // probe fetches one id probing extensions in Python order. A 404 moves
 // to the next extension; 429/5xx retry the same URL with backoff.
 func (h *mediaHarvester) probe(ctx context.Context, id string) (data []byte, url string, contentType string, found bool, err error) {
+	// SEC-010: legacy-supplied ids never enter a URL unvalidated — a
+	// traversal-shaped id is refused before any request is made.
+	if !mediaIDPattern.MatchString(id) {
+		return nil, "", "", false, fmt.Errorf("media probe: invalid media id %q", id)
+	}
 	for _, ext := range mediaExts {
-		u := h.base + id + ext
+		u := strings.TrimRight(h.base, "/") + "/" + neturl.PathEscape(id+ext)
 		for attempt := 0; attempt < 3; attempt++ {
 			if lerr := h.limiter.wait(ctx); lerr != nil {
 				return nil, "", "", false, lerr
@@ -168,7 +174,7 @@ func (h *mediaHarvester) probe(ctx context.Context, id string) (data []byte, url
 				}
 				continue
 			}
-			b, rerr2 := io.ReadAll(resp.Body)
+			b, rerr2 := ReadBounded(resp.Body, maxLegacyMediaBytes)
 			resp.Body.Close()
 			if rerr2 != nil {
 				return nil, "", "", false, rerr2

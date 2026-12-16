@@ -14,7 +14,10 @@ cache="${TMPDIR:-/tmp}/checkin-go"
 export GOPATH="$cache/gopath"
 export GOMODCACHE="$cache/gopath/pkg/mod"
 export GOCACHE="$cache/build"
-export GOSUMDB=off
+# GOSUMDB stays at its default: switching toolchains (go.mod pins a patched
+# release) verifies the toolchain module against the checksum database and
+# refuses to run with it disabled. Module integrity is still pinned by go.sum.
+unset GOSUMDB
 export GOFLAGS="-mod=mod -buildvcs=false"
 
 cd "$root"

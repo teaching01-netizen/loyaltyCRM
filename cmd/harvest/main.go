@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/warwick/checkin/internal/cmdutil"
+	"github.com/warwick/checkin/internal/legacy"
 )
 
 const userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
@@ -155,7 +156,7 @@ func newHarvester() (*harvester, error) {
 	}
 	return &harvester{
 		base: base, user: user, pass: pass,
-		http: &http.Client{Timeout: 120 * time.Second, Jar: jar},
+		http: &http.Client{Timeout: 120 * time.Second, Jar: jar, CheckRedirect: legacy.SameHostRedirectPolicy},
 	}, nil
 }
 
@@ -257,7 +258,7 @@ func (h *harvester) doPost(path, body string) ([]byte, int, error) {
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
+	b, err := legacy.ReadBounded(resp.Body, 64<<20)
 	return b, resp.StatusCode, err
 }
 
@@ -273,7 +274,7 @@ func (h *harvester) doGet(path string) ([]byte, int, error) {
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
+	b, err := legacy.ReadBounded(resp.Body, 64<<20)
 	return b, resp.StatusCode, err
 }
 
@@ -385,7 +386,7 @@ func countXLSXDataRows(xlsx []byte) (int, error) {
 			return 0, err
 		}
 		defer rc.Close()
-		data, err := io.ReadAll(rc)
+		data, err := legacy.ReadBounded(rc, 256<<20)
 		if err != nil {
 			return 0, err
 		}

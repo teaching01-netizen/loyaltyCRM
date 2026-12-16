@@ -1,6 +1,8 @@
-import { useState } from 'react'
+import { meQuery } from '../shared/api/ops/session'
+import { useFilter, useListContext } from '../shared/use-filter'
 import { Link } from 'react-router-dom'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { warmClasses, warmRoom } from '../app/attendance-intent'
 import { SearchField } from '../shared/ui/form'
 import { ChevronRight } from '../shared/ui/icons'
 import { textLinkClass } from '../shared/ui/link'
@@ -14,30 +16,59 @@ import { queryGate } from '../shared/ui/async'
 // Courses is home. It is not a dashboard: a dashboard of attendance percentages
 // would be a metric nobody acts on at 8:55am.
 export function CoursesRoute() {
-  const [query, setQuery] = useState('')
+  const { linkState } = useListContext()
+  const allowed = useQuery(meQuery).data?.permissions.includes('class_attendance') ?? false
+  const [query, setQuery] = useFilter('query')
 
+  const [live, setLive] = useFilter('live')
+  const liveOnly = live === '1'
   const courses = useQuery({
     queryKey: qk.courses(query),
     queryFn: () => listCourses({ q: query }),
     placeholderData: keepPreviousData,
   })
 
+  const rows = courses.data?.courses ?? []
+  const visible = liveOnly ? rows.filter(course => course.live_session_id) : rows
+
   return (
     <section>
-      <h1 className="text-xl">Courses</h1>
-      <p className="mt-1 text-sub text-secondary">
-        {courses.data
-          ? courses.data.truncated
-            ? `Showing ${courses.data.courses.length} of ${courses.data.total} courses`
-            : `${courses.data.courses.length} ${plural(courses.data.courses.length, 'course')} in attendance`
-          : 'Loading courses'}
-      </p>
-
-      <div className="mt-6 max-w-search">
-        <SearchField label="Search courses" value={query} onQueryChange={setQuery} placeholder="Search courses" />
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1>Class Attendance</h1>
+          <p className="mt-1.5 text-sub text-secondary" role="status">
+            {courses.isError ? 'Unable to load courses' : courses.isPlaceholderData ? 'Updating courses…' : courses.data
+              ? courses.data.truncated
+                ? `Showing ${visible.length} from the first ${rows.length} of ${courses.data.total} matches. Narrow your search to see other courses.`
+                : `${visible.length} ${plural(visible.length, 'course')} ${liveOnly ? 'live now' : 'in attendance'}`
+              : 'Loading courses'}
+          </p>
+        </div>
+        <div className="w-full sm:w-72">
+          <SearchField label="Search courses" value={query} onQueryChange={setQuery} placeholder="Search courses" />
+        </div>
       </div>
 
-      <div className="mt-6 border-t border-line">
+      <div role="group" aria-label="Attendance filter" className="mt-6 flex gap-6 border-b border-line">
+        {['All courses', 'Live now'].map((label, index) => (
+          <button key={label} type="button" aria-pressed={liveOnly === (index === 1)}
+            onClick={() => setLive(index === 1 ? '1' : '')}
+            className="h-11 border-b-2 border-transparent text-base font-medium text-secondary hover:text-ink aria-pressed:border-tealdeep aria-pressed:text-tealdeep">
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="staff-list @container mt-4" aria-busy={courses.isFetching} inert={courses.isPlaceholderData || undefined}>
+        {visible.length > 0 && (
+          <div aria-hidden="true" className="hidden @[53rem]:block">
+            <div className="course-row border-b border-line py-3 text-sub font-medium text-secondary">
+              <span>Course</span><span>Teacher</span><span className="text-right">Enrolled</span><span className="text-right">Cycle</span>
+            </div>
+          </div>
+        )}
+        {courses.data && liveOnly && !visible.length && rows.length > 0 && (
+          <p className="py-10 text-base">No live classes in these results.</p>
+        )}
         {queryGate(courses, 'courses', { pending: <SkeletonRows /> })}
 
         {courses.data && courses.data.courses.length === 0 ? (
@@ -65,52 +96,45 @@ export function CoursesRoute() {
         ) : null}
 
         <ul>
-          {courses.data?.courses.map((course) => {
-            // The whole row is the tap target, and it opens the course's
-            // class list first (every Class Attendance session) — never
-            // a room directly, so tapping a course cannot land a teacher
-            // in seq 4 when they meant seq 1. The room is one more tap
-            // from that list, with a shortcut card for the live/next
-            // class. One link, one tab stop.
-            // Secondary columns hide below md so the row stays one row
-            // and the course name keeps its width on a phone.
+          {visible.map((course) => {
             const content = (
               <>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-md font-medium text-ink">{course.name}</p>
-                  <p className="mt-0.5 text-sub text-secondary">
-                    {formatDate(course.cycle_start)} to {formatDate(course.cycle_end)}
-                    {course.teacher ? ` · ${course.teacher}` : ''}
+                <div className="min-w-0">
+                  <div className="flex items-center gap-3">
+                    <p className="min-w-0 break-words text-md font-semibold text-ink">{course.name}</p>
+                    {course.live_session_id ? <Live /> : null}
+                  </div>
+                  <p className="mt-1 text-sub text-secondary">
+                    {formatDate(course.cycle_start)} – {formatDate(course.cycle_end)}
+                  </p>
+                  <p className="mt-1 text-sub text-secondary @[53rem]:hidden">
+                    {course.teacher && `${course.teacher} · `}{course.enrolled} enrolled · {cycleLabel(course.cycle_state)}
                   </p>
                 </div>
-
-                {course.live_session_id ? <Live /> : null}
-
-                <p className="hidden shrink-0 text-sub text-secondary md:block">
-                  <span className="num text-ink">{course.enrolled}</span> enrolled
-                </p>
-
-                <p className="hidden w-[5.5rem] shrink-0 text-right text-sub text-secondary md:block">
-                  {cycleLabel(course.cycle_state)}
-                </p>
-
-                <span
-                  aria-hidden="true"
-                  className="shrink-0 rounded-pill border border-tealdeep/40 bg-tealsoft px-3 py-1.5 text-sub font-medium text-tealdeep"
-                >
-                  View classes
-                </span>
-                <ChevronRight className="hidden h-4 w-4 shrink-0 text-muted sm:block" />
+                <span className="hidden truncate text-base @[53rem]:block" title={course.teacher}>{course.teacher || '—'}</span>
+                <span className="hidden text-right tabular-nums @[53rem]:block">{course.enrolled}<span className="sr-only"> enrolled</span></span>
+                <span className="hidden text-right text-sub text-secondary @[53rem]:block">{cycleLabel(course.cycle_state)}</span>
+                <span className="sr-only">View classes</span>
+                <ChevronRight className="h-4 w-4 text-muted group-hover:text-tealdeep" />
               </>
             )
             return (
-              <li key={course.course_id} className="border-b border-line">
-                <Link
+              <li key={course.course_id} className="course-line border-b border-line">
+                <Link state={linkState}
                   to={`/courses/${course.course_id}`}
-                  className="flex items-center gap-4 py-3 transition-[color,background-color,border-color,opacity,transform] hover:bg-subtle active:bg-subtle"
+                  onPointerEnter={warmClasses}
+                  onFocus={warmClasses}
+                  className="course-row group -mx-3 rounded-md px-3 py-4 transition-colors hover:bg-subtle focus-visible:outline-tealdeep active:bg-subtle"
                 >
                   {content}
                 </Link>
+                {!allowed ? null : course.live_session_id ? (
+                  <Link state={linkState} className="room-link" to={`/rooms/${course.live_session_id}`} title={course.name}
+                    onPointerEnter={warmRoom} onFocus={warmRoom}>Join room</Link>
+                ) : course.next_session_id ? (
+                  <Link state={linkState} className="room-link" to={`/rooms/${course.next_session_id}`} aria-label={`Start ${course.name}`}
+                    onPointerEnter={warmRoom} onFocus={warmRoom}>Start class</Link>
+                ) : null}
               </li>
             )
           })}

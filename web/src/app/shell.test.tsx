@@ -80,12 +80,12 @@ describe('AppShell mobile navigation', () => {
       ['Students', '/admin/students'],
       ['Rewards', '/rewards'],
       ['Redemptions', '/rewards/redemptions'],
-      ['Movement', '/points'],
+      ['Points', '/points'],
       ['Migration & sync', '/admin/migration'],
       ['Roles', '/admin/roles'],
       ['Audit', '/admin/audit'],
       ['Staff', '/admin/staff'],
-      ['Sessions', '/account'],
+      ['Account', '/account'],
     ]
     for (const [name, href] of expected) {
       expect(withinMobile.getByRole('link', { name }), name).toHaveAttribute('href', href)
@@ -139,4 +139,57 @@ describe('AppShell rail active states', () => {
     expect(within(rail).getByRole('link', { name: 'Redemptions' })).toHaveAttribute('aria-current', 'page')
     expect(within(rail).getByRole('link', { name: 'Rewards' })).not.toHaveAttribute('aria-current')
   })
+})
+
+it('keeps search and hash on session expiry', async () => {
+ const {router}=renderShell('/courses/5?q=a%20b#list',()=>problem(401,'Expired'))
+ await screen.findByText('Staff login')
+ expect(new URLSearchParams(router.state.location.search).get('next')).toBe('/courses/5?q=a%20b#list')
+})
+it('denies a direct visit before mounting the page',async()=>{
+ renderShell('/rewards',()=>({status:200,body:{...fullMe, permissions:[]}}))
+ expect(await screen.findByRole('alert')).toHaveTextContent(/access/i)
+ expect(screen.queryByText('Rewards page')).toBeNull()
+})
+it('shows a failed logout in place',async()=>{
+ renderShell('/courses',okMe)
+ await screen.findByText('Courses page')
+ stubFetch(()=>problem(500,'Logout failed'))
+ fireEvent.click(screen.getByText('Sign out'))
+ expect(await screen.findByRole('alert')).toHaveTextContent('Logout failed')
+})
+
+import { api } from '../shared/api/client'
+it('keeps a draft mounted and offers the exact sign-in link after expiry', async () => {
+  renderShell('/courses?live=1#list',okMe)
+  const page = await screen.findByText('Courses page')
+  page.dataset.staffDirty='true'
+  stubFetch(()=>problem(401,'Expired'))
+  await expect(api('/courses')).rejects.toThrow()
+  expect(await screen.findByText('sign in again')).toHaveAttribute('href','/login?next=%2Fcourses%3Flive%3D1%23list')
+  expect(page).toBeVisible()
+  expect(screen.getByText('sign in again')).toHaveAttribute('target', '_blank')
+  stubFetch(()=>({status:200,body:{...fullMe,user_id:'other'}}))
+  fireEvent.click(screen.getByText('Resume work'))
+  expect(await screen.findByText(/same account to resume/)).toBeVisible()
+  stubFetch(()=>({status:200,body:fullMe}))
+  fireEvent.click(screen.getByText('Resume work'))
+  await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull())
+  expect(page).toBeVisible()
+})
+
+it('keeps a draft on cancelled sign-out and navigation, then proceeds to the requested URL', async () => {
+  const {router} = renderShell('/courses', okMe)
+  const page = await screen.findByText('Courses page')
+  page.dataset.staffDirty = 'true'
+  fireEvent.click(screen.getAllByRole('button',{name:'Sign out'})[0]!)
+  fireEvent.click(within(await screen.findByRole('dialog',{name:/Sign out and discard/})).getByText('Cancel'))
+  const leave = () => { void router.navigate('/account?tab=devices#active') }
+  leave()
+  fireEvent.click(within(await screen.findByRole('dialog',{name:/Discard unsaved/})).getByText('Cancel'))
+  expect(page).toBeVisible()
+  leave()
+  fireEvent.click(await screen.findByText('Discard and leave'))
+  expect(await screen.findByText('Sessions page')).toBeVisible()
+  expect(router.state.location).toMatchObject({search:'?tab=devices',hash:'#active'})
 })

@@ -37,6 +37,15 @@ func (r *recordingPublisher) count() int {
 	return len(r.events)
 }
 
+func (r *recordingPublisher) last() CheckinEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.events) == 0 {
+		return CheckinEvent{}
+	}
+	return r.events[len(r.events)-1]
+}
+
 // testLedger wires a Ledger over db's repositories the way main does.
 func testLedger(db *store.Store, pub EventPublisher) *Ledger {
 	return NewLedger(db, db.Points(), db.Attendance(), db.Courses(), db.Rewards(), db.Admin(), db.Students(), db.Attendance(), NewEligibility(db.Points(), db.Attendance()), pub)
@@ -414,4 +423,62 @@ func TestLedgerAwardCampaignRace(t *testing.T) {
 		t.Fatalf("balance after campaign race: got %d, want 10", got)
 	}
 	ledgerDrift(t, pool, fx.studentID)
+}
+
+func TestClassAwardConcurrentRetry(t *testing.T) {
+	pool := testdb.OpenWithMaxConns(t, 6)
+	fx := newRaceFixture(t, pool, nil)
+	rec := &recordingPublisher{}
+	l := testLedger(store.New(pool), rec)
+	key := uuid.New()
+	award := func(points int32) (Result, error) {
+		return l.AwardClassWithOperation(context.Background(), fx.sessionID, fx.studentID, points, fx.actor, key)
+	}
+	results := make(chan Result, 5)
+	for range 5 {
+		go func() {
+			res, err := award(5)
+			if err != nil {
+				t.Errorf("retry: %v", err)
+			}
+			results <- res
+		}()
+	}
+	first := <-results
+	for range 4 {
+		if got := <-results; got.EntryID != first.EntryID || got.Balance != first.Balance {
+			t.Errorf("different result: %+v vs %+v", got, first)
+		}
+	}
+	if _, err := award(6); err == nil {
+		t.Error("accepted a changed amount on a used key")
+	}
+	_, entries := recordScanCounts(t, pool, fx.sessionID, fx.studentID)
+	if first.EntryID == 0 || entries != 1 || rec.count() != 1 {
+		t.Fatalf("first=%+v entries=%d events=%d", first, entries, rec.count())
+	}
+}
+
+func TestAdjustmentRetryReturnsOriginalBalance(t *testing.T) {
+	pool := testdb.OpenWithMaxConns(t, 4)
+	fx := newRaceFixture(t, pool, nil)
+	l := raceLedger(pool)
+	key := uuid.New()
+	adjust := func(reason string) (Result, error) {
+		return l.AdjustWithOperation(context.Background(), fx.studentID, 5, reason, fx.actor, key)
+	}
+	first, err := adjust("Participation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Adjust(context.Background(), fx.studentID, 3, "Other", fx.actor); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := adjust("Participation")
+	if err != nil || retry.Balance != first.Balance || retry.EntryID != first.EntryID {
+		t.Fatalf("first=%+v retry=%+v err=%v", first, retry, err)
+	}
+	if _, err := adjust("Changed"); err == nil {
+		t.Fatal("accepted changed reason")
+	}
 }

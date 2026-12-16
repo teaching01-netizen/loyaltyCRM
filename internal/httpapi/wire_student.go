@@ -7,6 +7,7 @@ import (
 
 	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/service"
+	"github.com/warwick/checkin/internal/store"
 )
 
 // --- The student surface --------------------------------------------------
@@ -23,6 +24,7 @@ type studentRewardRow struct {
 }
 
 type catalogueResponse struct {
+	StudentID      string             `json:"student_id,omitempty"`
 	Balance        int32              `json:"balance"`
 	Rewards        []studentRewardRow `json:"rewards"`
 	PerClassPoints int32              `json:"per_class_points,omitempty"`
@@ -65,12 +67,13 @@ type bagRow struct {
 }
 
 type profileResponse struct {
-	Student studentRow            `json:"student"`
-	Months  []string              `json:"months"`
-	Month   string                `json:"month"`
-	Entries []ledgerRow           `json:"entries"`
-	Bag     []bagRow              `json:"bag"`
-	You     *service.SessionState `json:"you"`
+	SignedIn bool                  `json:"signed_in,omitempty"`
+	Student  studentRow            `json:"student"`
+	Months   []string              `json:"months"`
+	Month    string                `json:"month"`
+	Entries  []ledgerRow           `json:"entries"`
+	Bag      []bagRow              `json:"bag"`
+	You      *service.SessionState `json:"you"`
 	// The school's pickup words, from operator config (see config.Load).
 	// Empty when unset: the bag then asks the student to ask at the office
 	// rather than printing hours nobody confirmed.
@@ -252,4 +255,32 @@ func toCampaignRecipients(rows []service.MovementView) campaignRecipientListResp
 		next = &last
 	}
 	return campaignRecipientListResponse{Recipients: out, NextCursor: next}
+}
+
+// --- Student devices (SEC-002) -------------------------------------------
+
+type studentDeviceRow struct {
+	SessionID   string    `json:"session_id"`
+	IP          string    `json:"ip"`
+	UserAgent   string    `json:"user_agent"`
+	CreatedAt   time.Time `json:"created_at"`
+	LastSeenAt  time.Time `json:"last_seen_at"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	ThisSession bool      `json:"this_session"`
+}
+
+type studentDeviceListResponse struct {
+	Devices []studentDeviceRow `json:"devices"`
+}
+
+func toStudentDevices(rows []store.LoginSessionRow, currentHash string) studentDeviceListResponse {
+	out := make([]studentDeviceRow, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, studentDeviceRow{
+			SessionID: row.Hash, IP: row.IP, UserAgent: row.UserAgent,
+			CreatedAt: row.CreatedAt, LastSeenAt: row.LastSeenAt, ExpiresAt: row.ExpiresAt,
+			ThisSession: row.Hash == currentHash && currentHash != "",
+		})
+	}
+	return studentDeviceListResponse{Devices: out}
 }

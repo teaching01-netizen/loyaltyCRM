@@ -20,6 +20,7 @@ import (
 // adminStaffRepo is exactly the store.Admin methods this aggregate calls.
 type adminStaffRepo interface {
 	Staff(ctx context.Context) ([]store.StaffRow, error)
+	StaffByID(ctx context.Context, id uuid.UUID) (store.StaffRow, error)
 	Roles(ctx context.Context) ([]domain.Role, error)
 	CreateStaff(ctx context.Context, q store.Querier, email, fullName, hash string, roleID int64, actorID uuid.UUID) (uuid.UUID, error)
 	SetStaffActive(ctx context.Context, q store.Querier, id uuid.UUID, active bool) error
@@ -37,10 +38,12 @@ type adminStaffRepo interface {
 	SetStaffPassword(ctx context.Context, q store.Querier, id uuid.UUID, hash string) error
 	StaffSessions(ctx context.Context, userID uuid.UUID) ([]store.Session, error)
 	RevokeSession(ctx context.Context, userID uuid.UUID, sessionID string) (bool, error)
+	RevokeSessionQ(ctx context.Context, q store.Querier, userID uuid.UUID, sessionID string) (bool, error)
 }
 
 type adminUsers interface {
 	DeleteUserSessionsQ(ctx context.Context, q store.Querier, userID uuid.UUID) error
+	DeleteUserSessionsExceptQ(ctx context.Context, q store.Querier, userID uuid.UUID, keepStoredID string) error
 }
 
 type AdminStaff struct {
@@ -109,8 +112,8 @@ func (a *AdminStaff) CreateStaff(ctx context.Context, email, fullName, password 
 	if strings.TrimSpace(fullName) == "" {
 		return uuid.Nil, errs.FieldValidation("full_name", "Add the person's name.")
 	}
-	if len(password) < 10 {
-		return uuid.Nil, errs.FieldValidation("password", "Use at least 10 characters.")
+	if err := validateNewPassword(password, email, fullName); err != nil {
+		return uuid.Nil, errs.FieldValidation("password", passwordPolicyMessage(err))
 	}
 
 	hash, err := HashPassword(password)
@@ -301,8 +304,17 @@ func (a *AdminStaff) DeleteRole(ctx context.Context, id int64, actor domain.User
 // password. There is no email flow in this deployment; an administrator who
 // can sign in can unblock a locked-out colleague.
 func (a *AdminStaff) ResetStaffPassword(ctx context.Context, id uuid.UUID, password string, actor domain.User) error {
-	if len(password) < 10 {
-		return errs.FieldValidation("password", "Use at least 10 characters.")
+	// Screened against the same policy as every other set-point, anchored
+	// on the target account (SEC-013).
+	target, err := a.repo.StaffByID(ctx, id)
+	if err != nil {
+		if store.IsNotFound(err) {
+			return errs.NotFound("account")
+		}
+		return errs.Internal(err)
+	}
+	if err := validateNewPassword(password, target.Email, target.FullName); err != nil {
+		return errs.FieldValidation("password", passwordPolicyMessage(err))
 	}
 	hash, err := HashPassword(password)
 	if err != nil {
@@ -319,6 +331,49 @@ func (a *AdminStaff) ResetStaffPassword(ctx context.Context, id uuid.UUID, passw
 			return nil, err
 		}
 		return &store.AuditSpec{Actor: &actor.ID, Action: ActStaffPassword, Entity: "user", EntityID: id.String(), Before: nil, After: map[string]any{"sessions_revoked": true}}, nil
+	})
+	if err != nil {
+		return errs.As(err)
+	}
+	return nil
+}
+
+// AdminRevokeSession ends one of another account's sessions, audited. The
+// deletion is the effect: the victim's next request fails authentication.
+func (a *AdminStaff) AdminRevokeSession(ctx context.Context, userID uuid.UUID, sessionID string, actor domain.User) (bool, error) {
+	var revoked bool
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
+		ok, err := a.repo.RevokeSessionQ(ctx, tx, userID, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		revoked = ok
+		if !ok {
+			return nil, nil
+		}
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActSessionTerminate, Entity: "user", EntityID: userID.String(), After: map[string]any{"session_id": sessionID}}, nil
+	})
+	if err != nil {
+		return false, errs.As(err)
+	}
+	return revoked, nil
+}
+
+// AdminRevokeAllSessions ends every session of an account except the
+// caller's own current one (so an administrator cannot lock themselves out
+// through this surface), audited.
+func (a *AdminStaff) AdminRevokeAllSessions(ctx context.Context, userID uuid.UUID, keepStoredID string, actor domain.User) error {
+	if _, err := a.repo.StaffByID(ctx, userID); err != nil {
+		if store.IsNotFound(err) {
+			return errs.NotFound("account")
+		}
+		return errs.Internal(err)
+	}
+	err := a.tx.Audited(ctx, func(tx store.Querier) (*store.AuditSpec, error) {
+		if err := a.users.DeleteUserSessionsExceptQ(ctx, tx, userID, keepStoredID); err != nil {
+			return nil, err
+		}
+		return &store.AuditSpec{Actor: &actor.ID, Action: ActSessionTerminate, Entity: "user", EntityID: userID.String(), After: map[string]any{"sessions_revoked": "all_but_actor"}}, nil
 	})
 	if err != nil {
 		return errs.As(err)

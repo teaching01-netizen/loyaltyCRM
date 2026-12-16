@@ -1,3 +1,4 @@
+import { meQuery } from '../shared/api/ops/session'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -7,6 +8,7 @@ import { AdminStudentsRoute } from './admin-students'
 
 function renderStudents() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(meQuery.queryKey, {permissions: ['point']})
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/admin/students']}>
@@ -117,8 +119,8 @@ describe('AdminStudents rows', () => {
                 full_name: 'Payton Rodboon',
                 wcode: 'W240567',
                 school: 'Suankularb School',
-                phone: '0812345678',
-                parent_phone: '0898765432',
+                phone: '••••••5678',
+                parent_phone: '••••••5432',
                 balance: 120,
                 is_active: true,
                 expires_at: '2099-01-01',
@@ -135,8 +137,8 @@ describe('AdminStudents rows', () => {
                 full_name: 'Old Student',
                 wcode: 'W240569',
                 school: 'Other School',
-                phone: '0800000000',
-                parent_phone: '0811111111',
+                phone: '••••••0000',
+                parent_phone: '••••••1111',
                 balance: 0,
                 is_active: true,
                 expires_at: '2020-01-01',
@@ -152,8 +154,8 @@ describe('AdminStudents rows', () => {
     await screen.findByRole('link', { name: /Payton Rodboon/ })
     expect(screen.getByText(/Suankularb School/)).toBeInTheDocument()
     expect(screen.getByText(/W240567/)).toBeInTheDocument()
-    expect(screen.getByText(/0812345678/)).toBeInTheDocument()
-    expect(screen.getByText(/0898765432/)).toBeInTheDocument()
+    expect(screen.getByText(/5678/)).toBeInTheDocument()
+    expect(screen.getByText(/5432/)).toBeInTheDocument()
     expect(screen.getByText(/Active · Expired date: 1 Jan 2099/)).toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: 'Terminate' })).toHaveLength(2)
 
@@ -181,4 +183,21 @@ describe('AdminStudents rows', () => {
     const expected = ['W-code', 'First name', 'Last name', 'Nickname', 'Phone', 'Parent phone', 'School']
     expect(labels.filter((label) => expected.includes(label ?? ''))).toEqual(expected)
   })
+})
+
+it('explains capped results and keeps a new student draft on cancelled dismissal',async()=>{
+  const students=Array.from({length:21},(_,i)=>({student_id:String(i),full_name:'Student '+i,wcode:'W1000'+i,is_active:true}))
+  stubFetch(()=>({status:200,body:{students,permissions:['student']}}))
+  renderStudents()
+  const expand = await screen.findByText('Show up to 50 matches')
+  expect(screen.queryByText('Student 20')).toBeNull()
+  fireEvent.click(expand)
+  expect(await screen.findByText('Student 20')).toBeVisible()
+  fireEvent.click(screen.getByText('New student'))
+  const field=await screen.findByLabelText('First name')
+  fireEvent.change(field,{target:{value:'Ada'}})
+  fireEvent.click(screen.getByText('Cancel'))
+  const prompt=await screen.findByRole('dialog',{name:'Discard unsaved changes?'})
+  fireEvent.click(within(prompt).getByText('Cancel'))
+  expect(field).toHaveValue('Ada')
 })

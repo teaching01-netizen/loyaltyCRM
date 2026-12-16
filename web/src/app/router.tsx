@@ -1,57 +1,37 @@
 import { lazy, Suspense, useState, type ReactNode } from 'react'
-import { createBrowserRouter, Outlet, ScrollRestoration, useLocation, useNavigate } from 'react-router-dom'
-import { Link } from 'react-router-dom'
+import { createBrowserRouter, Navigate, Outlet, ScrollRestoration, useLocation, useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
+import { signOutStudent } from '../shared/api/ops/session'
 import { Button } from '../shared/ui/button'
-import { BalanceNumber, CameraIcon, Skeleton, StudentShell, StudentTabs, WarwickMark } from '../shared/ui/student'
+import { ErrorBanner, QrIcon, Skeleton, Spinner, StudentShell, StudentTabs, WarwickLogo } from '../shared/ui/student'
 import { StudentPocketProvider, useStudentPocket } from '../shared/student-data'
 import { AppShell } from './shell'
+import { loadClasses, loadRoom } from './attendance-intent'
+import { recoverable } from './chunk-recovery'
+import { DocumentTitle } from './document-title'
 
 // Every route page is a lazy chunk. The student pocket must not download
 // the staff admin surfaces (or the reverse) to render its first screen:
 // each page loads its own code on navigation, and shared chrome (shells,
 // tab bar) stays in the entry chunk. Heavy libraries follow the same rule
 // inside their pages -- e.g. the QR decoder loads only when a camera opens.
-
-// Stale-deploy recovery for lazy chunks. A tab opened before a deploy
-// holds old chunk hashes; hashed assets are immutable, so its next
-// navigation asks for a file the new bundle no longer has and the import
-// rejects. Reloading once picks up the new index and entry -- the normal
-// case resolves invisibly. The timestamp guard keeps a genuinely broken
-// chunk from reload-looping: a second failure within 30s falls through
-// to the route's error screen instead.
-function recoverable<T>(load: () => Promise<T>): Promise<T> {
-  return load().catch((error: unknown) => {
-    let last = 0
-    try {
-      last = Number(sessionStorage.getItem('chunk-reload-at') ?? 0)
-      if (Date.now() - last > 30_000) {
-        sessionStorage.setItem('chunk-reload-at', String(Date.now()))
-      }
-    } catch {
-      // Storage unavailable (private mode): fall through to the error screen.
-    }
-    if (last === 0 || Date.now() - last > 30_000) {
-      window.location.reload()
-      // The reload replaces this page; stay pending so Suspense keeps the
-      // fallback until it arrives.
-      return new Promise<T>(() => {})
-    }
-    throw error
-  })
-}
+// recoverable() adds stale-deploy and error-screen recovery around each
+// lazy import (see chunk-recovery.ts).
 
 const LoginRoute = lazy(() => recoverable(() => import('../routes/login').then((m) => ({ default: m.LoginRoute }))))
 const CoursesRoute = lazy(() => recoverable(() => import('../routes/courses').then((m) => ({ default: m.CoursesRoute }))))
-const CourseClassesRoute = lazy(() => recoverable(() => import('../routes/course-classes').then((m) => ({ default: m.CourseClassesRoute }))))
-const RoomRoute = lazy(() => recoverable(() => import('../routes/room').then((m) => ({ default: m.RoomRoute }))))
+const CourseClassesRoute = lazy(() => recoverable(() => loadClasses().then((m) => ({ default: m.CourseClassesRoute }))))
+const RoomRoute = lazy(() => recoverable(() => loadRoom().then((m) => ({ default: m.RoomRoute }))))
 const AdminAuditRoute = lazy(() => recoverable(() => import('../routes/admin-audit').then((m) => ({ default: m.AdminAuditRoute }))))
 const AdminRolesRoute = lazy(() => recoverable(() => import('../routes/admin-roles').then((m) => ({ default: m.AdminRolesRoute }))))
 const AccountRoute = lazy(() => recoverable(() => import('../routes/account').then((m) => ({ default: m.AccountRoute }))))
+const ChangePasswordRoute = lazy(() => recoverable(() => import('../routes/change-password').then((m) => ({ default: m.ChangePasswordRoute }))))
 const LandingRoute = lazy(() => recoverable(() => import('../routes/landing').then((m) => ({ default: m.LandingRoute }))))
 const StudentLoginRoute = lazy(() => recoverable(() => import('../routes/student-login').then((m) => ({ default: m.StudentLoginRoute }))))
 const StudentHomeRoute = lazy(() => recoverable(() => import('../routes/student-home').then((m) => ({ default: m.StudentHomeRoute }))))
 const StudentRewardsRoute = lazy(() => recoverable(() => import('../routes/student-rewards').then((m) => ({ default: m.StudentRewardsRoute }))))
 const StudentBagRoute = lazy(() => recoverable(() => import('../routes/student-bag').then((m) => ({ default: m.StudentBagRoute }))))
+const StudentDevicesRoute = lazy(() => recoverable(() => import('../routes/student-devices').then((m) => ({ default: m.StudentDevicesRoute }))))
 const StudentCourseRoute = lazy(() => recoverable(() => import('../routes/student-course').then((m) => ({ default: m.StudentCourseRoute }))))
 const RewardsRoute = lazy(() => recoverable(() => import('../routes/rewards').then((m) => ({ default: m.RewardsRoute }))))
 const RedemptionsRoute = lazy(() => recoverable(() => import('../routes/redemptions').then((m) => ({ default: m.RedemptionsRoute }))))
@@ -88,16 +68,30 @@ function suspended(element: ReactNode) {
 //
 // The student surface sits outside the shell on purpose: it has no staff
 // session, no navigation and no identity beyond the W-code the student types.
+// Top-level pages carry their own DocumentTitle; the shell routes (AppShell,
+// PocketFrame) render one for every child. Each route declares its page name
+// in `handle.title` for document.title (WCAG 2.4.2).
+function page(element: ReactNode) {
+  return suspended(
+    <>
+      <DocumentTitle />
+      {element}
+    </>,
+  )
+}
+
 export const router = createBrowserRouter([
   {
     path: '/login',
-    element: suspended(<LoginRoute />),
+    element: page(<LoginRoute />),
     errorElement: <RouteLoadError />,
+    handle: { title: 'Staff sign in' },
   },
   {
     path: '/student/login',
-    element: suspended(<StudentLoginRoute />),
+    element: page(<StudentLoginRoute />),
     errorElement: <RouteLoadError />,
+    handle: { title: 'Student sign in' },
   },
   {
     // The pivot frame: one shell and tab bar across the three pocket pages,
@@ -106,51 +100,58 @@ export const router = createBrowserRouter([
     element: <PocketFrame />,
     errorElement: <RouteLoadError />,
     children: [
-      { path: '/student', element: suspended(<StudentHomeRoute />) },
-      { path: '/student/rewards', element: suspended(<StudentRewardsRoute />) },
-      { path: '/student/bag', element: suspended(<StudentBagRoute />) },
-      { path: '/student/courses/:courseId', element: suspended(<StudentCourseRoute />) },
+      { path: '/student', element: suspended(<StudentHomeRoute />), handle: { title: 'Classes' } },
+      { path: '/student/rewards', element: suspended(<StudentRewardsRoute />), handle: { title: 'Rewards' } },
+      { path: '/student/bag', element: suspended(<StudentBagRoute />), handle: { title: 'Bag' } },
+      { path: '/student/devices', element: suspended(<StudentDevicesRoute />), handle: { title: 'Your devices' } },
+      { path: '/student/courses/:courseId', element: suspended(<StudentCourseRoute />), handle: { title: 'Course' } },
     ],
   },
   {
     path: '/checkin/:token',
-    element: suspended(<CheckInRoute />),
+    element: page(<CheckInRoute />),
     errorElement: <RouteLoadError />,
+    handle: { title: 'Check-in' },
   },
   {
     path: '/',
-    element: suspended(<LandingRoute />),
+    element: page(<LandingRoute />),
     errorElement: <RouteLoadError />,
+    handle: { title: 'Class check-in' },
   },
   {
     element: <AppShell />,
     errorElement: <RouteError />,
     children: [
-      { path: 'courses', element: suspended(<CoursesRoute />) },
-      { path: 'courses/:courseId', element: suspended(<CourseClassesRoute />) },
-      { path: 'rooms/:sessionId', element: suspended(<RoomRoute />) },
-      { path: 'rooms/:sessionId/absences', element: suspended(<AbsencesRoute />) },
-      { path: 'rewards', element: suspended(<RewardsRoute />) },
-      { path: 'rewards/redemptions', element: suspended(<RedemptionsRoute />) },
-      { path: 'students/:studentId', element: suspended(<LedgerRoute />) },
-      { path: 'points', element: suspended(<PointsRoute />) },
-      { path: 'admin/courses', element: suspended(<AdminCoursesRoute />) },
-      { path: 'admin/courses/:courseId/enrol', element: suspended(<EnrolRoute />) },
-      { path: 'admin/campaigns', element: suspended(<AdminCampaignsRoute />) },
-      { path: 'admin/students', element: suspended(<AdminStudentsRoute />) },
-      { path: 'admin/staff', element: suspended(<AdminStaffRoute />) },
-      { path: 'admin/migration', element: suspended(<AdminMigrationRoute />) },
-      { path: 'admin/roles', element: suspended(<AdminRolesRoute />) },
-      { path: 'admin/audit', element: suspended(<AdminAuditRoute />) },
-      { path: 'account', element: suspended(<AccountRoute />) },
+      { path: 'courses', element: suspended(<CoursesRoute />), handle: { title: 'Class attendance' } },
+      { path: 'courses/:courseId', element: suspended(<CourseClassesRoute />), handle: { title: 'Course classes' } },
+      { path: 'rooms/:sessionId', element: suspended(<RoomRoute />), handle: { title: 'Class room' } },
+      { path: 'rooms/:sessionId/absences', element: suspended(<AbsencesRoute />), handle: { title: 'Absences' } },
+      { path: 'rewards', element: suspended(<RewardsRoute />), handle: { title: 'Rewards' } },
+      { path: 'rewards/redemptions', element: suspended(<RedemptionsRoute />), handle: { title: 'Redemptions' } },
+      { path: 'students/:studentId', element: suspended(<LedgerRoute />), handle: { title: 'Student ledger' } },
+      { path: 'points', element: suspended(<PointsRoute />), handle: { title: 'Points' } },
+      { path: 'admin/courses', element: suspended(<AdminCoursesRoute />), handle: { title: 'Courses admin' } },
+      { path: 'admin/courses/:courseId/enrol', element: suspended(<EnrolRoute />), handle: { title: 'Enrolment' } },
+      { path: 'admin/campaigns', element: suspended(<AdminCampaignsRoute />), handle: { title: 'Campaigns' } },
+      { path: 'admin/students', element: suspended(<AdminStudentsRoute />), handle: { title: 'Students admin' } },
+      { path: 'admin/staff', element: suspended(<AdminStaffRoute />), handle: { title: 'Staff' } },
+      { path: 'admin/migration', element: suspended(<AdminMigrationRoute />), handle: { title: 'Migration & sync' } },
+      { path: 'admin/roles', element: suspended(<AdminRolesRoute />), handle: { title: 'Roles' } },
+      { path: 'admin/audit', element: suspended(<AdminAuditRoute />), handle: { title: 'Audit log' } },
+      { path: 'account', element: suspended(<AccountRoute />), handle: { title: 'Account' } },
+      { path: 'account/password', element: suspended(<ChangePasswordRoute />), handle: { title: 'Change password' } },
+      { path: 'account/mfa', element: <Navigate to="/account" replace />, handle: { title: 'Account' } },
     ],
   },
-  { path: '*', element: <NotFound /> },
+  { path: '/login/mfa', element: <Navigate to="/login" replace />, handle: { title: 'Staff sign in' } },
+  { path: '*', element: page(<NotFound />), handle: { title: 'Page not found' } },
 ])
 
 function PocketFrame() {
   return (
     <StudentPocketProvider kind={{ type: 'login' }}>
+      <DocumentTitle />
       <StudentShell tabs footer={<PocketTabs />}>
         <PocketTopBar />
         <Outlet />
@@ -167,42 +168,50 @@ const LazyQrScanner = lazy(() =>
   import('../shared/ui/qr-scanner').then((m) => ({ default: m.QrScanner })),
 )
 
-// PocketTopBar is the frame's persistent strip: the mark on the left, a
-// permanent Scan button and the one balance pill on the right — same
-// place on every pocket page, so both become muscle memory. It renders
-// outside <Outlet />, so it never remounts or re-animates between tabs;
-// pages dropped their own duplicate pills and balance blocks. Home is
-// the exception: its slim points card carries the balance there.
+// Keep Scan stationary between tabs. Each screen owns its balance.
 function PocketTopBar() {
-  const { balance } = useStudentPocket()
   const navigate = useNavigate()
-  const { pathname } = useLocation()
   const [scanning, setScanning] = useState(false)
+  const client = useQueryClient()
+  const { identity, bag, redeem, cancel, sessionChanged } = useStudentPocket()
+  const [leaving, setLeaving] = useState(false)
+  const [failed, setFailed] = useState(false)
+  async function signOut() {
+    setLeaving(true)
+    setFailed(false)
+    try {
+      await signOutStudent(client)
+      navigate('/student/login', { replace: true })
+    } catch {
+      setLeaving(false)
+      setFailed(true)
+    }
+  }
   return (
-    <div className="flex items-center justify-between gap-3 pb-5 pt-1">
-      <WarwickMark className="h-6 w-auto" />
-      <span className="flex shrink-0 items-center gap-2">
-        <button
-          type="button"
-          aria-label="Scan QR code to check in"
-          onClick={() => setScanning(true)}
-          className="flex min-h-touch items-center gap-1.5 rounded-full bg-tealsoft px-3.5 text-sub font-semibold text-tealdeep transition-opacity hover:opacity-80"
-        >
-          <CameraIcon />
-          <span>Scan</span>
-        </button>
-        {pathname === '/student' ? null : (
-          <Link
-            to="/student/rewards"
-            aria-label="Your points, view rewards"
-            className="flex min-h-touch shrink-0 items-center gap-1.5 rounded-full bg-subtle px-3.5 text-sub font-medium text-ink"
-          >
-            <BalanceNumber value={balance} /> <span>points</span>
-          </Link>
-        )}
-      </span>
+    <div className="student-top flex flex-wrap items-center justify-between gap-3">
+      {identity ? (
+        <div className="min-w-min flex-1">
+          <p className="font-medium">{identity.nickname || identity.full_name}</p>
+          <p className="whitespace-nowrap font-mono text-sub text-secondary">{identity.wcode}</p>
+        </div>
+      ) : <WarwickLogo className="h-8 w-auto" />}
+      <button type="button" disabled={leaving || redeem.isPending || cancel.isPending} className="min-h-touch text-secondary" onClick={signOut}>
+        {leaving ? 'Signing out…' : 'Sign out'}
+      </button>
+      <button
+        type="button"
+        aria-label="Scan QR code to check in"
+        onClick={() => setScanning(true)}
+        className="student-scan flex min-h-touch items-center gap-2 rounded-full bg-tealdeep px-5 text-base font-semibold text-surface"
+      >
+        {scanning ? <Spinner /> : <QrIcon />}
+        <span>Scan</span>
+      </button>
+      {sessionChanged && <ErrorBanner message="Student session changed on this device. Check the name and student number." />}
+      {failed && <ErrorBanner message="Couldn’t confirm sign-out. Check your connection and try signing out again." />}
+      {!identity && bag.isError && <button className="min-h-touch text-tealdeep" onClick={() => void bag.refetch()}>Couldn’t check your name. Try again</button>}
       {scanning ? (
-        <Suspense fallback={null}>
+        <Suspense fallback={<p role="status">Opening scanner…</p>}>
           <LazyQrScanner
             open
             onClose={() => setScanning(false)}
@@ -231,12 +240,15 @@ function PocketTabs() {
 // fresh reload cannot fetch the page's chunk (server down, chunk really
 // gone). The offer is always a reload.
 function RouteLoadError() {
+  const { pathname } = useLocation()
+  const studentEntry = pathname === '/' || pathname.startsWith('/student') || pathname.startsWith('/checkin')
   return (
     <main className="mx-auto max-w-narrow px-6 py-24">
       <h1 className="text-xl">This page could not load</h1>
       <p className="mt-3 text-body">
         The connection dropped or the app was just updated. Reload the page and try again.
       </p>
+      {studentEntry && <a className="mt-4 flex min-h-touch items-center text-tealdeep" href="/">Back to start</a>}
       <Button className="mt-6" onClick={() => window.location.reload()}>
         Reload page
       </Button>

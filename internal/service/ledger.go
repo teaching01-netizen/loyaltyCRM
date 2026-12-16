@@ -89,13 +89,14 @@ type ledgerAdmin interface {
 
 type ledgerStudents interface {
 	IsEnrolledQ(ctx context.Context, q store.Querier, courseID int64, studentID uuid.UUID) (bool, error)
+	StudentBlockedQ(ctx context.Context, q store.Querier, studentID uuid.UUID) (bool, error)
 }
 
 // ledgerCheckIns is the check-in insert RecordScan records a scan
 // through: exactly the attendance repository method the scan door used.
 type ledgerCheckIns interface {
 	CheckIn(ctx context.Context, q store.Querier, sessionID int64, studentID uuid.UUID, source string, rotation *int16, actorID *uuid.UUID, note *string) (int64, bool, error)
-	LockSession(ctx context.Context, q store.Querier, sessionID int64) (store.SessionLock, error)
+	ShareSession(ctx context.Context, q store.Querier, sessionID int64) (store.SessionLock, error)
 	CurrentRotationQ(ctx context.Context, q store.Querier, sessionID int64) (int16, error)
 }
 
@@ -104,8 +105,9 @@ type ledgerCheckIns interface {
 // attendance reads/writes the scan door ran inside its transaction.
 type ledgerScanRecorder interface {
 	IsEnrolledQ(ctx context.Context, q store.Querier, courseID int64, studentID uuid.UUID) (bool, error)
+	StudentBlockedQ(ctx context.Context, q store.Querier, studentID uuid.UUID) (bool, error)
 	CheckIn(ctx context.Context, q store.Querier, sessionID int64, studentID uuid.UUID, source string, rotation *int16, actorID *uuid.UUID, note *string) (int64, bool, error)
-	LockSession(ctx context.Context, q store.Querier, sessionID int64) (store.SessionLock, error)
+	ShareSession(ctx context.Context, q store.Querier, sessionID int64) (store.SessionLock, error)
 	CurrentRotationQ(ctx context.Context, q store.Querier, sessionID int64) (int16, error)
 }
 
@@ -120,12 +122,16 @@ func (r scanRecorder) IsEnrolledQ(ctx context.Context, q store.Querier, courseID
 	return r.students.IsEnrolledQ(ctx, q, courseID, studentID)
 }
 
+func (r scanRecorder) StudentBlockedQ(ctx context.Context, q store.Querier, studentID uuid.UUID) (bool, error) {
+	return r.students.StudentBlockedQ(ctx, q, studentID)
+}
+
 func (r scanRecorder) CheckIn(ctx context.Context, q store.Querier, sessionID int64, studentID uuid.UUID, source string, rotation *int16, actorID *uuid.UUID, note *string) (int64, bool, error) {
 	return r.checkins.CheckIn(ctx, q, sessionID, studentID, source, rotation, actorID, note)
 }
 
-func (r scanRecorder) LockSession(ctx context.Context, q store.Querier, sessionID int64) (store.SessionLock, error) {
-	return r.checkins.LockSession(ctx, q, sessionID)
+func (r scanRecorder) ShareSession(ctx context.Context, q store.Querier, sessionID int64) (store.SessionLock, error) {
+	return r.checkins.ShareSession(ctx, q, sessionID)
 }
 
 func (r scanRecorder) CurrentRotationQ(ctx context.Context, q store.Querier, sessionID int64) (int16, error) {
@@ -250,6 +256,10 @@ func decisionErr(d domain.AwardDecision) error {
 		return errs.AlreadyAwarded()
 	case "SESSION_CLOSED":
 		return errs.SessionClosed()
+	case "NOT_ENROLLED":
+		return errs.NotEnrolled()
+	case "NOT_CHECKED_IN":
+		return errs.NotCheckedIn()
 	default:
 		return errs.Validation(d.Detail)
 	}
@@ -285,8 +295,39 @@ func (l *Ledger) lockBalance(ctx context.Context, tx store.Querier, studentID uu
 // re-read inside the transaction, so the open check and the caps judge the
 // class as it is now, not as a caller loaded it before the transaction.
 func (l *Ledger) AwardClass(ctx context.Context, sessionID int64, studentID uuid.UUID, pts int32, actor domain.User) (Result, error) {
+	return l.AwardClassWithOperation(ctx, sessionID, studentID, pts, actor, uuid.Nil)
+}
+
+// AwardClassWithOperation keeps each deliberate award distinct while making
+// retries of the same teacher action safe. Legacy callers omit the key.
+func (l *Ledger) AwardClassWithOperation(ctx context.Context, sessionID int64, studentID uuid.UUID, pts int32, actor domain.User, operationID uuid.UUID) (Result, error) {
+	if !actor.Can(domain.PermClassAttendance) {
+		return Result{}, errs.Forbidden("You do not have access to this part of the system.")
+	}
 	var result Result
+	var replay bool
 	err := l.tx.InTx(ctx, func(tx store.Querier) error {
+		locked, err := l.scans.ShareSession(ctx, tx, sessionID)
+		if store.IsNotFound(err) {
+			return errs.NotFound("class")
+		}
+		if err != nil {
+			return err
+		}
+		if !locked.CourseIsActive {
+			return errs.SessionClosed()
+		}
+		// The student's enrolment and allowed-in state are read under the
+		// same locks as the write: enrolled (or NOT_ENROLLED), and whether
+		// the account is blocked (terminated or expired). The blocked fact
+		// goes to the domain rule rather than being refused here, so the
+		// roster and the write path answer from one rule.
+		var blocked bool
+		if err = tx.QueryRow(ctx, `select (not s.is_active) or (s.expires_at is not null and s.expires_at <= now()) from enrollments e join students s on s.id=e.student_id where e.course_id=$1 and e.student_id=$2 for share of e,s`, locked.CourseID, studentID).Scan(&blocked); store.IsNotFound(err) {
+			return errs.NotEnrolled()
+		} else if err != nil {
+			return err
+		}
 		session, err := l.courses.CourseSessionsForAward(ctx, tx, sessionID)
 		if err != nil {
 			if store.IsNotFound(err) {
@@ -294,14 +335,24 @@ func (l *Ledger) AwardClass(ctx context.Context, sessionID int64, studentID uuid
 			}
 			return err
 		}
+		var checkedIn bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from checkins where session_id=$1 and student_id=$2)`, session.ID, studentID).Scan(&checkedIn); err != nil {
+			return err
+		}
 		if _, err := l.lockBalance(ctx, tx, studentID); err != nil {
+			return err
+		}
+		// Same-student retries serialize on the balance lock. Check the
+		// receipt before reevaluating a cap the original award may have filled.
+		result, replay, err = previousWrite(ctx, tx, actor.ID, operationID, studentID, pts, sessionID, "")
+		if err != nil || replay {
 			return err
 		}
 		thisSession, fromCampaign, err := l.eligibility.CountsForClassAward(ctx, tx, session, studentID)
 		if err != nil {
 			return err
 		}
-		decision := l.eligibility.DecideManualClassAward(session, thisSession, fromCampaign, pts)
+		decision := l.eligibility.DecideManualClassAward(session, thisSession, fromCampaign, pts, checkedIn, blocked)
 		if !decision.Allowed {
 			return decisionErr(decision)
 		}
@@ -320,6 +371,9 @@ func (l *Ledger) AwardClass(ctx context.Context, sessionID int64, studentID uuid
 		if err != nil {
 			return err
 		}
+		if err := saveWrite(ctx, tx, actor.ID, operationID, entryID, balance); err != nil {
+			return err
+		}
 		if err := store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActAward, Entity: "student", EntityID: studentID.String(), Before: nil, After: map[string]any{"points": pts, "session_id": session.ID, "campaign_id": session.CampaignID, "balance": balance}}); err != nil {
 			return err
 		}
@@ -333,7 +387,7 @@ func (l *Ledger) AwardClass(ctx context.Context, sessionID int64, studentID uuid
 	if err != nil {
 		return Result{}, errs.As(err)
 	}
-	if l.pub != nil {
+	if !replay && l.pub != nil {
 		l.pub.PublishCheckin(CheckinEvent{
 			SessionID: sessionID, StudentID: studentID,
 			PointsAwarded: &pts, AwardedBy: actor.FullName,
@@ -358,6 +412,10 @@ func (l *Ledger) AwardScan(ctx context.Context, sessionID int64, studentID uuid.
 	return result, nil
 }
 
+func automaticScanAward(c domain.Campaign) bool {
+	return c.Kind == domain.KindAttendance && c.LimitPerStudent != nil && *c.LimitPerStudent == 1
+}
+
 // awardScanTx is AwardScan's body inside a caller's transaction. RecordScan
 // runs it in the same transaction as the check-in insert, so a
 // failed award rolls the check-in back with it: a scan either lands whole
@@ -373,17 +431,24 @@ func (l *Ledger) awardScanTx(ctx context.Context, tx store.Querier, sessionID in
 		return ScanResult{}, err
 	}
 	campaign := session.Campaign
-	if campaign.Kind != domain.KindAttendance || campaign.LimitPerStudent == nil || *campaign.LimitPerStudent != 1 {
+	if !automaticScanAward(campaign) {
 		return ScanResult{Outcome: ScanSkipped}, nil
 	}
 	if _, err := l.lockBalance(ctx, tx, studentID); err != nil {
+		return ScanResult{}, err
+	}
+	// The student's own allowed-in state is the same fact the manual door
+	// and the roster use; a blocked account is refused as a named outcome,
+	// never awarded.
+	blocked, err := l.scans.StudentBlockedQ(ctx, tx, studentID)
+	if err != nil {
 		return ScanResult{}, err
 	}
 	thisSession, fromCampaign, err := l.eligibility.CountsForClassAward(ctx, tx, session, studentID)
 	if err != nil {
 		return ScanResult{}, err
 	}
-	decision := l.eligibility.DecideClassAward(session, thisSession, fromCampaign, campaign.Points)
+	decision := l.eligibility.DecideClassAward(session, thisSession, fromCampaign, campaign.Points, blocked)
 	if !decision.Allowed {
 		return ScanResult{Outcome: ScanRefused, Code: decision.Code}, nil
 	}
@@ -454,7 +519,7 @@ func (l *Ledger) RecordScan(ctx context.Context, cmd ScanCommand) (RecordedScan,
 		// check-in, no points and (the caller publishes only after this
 		// returns) no event. A scan that locked first commits whole,
 		// and the waiting transition then re-reads after it.
-		locked, err := l.scans.LockSession(ctx, q, cmd.SessionID)
+		locked, err := l.scans.ShareSession(ctx, q, cmd.SessionID)
 		if err != nil {
 			if store.IsNotFound(err) {
 				return errs.NotFound("class")
@@ -464,7 +529,7 @@ func (l *Ledger) RecordScan(ctx context.Context, cmd ScanCommand) (RecordedScan,
 		if l.afterScanLock != nil {
 			l.afterScanLock()
 		}
-		if locked.Status != domain.StatusLive {
+		if locked.Status != domain.StatusLive || locked.QRPaused || !locked.CourseIsActive {
 			return errs.SessionClosed()
 		}
 		if cmd.CourseID != 0 && cmd.CourseID != locked.CourseID {
@@ -475,6 +540,19 @@ func (l *Ledger) RecordScan(ctx context.Context, cmd ScanCommand) (RecordedScan,
 			return err
 		}
 		if !enrolled {
+			return errs.NotEnrolled()
+		}
+		// The allowed-in state is rechecked inside the transaction too: a
+		// termination committed after the proof loaded the student must not
+		// record a check-in or award points.
+		blocked, err := l.scans.StudentBlockedQ(ctx, q, cmd.StudentID)
+		if err != nil {
+			if store.IsNotFound(err) {
+				return errs.NotEnrolled()
+			}
+			return err
+		}
+		if blocked {
 			return errs.NotEnrolled()
 		}
 		if cmd.Source != "login" {
@@ -525,8 +603,12 @@ func (l *Ledger) RecordScan(ctx context.Context, cmd ScanCommand) (RecordedScan,
 
 // AwardCampaign gives a student the campaign's points. The amount is the
 // campaign's, never a caller's, under the same balance lock as a class award.
-func (l *Ledger) AwardCampaign(ctx context.Context, campaignID int64, studentID uuid.UUID, actor domain.User) (Result, error) {
-	res, _, err := l.awardCampaign(ctx, campaignID, studentID, actor, nil)
+func (l *Ledger) AwardCampaign(ctx context.Context, campaignID int64, studentID uuid.UUID, actor domain.User, operation ...uuid.UUID) (Result, error) {
+	var receipt []uuid.UUID
+	if len(operation) > 0 && operation[0] != uuid.Nil {
+		receipt = []uuid.UUID{uuid.NewSHA1(actor.ID, []byte(fmt.Sprintf("manual:%d:%s", campaignID, operation[0])))}
+	}
+	res, _, err := l.awardCampaign(ctx, campaignID, studentID, actor, nil, receipt...)
 	return res, err
 }
 
@@ -544,7 +626,7 @@ func (l *Ledger) AwardEnrollment(ctx context.Context, campaignID int64, studentI
 	return l.awardCampaign(ctx, campaignID, studentID, actor, &courseID)
 }
 
-func (l *Ledger) awardCampaign(ctx context.Context, campaignID int64, studentID uuid.UUID, actor domain.User, courseID *int64) (Result, bool, error) {
+func (l *Ledger) awardCampaign(ctx context.Context, campaignID int64, studentID uuid.UUID, actor domain.User, courseID *int64, operation ...uuid.UUID) (Result, bool, error) {
 	var result Result
 	var alreadyPaid bool
 	err := l.tx.InTx(ctx, func(tx store.Querier) error {
@@ -589,6 +671,16 @@ func (l *Ledger) awardCampaign(ctx context.Context, campaignID int64, studentID 
 		}
 		if _, err := l.lockBalance(ctx, tx, studentID); err != nil {
 			return err
+		}
+		if len(operation) > 0 {
+			tag, err := tx.Exec(ctx, `insert into campaign_import_receipts(operation_id,student_id) values($1,$2) on conflict do nothing`, operation[0], studentID)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				alreadyPaid = true
+				return nil
+			}
 		}
 		if courseID != nil {
 			// Enrolment award (courseID set): a retry of an enrolment whose
@@ -648,6 +740,9 @@ func (l *Ledger) awardCampaign(ctx context.Context, campaignID int64, studentID 
 // and a second refund through the redemption transition would double-pay.
 // Redemption money moves only through Refund's status transition.
 func (l *Ledger) Correct(ctx context.Context, entryID int64, reason string, actor domain.User) (Result, error) {
+	if !actor.Can(domain.PermClassAttendance) {
+		return Result{}, errs.Forbidden("You do not have access to this part of the system.")
+	}
 	var result Result
 	err := l.tx.InTx(ctx, func(tx store.Querier) error {
 		original, err := l.points.EntryByID(ctx, tx, entryID)
@@ -728,10 +823,63 @@ func (l *Ledger) Correct(ctx context.Context, entryID int64, reason string, acto
 	return result, nil
 }
 
+// Call after locking the balance, so a same-student retry sees the first
+// commit. A collision on another student rolls back at saveWrite.
+func previousWrite(ctx context.Context, tx store.Querier, actor, operation, student uuid.UUID, points int32, session int64, reason string) (Result, bool, error) {
+	if operation == uuid.Nil {
+		return Result{}, false, nil
+	}
+	var res Result
+	var description string
+	err := tx.QueryRow(ctx, `
+		select l.id, l.student_id, l.session_id, l.points, l.description, l.campaign_id, r.balance
+		from ledger_write_receipts r join points_ledger l on l.id=r.ledger_id
+		where r.actor_id=$1 and r.operation_id=$2`, actor, operation).
+		Scan(&res.EntryID, &res.StudentID, &res.SessionID, &res.Points, &description, &res.CampaignID, &res.Balance)
+	if store.IsNotFound(err) {
+		return Result{}, false, nil
+	}
+	if err != nil {
+		return Result{}, false, err
+	}
+	same := res.StudentID == student && res.Points == points
+	if session != 0 {
+		res.Origin = domain.OriginClass
+		same = same && res.SessionID != nil && *res.SessionID == session
+	} else {
+		res.Origin = domain.OriginAdjustment
+		same = same && res.SessionID == nil && description == reason
+	}
+	if !same {
+		return Result{}, false, errs.Conflict("This operation was already used for a different points change.")
+	}
+	return res, true, nil
+}
+
+func saveWrite(ctx context.Context, tx store.Querier, actor, operation uuid.UUID, entryID int64, balance int32) error {
+	if operation == uuid.Nil {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `
+		insert into ledger_write_receipts(actor_id, operation_id, ledger_id, balance)
+		values ($1,$2,$3,$4) on conflict do nothing`, actor, operation, entryID, balance)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return errs.Conflict("This operation was already used for a different points change.")
+	}
+	return nil
+}
+
 // Adjust writes a manual correction with a required reason. The below-zero
 // floor is judged on the locked balance, so concurrent adjustments cannot
 // both pass against a stale read.
 func (l *Ledger) Adjust(ctx context.Context, studentID uuid.UUID, pts int32, reason string, actor domain.User) (Result, error) {
+	return l.AdjustWithOperation(ctx, studentID, pts, reason, actor, uuid.Nil)
+}
+
+func (l *Ledger) AdjustWithOperation(ctx context.Context, studentID uuid.UUID, pts int32, reason string, actor domain.User, operationID uuid.UUID) (Result, error) {
 	if pts == 0 {
 		return Result{}, errs.FieldValidation("points", "Points cannot be zero.")
 	}
@@ -748,6 +896,11 @@ func (l *Ledger) Adjust(ctx context.Context, studentID uuid.UUID, pts int32, rea
 		if err != nil {
 			return err
 		}
+		var replay bool
+		result, replay, err = previousWrite(ctx, tx, actor.ID, operationID, studentID, pts, 0, reason)
+		if err != nil || replay {
+			return err
+		}
 		if current+pts < 0 {
 			return errs.FieldValidation("points",
 				fmt.Sprintf("That would take the balance below zero. The student has %d.", current))
@@ -760,6 +913,9 @@ func (l *Ledger) Adjust(ctx context.Context, studentID uuid.UUID, pts int32, rea
 			ActorID:     &actor.ID,
 		})
 		if err != nil {
+			return err
+		}
+		if err := saveWrite(ctx, tx, actor.ID, operationID, entryID, balance); err != nil {
 			return err
 		}
 		if err := store.WriteAudit(ctx, tx, store.AuditSpec{Actor: &actor.ID, Action: ActAdjust, Entity: "student", EntityID: studentID.String(), Before: nil, After: map[string]any{"points": pts, "balance": balance}}); err != nil {
@@ -859,8 +1015,8 @@ func (l *Ledger) AdjustIdempotent(ctx context.Context, studentID uuid.UUID, pts 
 // Redeem spends a student's points on a reward and returns the outcome
 // both the student pocket and the staff door show. The unpacking of the
 // spend Result lives here, once, instead of in each caller.
-func (l *Ledger) Redeem(ctx context.Context, studentID uuid.UUID, rewardID int64) (Redeemed, error) {
-	res, err := l.Spend(ctx, studentID, rewardID)
+func (l *Ledger) Redeem(ctx context.Context, studentID uuid.UUID, rewardID int64, expectedPoints *int32) (Redeemed, error) {
+	res, err := l.spend(ctx, studentID, rewardID, expectedPoints)
 	if err != nil {
 		return Redeemed{}, err
 	}
@@ -871,6 +1027,10 @@ func (l *Ledger) Redeem(ctx context.Context, studentID uuid.UUID, rewardID int64
 // redemption it pays for, in one transaction. The actor is the ledger's null:
 // both the staff and the student route record the student as the actor.
 func (l *Ledger) Spend(ctx context.Context, studentID uuid.UUID, rewardID int64) (Result, error) {
+	return l.spend(ctx, studentID, rewardID, nil)
+}
+
+func (l *Ledger) spend(ctx context.Context, studentID uuid.UUID, rewardID int64, expectedPoints *int32) (Result, error) {
 	var result Result
 	err := l.tx.InTx(ctx, func(tx store.Querier) error {
 		reward, err := l.rewards.RewardByIDTx(ctx, tx, rewardID)
@@ -882,6 +1042,11 @@ func (l *Ledger) Spend(ctx context.Context, studentID uuid.UUID, rewardID int64)
 		}
 		if domain.RewardStateAt(reward.IsActive, reward.StartsOn, reward.EndsOn, l.now()) != domain.RewardLive {
 			return errs.Conflict("That reward is not available right now.")
+		}
+		// Compare against the exact cost used for the debit. An open sheet
+		// (or a cancellation Undo) may outlive a change to the catalogue.
+		if expectedPoints != nil && *expectedPoints != reward.Points {
+			return errs.FieldValidation("expected_points", "The cost changed. Check the new cost before redeeming.")
 		}
 		balance, err := l.lockBalance(ctx, tx, studentID)
 		if err != nil {

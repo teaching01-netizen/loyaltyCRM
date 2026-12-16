@@ -116,7 +116,7 @@ describe('useStudentPocket cancel', () => {
       await view.result.current.bag.refetch()
     })
     act(() => {
-      view.result.current.cancel.mutate(bagRow)
+      view.result.current.cancelRedemption(bagRow)
     })
     await waitFor(() => expect(view.result.current.cancel.isSuccess).toBe(true))
     expect(view.result.current.bag.data?.bag).toHaveLength(0)
@@ -132,7 +132,7 @@ describe('useStudentPocket cancel', () => {
       await view.result.current.bag.refetch()
     })
     act(() => {
-      view.result.current.cancel.mutate(bagRow)
+      view.result.current.cancelRedemption(bagRow)
     })
     await waitFor(() => expect(view.result.current.cancel.isError).toBe(true))
     expect(view.result.current.bag.data?.bag).toHaveLength(1)

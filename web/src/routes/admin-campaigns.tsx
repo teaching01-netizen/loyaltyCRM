@@ -1,3 +1,6 @@
+import { snackbar } from '../shared/snackbar'
+import { useFilter } from '../shared/use-filter'
+import { queryGate } from '../shared/ui/async'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { problemDetail } from '../shared/api/client'
@@ -6,11 +9,12 @@ import { searchStudents } from '../shared/api/ops/students'
 import { qk } from '../shared/api/keys'
 import { formatDateTime } from '../shared/format'
 import type { BulkFailure, Campaign, CampaignDraft, CampaignKind, Student } from '../shared/api/types'
-import { Checkbox, Field, FormActions, FormError, Select, TextInput, useEntityForm } from '../shared/ui/form'
+import { ConfirmDialog, Checkbox, Field, FormActions, FormError, Select, TextInput, useEntityForm } from '../shared/ui/form'
 import { Button } from '../shared/ui/button'
 import { Segmented } from '../shared/ui/segmented'
 import { BottomDialog } from '../shared/ui/dialog'
 import { ImportButton, TemplateLink } from '../shared/ui/file-controls'
+import { newOperationId } from '../shared/operation-id'
 
 const KINDS: { value: CampaignKind; label: string; hint: string }[] = [
   { value: 'attendance', label: 'Attendance', hint: 'Earned by scanning into a class' },
@@ -28,7 +32,7 @@ export function AdminCampaignsRoute() {
   const [editing, setEditing] = useState<Campaign | null>(null)
   const [awarding, setAwarding] = useState<Campaign | null>(null)
   const [creating, setCreating] = useState(false)
-  const [kind, setKind] = useState('')
+  const [kind, setKind] = useFilter<string>('kind', '', ['', ...KINDS.map(k => k.value)])
   const [formPending, setFormPending] = useState(false)
   const nameRef = useRef<HTMLDivElement>(null)
 
@@ -37,6 +41,10 @@ export function AdminCampaignsRoute() {
     queryFn: () => listCampaigns(kind),
     placeholderData: keepPreviousData,
   })
+
+  const [search, setSearch] = useFilter('search')
+  const matches = campaigns.data?.campaigns.filter(campaign =>
+    `${campaign.code ?? ''} ${campaign.name}`.toLowerCase().includes(search.trim().toLowerCase()))
 
   // One panel at a time: opening a form closes Give points and vice versa,
   // so the two dialogs can never stack or act on the wrong row.
@@ -65,21 +73,24 @@ export function AdminCampaignsRoute() {
 
   return (
     <section>
-      <div className="flex items-baseline justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl">Campaigns</h1>
+          {queryGate(campaigns, 'campaigns')}
           <p className="mt-1 text-sub text-secondary">Point rules. A course meets one through its classes.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <TemplateLink kind="campaigns" />
           <ImportButton path="/imports/campaigns" onDone={() => void queryClient.invalidateQueries({ queryKey: qk.campaignsPrefix() })} />
-          <Button size="sm" onClick={openCreate}>
+          <Button variant="primary" size="sm" onClick={openCreate}>
             New campaign
           </Button>
         </div>
       </div>
 
       <div className="mt-6 flex flex-wrap items-center gap-3">
+        <input type="search" className="staff-search" placeholder="Campaign name or code"
+          aria-label="Search campaigns" value={search} onChange={event => setSearch(event.target.value)} />
         <Segmented
           label="Filter by kind"
           value={kind}
@@ -97,10 +108,14 @@ export function AdminCampaignsRoute() {
       </div>
 
       <div
-        className={`mt-6 border-t border-line${campaigns.isPlaceholderData ? ' opacity-60' : ''}`}
+        inert={campaigns.isPlaceholderData || undefined}
+        className={`staff-list campaigns-list mt-4${campaigns.isPlaceholderData ? ' opacity-60' : ''}`}
         aria-busy={campaigns.isPlaceholderData || undefined}
       >
-        {campaigns.data?.campaigns.map((campaign) => (
+        {matches?.length === 0 && !!campaigns.data?.campaigns.length && (
+          <p className="py-6" role="status">No matching campaigns. <button className="underline" onClick={() => setSearch('')}>Clear search</button></p>
+        )}
+        {matches?.map((campaign) => (
           <div key={campaign.campaign_id} className="flex items-center gap-4 border-b border-line py-3">
             <p className="num w-16 shrink-0 text-sub font-medium text-ink">{campaign.code || '—'}</p>
 
@@ -164,6 +179,7 @@ export function AdminCampaignsRoute() {
       {creating || editing ? (
         <BottomDialog
           open
+          dismissible={!formPending}
           onOpenChange={(next) => {
             if (!next && !formPending) {
               closeForm()
@@ -211,7 +227,11 @@ function CampaignForm({
   )
   const [active, setActive] = useState(campaign?.is_active ?? true)
 
-  const { error, fields, submit, pending } = useEntityForm({
+  const { error, fields, submit, pending, confirmation } = useEntityForm({
+    deactivate: campaign?.is_active && !active && {
+      label: 'Deactivate campaign',
+      consequence: `${campaign.name} will stop issuing new points.`,
+    },
     submit: async () => {
       const body: CampaignDraft = {
         code,
@@ -226,6 +246,7 @@ function CampaignForm({
     fallback: 'The campaign could not be saved. Try again.',
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: qk.campaignsPrefix() })
+      snackbar.show('Campaign saved.')
       onDone()
     },
   })
@@ -238,6 +259,7 @@ function CampaignForm({
 
   return (
     <form onSubmit={submit}>
+      {confirmation}
       <div className="mt-6 grid gap-5 md:grid-cols-2">
         <div className="md:col-span-2" ref={nameRef}>
           <Field label="Name" error={fields.name}>
@@ -301,11 +323,6 @@ function CampaignForm({
         <FormActions
           submitLabel={campaign ? 'Save campaign' : 'Create campaign'}
           busy={pending}
-          onCancel={() => {
-            if (!pending) {
-              onDone()
-            }
-          }}
         />
       </div>
     </form>
@@ -325,6 +342,8 @@ function AwardCampaignDialog({ campaign, onClose }: { campaign: Campaign; onClos
   const searchRef = useRef<HTMLInputElement>(null)
   const awardImportPath = '/imports/campaign-awards?campaign_id=' + campaign.campaign_id
   const [query, setQuery] = useState('')
+  const [review, setReview] = useState(false)
+  const operation = useRef<string | null>(null)
   const [chosen, setChosen] = useState<Student[]>([])
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<{ awarded: string[]; failed: BulkFailure[] } | null>(null)
@@ -351,29 +370,39 @@ function AwardCampaignDialog({ campaign, onClose }: { campaign: Campaign; onClos
   })
   const recipientRows = recipients.data?.pages.flatMap((page) => page.recipients) ?? []
 
+  function refreshAwards() {
+    for (const queryKey of [['campaign-recipients', campaign.campaign_id], qk.campaignsPrefix(), ['balances'], ['movement'], ['ledger']]) {
+      void queryClient.invalidateQueries({ queryKey })
+    }
+  }
+
   const award = useMutation({
-    mutationFn: () =>
-awardCampaignPoints(campaign.campaign_id, chosen.map((student) => student.student_id)),
+    mutationFn: (students: Student[]) => {
+      operation.current ??= newOperationId()
+      return awardCampaignPoints(campaign.campaign_id, students.map(student => student.student_id), operation.current)
+    },
     onSuccess: (data) => {
       setError(null)
       setResult(data)
-      setChosen([])
-      void queryClient.invalidateQueries({ queryKey: ['campaign-recipients', campaign.campaign_id] })
+      const refused = new Set(data.failed.map(f => f.id))
+      setChosen(current => current.filter(student => refused.has(student.student_id)))
+      if (!refused.size) operation.current = null
+      refreshAwards()
     },
     onError: (err) => {
       setResult(null)
-      setError(problemDetail(err, 'The award failed. Try again.'))
+      setError(problemDetail(err, 'Award outcome unknown. Check the recipients below before retrying.'))
+      refreshAwards()
     },
   })
 
   return (
     <BottomDialog
       open
-      onOpenChange={(next) => {
-        if (!next && !award.isPending) {
-          onClose()
-        }
-      }}
+      dismissible={!award.isPending}
+      dirty={chosen.length > 0}
+      discardMessage="Your selection of students will be lost."
+      onOpenChange={next => { if (!next) onClose() }}
       title={campaign.name}
       description={`${campaign.points} points each`}
       onOpenAutoFocus={(event) => {
@@ -383,7 +412,7 @@ awardCampaignPoints(campaign.campaign_id, chosen.map((student) => student.studen
     >
       <div className="mt-4 flex flex-wrap gap-2">
         <TemplateLink kind="campaign-awards" />
-        <ImportButton path={awardImportPath} label="Import W-codes" />
+        <ImportButton path={awardImportPath} label="Import W-codes" onDone={refreshAwards} />
       </div>
       <label className="mt-4 block">
         <span className="mb-2 block text-sub font-medium text-ink">Find a student</span>
@@ -397,6 +426,9 @@ awardCampaignPoints(campaign.campaign_id, chosen.map((student) => student.studen
         />
       </label>
 
+      {query.trim().length >= 2 && queryGate(search, 'students')}
+      {query.trim().length >= 2 && search.data && search.data.students.length >= 20 &&
+        <p role="status">Showing the first 20 matches. Narrow your search to find another student.</p>}
       {search.data && query.trim().length >= 2 ? (
         <ul className="mt-2 max-h-56 overflow-y-auto">
           {search.data.students.map((student) => {
@@ -405,7 +437,7 @@ awardCampaignPoints(campaign.campaign_id, chosen.map((student) => student.studen
               <li key={student.student_id}>
                 <button
                   type="button"
-                  disabled={already}
+                  disabled={already || award.isPending}
                   onClick={() => setChosen((current) => [...current, student])}
                   className="flex w-full items-baseline gap-2 border-b border-line py-2 text-left transition-[color,background-color,border-color,opacity,transform] duration-140 hover:bg-subtle disabled:opacity-40"
                 >
@@ -425,18 +457,23 @@ awardCampaignPoints(campaign.campaign_id, chosen.map((student) => student.studen
             <li key={student.student_id}>
               <button
                 type="button"
+                disabled={award.isPending}
                 onClick={() =>
                   setChosen((current) => current.filter((row) => row.student_id !== student.student_id))
                 }
                 className="inline-flex min-h-11 md:min-h-8 items-center rounded-pill border border-line bg-subtle px-3 text-sub text-ink"
               >
-                {student.wcode} remove
+                <span className="num whitespace-nowrap">{student.wcode}</span> remove
               </button>
             </li>
           ))}
         </ul>
       ) : null}
 
+      <ConfirmDialog open={review} variant="primary" title={`Give ${campaign.points * chosen.length} points from ${campaign.name}?`}
+        description={<>{chosen.map(s => <span className="block" key={s.student_id}>{s.full_name} · <span className="num whitespace-nowrap">{s.wcode}</span> · {campaign.points} points</span>)}Each award stays in the ledger.</>}
+        confirmLabel="Record awards" onClose={() => setReview(false)}
+        onConfirm={() => { setReview(false); award.mutate(chosen) }} />
       {error ? (
         <p role="alert" className="mt-3 text-sub text-red">
           {error}
@@ -452,7 +489,7 @@ awardCampaignPoints(campaign.campaign_id, chosen.map((student) => student.studen
             <ul className="mt-1">
               {result.failed.map((failure) => (
                 <li key={failure.id} className="num text-sub text-secondary">
-                  {failure.id.slice(0, 8)} {failure.code}: {failure.detail}
+                  {award.variables?.find(student => student.student_id === failure.id)?.wcode ?? 'Student'}: {failure.detail}
                 </li>
               ))}
             </ul>
@@ -465,7 +502,7 @@ awardCampaignPoints(campaign.campaign_id, chosen.map((student) => student.studen
         pending={award.isPending}
         pendingLabel="Awarding"
         disabled={chosen.length === 0}
-        onClick={() => award.mutate()}
+        onClick={() => setReview(true)}
       >
         Give {campaign.points} points to {chosen.length || 'nobody yet'}
       </Button>
@@ -477,6 +514,7 @@ awardCampaignPoints(campaign.campaign_id, chosen.map((student) => student.studen
         ) : recipients.isError ? (
           <p role="alert" className="mt-3 text-sub text-red">
             {problemDetail(recipients.error, 'Recipients could not be loaded.')}
+            <Button variant="quiet" onClick={() => void recipients.refetch()}>Try again</Button>
           </p>
         ) : recipientRows.length === 0 ? (
           <p className="mt-3 text-sub text-secondary">No recipients yet.</p>
@@ -486,7 +524,7 @@ awardCampaignPoints(campaign.campaign_id, chosen.map((student) => student.studen
               {recipientRows.map((row) => (
                 <li key={row.entry_id} className="flex items-baseline gap-3 border-b border-line py-2.5">
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-base text-ink">
+                    <p className="break-words text-base text-ink">
                       {row.full_name} <span className="num text-sub text-secondary">{row.wcode}</span>
                     </p>
                     <p className="mt-0.5 text-sub text-secondary">

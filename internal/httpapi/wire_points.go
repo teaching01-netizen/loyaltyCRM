@@ -22,6 +22,7 @@ type balanceResponse struct {
 }
 
 type ledgerRow struct {
+	BalanceAfter    *int64              `json:"balance_after,omitempty"`
 	EntryID         int64               `json:"entry_id"`
 	StudentID       uuid.UUID           `json:"student_id"`
 	Points          int32               `json:"points"`
@@ -35,6 +36,7 @@ type ledgerRow struct {
 	RedemptionID    *int64              `json:"redemption_id,omitempty"`
 	RewardName      string              `json:"reward_name,omitempty"`
 	Description     string              `json:"description"`
+	CorrectsMonth   string              `json:"corrects_month,omitempty"`
 	CorrectsEntryID *int64              `json:"corrects_entry_id,omitempty"`
 	ActorID         *uuid.UUID          `json:"actor_id,omitempty"`
 	ActorName       string              `json:"actor_name,omitempty"`
@@ -60,10 +62,10 @@ func toLedgerRows(entries []domain.LedgerEntry) []ledgerRow {
 			RedemptionID:    e.RedemptionID,
 			RewardName:      e.RewardName,
 			Description:     e.Description,
-			CorrectsEntryID: e.CorrectsEntryID,
-			ActorID:         e.ActorID,
-			ActorName:       e.ActorName,
-			At:              e.CreatedAt,
+			CorrectsEntryID: e.CorrectsEntryID, CorrectsMonth: e.CorrectsMonth,
+			ActorID:   e.ActorID,
+			ActorName: e.ActorName,
+			At:        e.CreatedAt,
 		})
 	}
 	return out
@@ -81,6 +83,10 @@ type ledgerResponse struct {
 }
 
 func toLedger(l service.LedgerView) ledgerResponse {
+	rows := toLedgerRows(l.Entries)
+	for i := range rows {
+		rows[i].BalanceAfter = l.Entries[i].BalanceAfter
+	}
 	return ledgerResponse{
 		StudentID: l.Student.ID,
 		WCode:     l.Student.WCode,
@@ -88,7 +94,7 @@ func toLedger(l service.LedgerView) ledgerResponse {
 		Balance:   l.Student.Balance,
 		Month:     l.Month,
 		Months:    l.Months,
-		Entries:   toLedgerRows(l.Entries),
+		Entries:   rows,
 		Total:     l.Total,
 	}
 }

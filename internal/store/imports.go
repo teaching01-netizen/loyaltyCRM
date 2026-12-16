@@ -27,13 +27,46 @@ type Imports struct{ db Querier }
 
 func NewImports(db Querier) *Imports { return &Imports{db: db} }
 
+type importOperationKey struct{}
+
+type importOperation struct {
+	ID     uuid.UUID
+	Digest []byte
+}
+
+func WithImportOperation(ctx context.Context, id uuid.UUID, digest []byte) context.Context {
+	return context.WithValue(ctx, importOperationKey{}, importOperation{id, digest})
+}
+
+// ImportReceipt reads the exact counts committed with this batch, including
+// the enrolment breakdown that is only present in its audit event.
+func ImportReceipt(ctx context.Context, q Querier, actor uuid.UUID, kind string, action string) ([]byte, error) {
+	op, ok := ctx.Value(importOperationKey{}).(importOperation)
+	if !ok || op.ID == uuid.Nil {
+		// No operation was bound to this request, so there is no receipt to
+		// return; callers treat nil as "nothing to replay".
+		return nil, nil
+	}
+	var receipt []byte
+	err := q.QueryRow(ctx, `
+ select case when b.operation_digest = $4 then a.after || jsonb_build_object(
+ 'batch_id', b.id, 'total', b.total_rows, 'failures', b.failures) end
+ from import_batches b
+ left join audit_log a on a.entity = 'import' and a.entity_id = b.id::text
+ and a.action = $5 and a.actor_id = b.actor_id
+ where b.actor_id = $1 and b.kind = $2 and b.operation_id = $3`,
+		actor, kind, op.ID, op.Digest, action).Scan(&receipt)
+	return receipt, err
+}
+
 // Start opens a batch record and returns its id.
 func (r *Imports) Start(ctx context.Context, q Querier, kind, filename string, total int, actorID *uuid.UUID) (int64, error) {
+	op, _ := ctx.Value(importOperationKey{}).(importOperation)
 	var id int64
 	err := q.QueryRow(ctx, `
-		insert into import_batches (kind, filename, total_rows, succeeded, failed, failures, actor_id, status)
-		values ($1, $2, $3, 0, 0, '[]'::jsonb, $4, 'running') returning id`,
-		kind, filename, total, actorID).Scan(&id)
+		insert into import_batches (kind, filename, total_rows, succeeded, failed, failures, actor_id, status, operation_id, operation_digest)
+		values ($1, $2, $3, 0, 0, '[]'::jsonb, $4, 'running', nullif($5::uuid, '00000000-0000-0000-0000-000000000000'), $6) returning id`,
+		kind, filename, total, actorID, op.ID, op.Digest).Scan(&id)
 	return id, err
 }
 

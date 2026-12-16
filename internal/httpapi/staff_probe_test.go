@@ -198,3 +198,31 @@ func TestStaffProbeStreamNoDeadlineCancelCleanup(t *testing.T) {
 		t.Errorf("stream body missing retry prelude: %q", rec.Body.String())
 	}
 }
+
+type streamDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+}
+
+func (w *streamDeadlineRecorder) SetWriteDeadline(d time.Time) error {
+	w.deadlines = append(w.deadlines, d)
+	return nil
+}
+
+func TestStreamBoundsEachWrite(t *testing.T) {
+	hub := realtime.NewHub()
+	hub.Publish(42, "checkin", 1)
+	hub.Publish(42, "checkin", 2)
+	s := &Server{Hub: hub}
+	r := chi.NewRouter()
+	r.Get("/sessions/{sessionID}/stream", s.handleStream)
+	req := httptest.NewRequest(http.MethodGet, "/sessions/42/stream", nil)
+	req.Header.Set("Last-Event-ID", "1")
+	ctx, cancel := context.WithTimeout(req.Context(), 100*time.Millisecond)
+	defer cancel()
+	w := &streamDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	r.ServeHTTP(w, req.WithContext(ctx))
+	if len(w.deadlines) != 2 || !strings.Contains(w.Body.String(), "id: 2") {
+		t.Fatalf("deadlines=%v body=%s", w.deadlines, w.Body)
+	}
+}

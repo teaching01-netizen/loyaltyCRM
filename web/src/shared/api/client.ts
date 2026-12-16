@@ -1,3 +1,4 @@
+import { hasDraft } from '../drafts'
 import type { Problem } from './types'
 
 // ProblemError carries the backend's sentence, so a mutation can show exactly what
@@ -21,8 +22,13 @@ export class ProblemError extends Error {
 }
 
 function readCookie(name: string): string {
-  const match = document.cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]*)`))
-  return match?.[1] ? decodeURIComponent(match[1]) : ''
+  // SEC-015: secure deployments name cookies __Host-<name>; dev over plain
+  // HTTP uses the plain name. Try the prefixed name first so both work.
+  for (const candidate of [`__Host-${name}`, name]) {
+    const match = document.cookie.match(new RegExp(`(?:^|;\\s*)${candidate}=([^;]*)`))
+    if (match?.[1]) return decodeURIComponent(match[1])
+  }
+  return ''
 }
 
 // csrfToken reads the double-submit cookie for the door the path belongs
@@ -30,19 +36,32 @@ function readCookie(name: string): string {
 // `student_csrf`. The names are distinct server-side so neither door can
 // clobber the other's token in the same browser.
 export function csrfToken(path = ''): string {
-  return readCookie(path.startsWith('/student') || path.startsWith('/checkin') ? 'student_csrf' : 'csrf')
+  return readCookie(path === '/student' || path.startsWith('/student/') || path.startsWith('/checkin/') ? 'student_csrf' : 'csrf')
 }
 
 const UNSAFE = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await requestOnce(path, init)
+  if (response.status === 204) return undefined as T
+  // Manual check-in can return a successful 201 with no body.
+  const text = await response.text()
+  return text ? JSON.parse(text) as T : undefined as T
+}
+
+export async function postBlob(path: string, body: unknown): Promise<Blob> {
+  const response = await requestOnce(path, { method: 'POST', body: JSON.stringify(body) })
+  return response.blob()
+}
+
+async function requestOnce(path: string, init: RequestInit): Promise<Response> {
   const method = (init.method ?? 'GET').toUpperCase()
   const headers = new Headers(init.headers)
 
   if (init.body && !(init.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json')
   }
-  if (UNSAFE.has(method)) {
+  if (UNSAFE.has(method) && !headers.has("X-CSRF-Token")) {
     headers.set('X-CSRF-Token', csrfToken(path))
   }
 
@@ -65,11 +84,15 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
       !path.startsWith('/checkin/') &&
       path !== '/student' &&
       !path.startsWith('/student/') &&
-      path !== '/auth/login' &&
-      path !== '/auth/me'
+      !path.startsWith('/auth/')
     ) {
-      const next = encodeURIComponent(window.location.pathname + window.location.search)
-      window.location.assign(`/login?next=${next}`)
+      const next = encodeURIComponent(window.location.pathname + window.location.search + window.location.hash)
+      if (hasDraft()) window.dispatchEvent(new Event('staff-session-ended'))
+      else window.location.assign(`/login?next=${next}`)
+    }
+    if (path.startsWith('/auth/')) {
+      const detail = await response.json().catch(() => null)
+      if (detail?.detail) throw new ProblemError({ ...detail, status: 401 })
     }
     throw new ProblemError({
       type: 'about:blank',
@@ -96,13 +119,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new ProblemError(problem)
   }
 
-  if (response.status === 204) {
-    return undefined as T
-  }
-  // A 201 with no body (manual check-in) is success, not a parse error:
-  // reading it as JSON used to throw after the server had committed.
-  const text = await response.text()
-  return (text ? (JSON.parse(text) as T) : (undefined as T))
+  return response
 }
 
 // post and mutate exist so a query hook never has to remember the CSRF header.

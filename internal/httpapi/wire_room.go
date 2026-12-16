@@ -5,24 +5,26 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/warwick/checkin/internal/domain"
 	"github.com/warwick/checkin/internal/service"
 )
 
 // --- Room -----------------------------------------------------------------
 
 type rosterResponse struct {
-	StudentID     uuid.UUID  `json:"student_id"`
-	WCode         string     `json:"wcode"`
-	FullName      string     `json:"full_name"`
-	Nickname      string     `json:"nickname,omitempty"`
-	School        string     `json:"school,omitempty"`
-	AvatarURL     string     `json:"avatar_url,omitempty"`
-	CheckedIn     bool       `json:"checked_in"`
-	CheckedInAt   *time.Time `json:"checked_in_at,omitempty"`
-	Source        string     `json:"checkin_source,omitempty"`
-	AddedBy       string     `json:"added_by,omitempty"`
-	PointsAwarded int32      `json:"points_awarded"`
-	CanAward      bool       `json:"can_award"`
+	CorrectableAwards []domain.ClassAward `json:"correctable_awards,omitempty"`
+	StudentID         uuid.UUID           `json:"student_id"`
+	WCode             string              `json:"wcode"`
+	FullName          string              `json:"full_name"`
+	Nickname          string              `json:"nickname,omitempty"`
+	School            string              `json:"school,omitempty"`
+	AvatarURL         string              `json:"avatar_url,omitempty"`
+	CheckedIn         bool                `json:"checked_in"`
+	CheckedInAt       *time.Time          `json:"checked_in_at,omitempty"`
+	Source            string              `json:"checkin_source,omitempty"`
+	AddedBy           string              `json:"added_by,omitempty"`
+	PointsAwarded     int32               `json:"points_awarded"`
+	CanAward          bool                `json:"can_award"`
 }
 
 type roomResponse struct {
@@ -35,18 +37,19 @@ func toRoom(room service.RoomView) roomResponse {
 	roster := make([]rosterResponse, 0, len(room.Roster))
 	for _, e := range room.Roster {
 		roster = append(roster, rosterResponse{
-			StudentID:     e.Student.ID,
-			WCode:         e.Student.WCode,
-			FullName:      e.Student.DisplayName(),
-			Nickname:      e.Student.Nickname,
-			School:        e.Student.School,
-			AvatarURL:     e.Student.AvatarURL,
-			CheckedIn:     e.CheckedIn,
-			CheckedInAt:   e.CheckedInAt,
-			Source:        e.Source,
-			AddedBy:       e.ActorName,
-			PointsAwarded: e.AwardedThisSession,
-			CanAward:      e.CanAward,
+			CorrectableAwards: e.CorrectableAwards,
+			StudentID:         e.Student.ID,
+			WCode:             e.Student.WCode,
+			FullName:          e.Student.DisplayName(),
+			Nickname:          e.Student.Nickname,
+			School:            e.Student.School,
+			AvatarURL:         e.Student.AvatarURL,
+			CheckedIn:         e.CheckedIn,
+			CheckedInAt:       e.CheckedInAt,
+			Source:            e.Source,
+			AddedBy:           e.ActorName,
+			PointsAwarded:     e.AwardedThisSession,
+			CanAward:          e.CanAward,
 		})
 	}
 	return roomResponse{Session: toSession(room.Session), QR: room.QR, Roster: roster}

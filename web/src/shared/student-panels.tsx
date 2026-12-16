@@ -1,11 +1,13 @@
+import { Link, useSearchParams } from 'react-router-dom'
 import { useState, type ReactNode } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import { formatDate, formatDateTime, formatPoints } from './format'
 import { ProblemError } from './api/client'
 import type { StudentBagRow, StudentReward } from './api/types'
-import { studentProblemCopy } from './student-copy'
+import { studentIdParam, studentLogin } from './student-intent'
+import { pickupInstructions, rewardDistance, studentProblemCopy } from './student-copy'
 import { useStudentPocket } from './student-data'
-import { BagSpot, CheckBadge, ErrorBanner, GiftSpot, PrimaryButton, ProgressBar, Skeleton, Spinner } from './ui/student'
+import { BagSpot, CheckBadge, ErrorBanner, GiftIcon, GiftSpot, PrimaryButton, Skeleton, Spinner } from './ui/student'
 import { Sheet } from './ui/sheet'
 import { RichTextView } from './richtext/RichTextView'
 
@@ -16,39 +18,28 @@ import { RichTextView } from './richtext/RichTextView'
 // mounted with differs.
 
 export function RewardsPanel() {
-  const { catalogue, balance, nearestReward, redeem, redeemReward, pendingRedeemIds, lastRedeemedRewardId } = useStudentPocket()
-
-  const pendingFor = (rewardId: number) => pendingRedeemIds.includes(rewardId)
-
+  const { catalogue, bag, identity, fullLogin, balance, perClassPoints, pendingRedeemIds, redeem } = useStudentPocket()
+  const [params, setParams] = useSearchParams()
+  const selected = studentIdParam(params.get('reward'))
   const rewards = catalogue.data?.rewards ?? []
-  const affordable = rewards.filter(
-    (rw) => !rw.redeemed && (rw.points <= balance || pendingFor(rw.reward_id)),
-  )
-  const near = nearestReward
-  const rest = rewards.filter((rw) => rw !== near && !affordable.includes(rw))
+  const sorted = [...rewards].sort((a, b) => b.points - a.points)
 
-  const reservedName =
-    lastRedeemedRewardId !== undefined
-      ? rewards.find((rw) => rw.reward_id === lastRedeemedRewardId)?.name
-      : undefined
-
-  const redeemError = redeem.error ? studentProblemCopy(redeem.error, 'Could not continue. Try again') : null
+  function select(id?: number) {
+    const next = new URLSearchParams(params)
+    if (id) next.set('reward', String(id))
+    else next.delete('reward')
+    setParams(next, { replace: true, preventScrollReset: true })
+  }
 
   return (
     <div className="mt-5">
-      {reservedName ? (
-        <p role="status" className="mb-4 flex items-center gap-2 rounded-xl bg-subtle px-4 py-3 text-base font-medium text-ink">
-          <CheckBadge size={22} />
-          Reserved {reservedName} — pick up at the office
-        </p>
-      ) : null}
-
-      {redeemError ? (
-        <div className="mb-4">
-          <ErrorBanner message={redeemError} />
+      {catalogue.isSuccess && params.has('reward') && !rewards.some(r => r.reward_id === selected) && (
+        <div>
+          <ErrorBanner message="This reward isn’t listed now. Check your bag or choose another reward." />
+          <Link className="student-secondary" to={fullLogin ? '/student/bag' : studentLogin('bag')}>{fullLogin ? 'View bag' : 'Sign in to view bag'}</Link>
+          <button className="min-h-touch text-tealdeep" onClick={() => select()}>Back to rewards</button>
         </div>
-      ) : null}
-
+      )}
       {rewards.length === 0 ? (
         <div className="mt-10 flex flex-col items-center text-center">
           <GiftSpot className="h-24 w-auto" />
@@ -57,37 +48,22 @@ export function RewardsPanel() {
         </div>
       ) : null}
 
-      {affordable.length > 0 ? (
-        <section aria-label="Rewards you can redeem">
-          <p className="text-base font-semibold text-secondary">Available to redeem</p>
-          <ul className="mt-3 grid grid-cols-2 gap-3">
-            {affordable.map((reward) => (
-              <li key={reward.reward_id}>
-                <RewardCard reward={reward} balance={balance} pending={pendingFor(reward.reward_id)} onRedeem={redeemReward} stateLine="Redeemable" stateClassName="font-medium text-tealdeep" />
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
-
-      {near ? (
-        <section aria-label="Next reward" className="mt-6">
-          <p className="text-base font-semibold text-secondary">Almost there</p>
-          <div className="mt-3">
-            <RewardCard reward={near} balance={balance} pending={pendingFor(near.reward_id)} onRedeem={redeemReward} stateLine={formatPoints(near.points - balance) + ' more points'} featured />
-          </div>
-        </section>
-      ) : null}
-
-      {rest.length > 0 ? (
-        <section aria-label="More rewards" className="mt-6">
-          <p className="text-base font-semibold text-secondary">More rewards</p>
-          <ul className="mt-3 grid grid-cols-2 gap-3">
-            {rest.map((reward) => (
-              <li key={reward.reward_id}>
-                <RewardCard reward={reward} balance={balance} pending={pendingFor(reward.reward_id)} onRedeem={redeemReward} stateLine={reward.redeemed ? 'Yours' : formatPoints(reward.points - balance) + ' more points'} />
-              </li>
-            ))}
+      {sorted.length > 0 ? (
+        <section aria-label="Rewards">
+          <ul className="reward-grid mt-3 grid gap-3">
+            {sorted.map((reward) => {
+              const delivered = bag.data?.bag.some(row => row.reward.reward_id === reward.reward_id && row.status === 'delivered')
+              const failed = redeem.isError && redeem.variables.rewardId === reward.reward_id
+              const status = reward.redeemed ? delivered ? 'Received' : 'Redeemed'
+                : failed && selected !== reward.reward_id ? 'Check your bag before retrying'
+                : reward.points <= balance ? 'Ready to redeem' : rewardDistance(reward.points - balance, perClassPoints)
+              return (
+                <li key={identity?.student_id + ':' + reward.reward_id}>
+                  <RewardCard reward={reward} status={status} pending={pendingRedeemIds.includes(reward.reward_id)}
+                    open={selected === reward.reward_id} onOpenChange={open => select(open ? reward.reward_id : undefined)} />
+                </li>
+              )
+            })}
           </ul>
         </section>
       ) : null}
@@ -95,66 +71,55 @@ export function RewardsPanel() {
   )
 }
 
+// Keep the slot and its aspect ratio when a photo is missing or fails.
+function RewardImage({ url, large = false }: { url?: string; large?: boolean }) {
+  const [failed, setFailed] = useState<string>()
+  return (
+    <span aria-hidden="true" className={`reward-image ${large ? 'reward-large' : ''}`}>
+      {url && url !== failed ? (
+        <img src={url} alt="" loading="lazy" decoding="async" onError={() => setFailed(url)} />
+      ) : (
+        <GiftIcon />
+      )}
+    </span>
+  )
+}
+
 // RewardCard is the catalogue object: image-led (the slot is always there,
 // even when the school uploaded no image, because a text row is not
 // choosable), name, cost, and one honest state line. Tapping anywhere
 // opens the detail sheet — the single redeem path.
-function RewardCard({
-  reward,
-  balance,
-  pending,
-  onRedeem,
-  stateLine,
-  stateClassName,
-  featured = false,
-}: {
-  reward: StudentReward
-  balance: number
-  pending: boolean
-  onRedeem: (rewardId: number) => void
-  stateLine: string
-  stateClassName?: string
-  featured?: boolean
+function RewardCard({ reward, status, pending, open, onOpenChange }: {
+  reward: StudentReward; status: string; pending: boolean; open: boolean; onOpenChange: (open: boolean) => void
 }) {
   const ends = reward.redeemed ? undefined : endsOnLine(reward.ends_on)
   return (
-    <RewardSheet
-      reward={reward}
-      balance={balance}
-      pending={pending}
-      onRedeem={onRedeem}
+    <Sheet open={open} onOpenChange={onOpenChange} title={reward.name}
       trigger={
-        <button type="button" aria-label={'View details for ' + reward.name} className="block w-full overflow-hidden rounded-2xl border border-line bg-surface text-left shadow-card">
-          <span aria-hidden="true" className={'block w-full overflow-hidden bg-subtle ' + (featured ? 'h-44' : 'h-28')}>
-            {reward.image_url ? (
-              <img src={reward.image_url} alt="" loading="lazy" decoding="async" onError={(event) => event.currentTarget.remove()} className="h-full w-full object-cover" />
-            ) : null}
-          </span>
-          <span className="block px-3.5 py-3">
-            <span className={'block font-semibold leading-snug text-ink ' + (featured ? 'text-lg' : 'line-clamp-2 text-base')}>
+        <button type="button" aria-label={`View details for ${reward.name}, ${formatPoints(reward.points)} points, ${status}`} className="reward-card flex h-full w-full flex-col overflow-hidden rounded-2xl bg-surface text-left shadow-card">
+          <RewardImage url={reward.image_url} />
+          <span className="block w-full px-4 py-3.5">
+            <span className="block font-semibold leading-snug text-ink line-clamp-2 text-base">
               {reward.name}
             </span>
-            <span className="num mt-1 block text-sub text-secondary">{formatPoints(reward.points)} points</span>
-            {featured ? (
-              <span className="mt-3 block">
-                <ProgressBar value={balance} max={reward.points} label={reward.name} />
-              </span>
-            ) : null}
-            <span className={'mt-1.5 block text-sub ' + (stateClassName ?? 'text-secondary')}>
+            <span className="mt-1 block text-base tabular-nums text-secondary">{formatPoints(reward.points)} points</span>
+            <span className={'mt-1.5 block text-sub ' + (status === 'Ready to redeem' ? 'font-medium text-tealdeep' : 'text-secondary')}>
               {pending ? (
                 <span className="inline-flex items-center gap-1.5 text-tealdeep">
                   <Spinner />
-                  <span>{'Reserving\u2026'}</span>
+                  <span>Processing…</span>
                 </span>
               ) : (
-                stateLine
+                status
               )}
             </span>
             {ends ? <span className="mt-0.5 block text-sub text-secondary">{ends}</span> : null}
           </span>
         </button>
       }
-    />
+    >
+      <RewardDetail reward={reward} status={status} />
+    </Sheet>
   )
 }
 
@@ -164,141 +129,137 @@ function endsOnLine(endsOn: string | undefined): string | undefined {
   return label ? 'Ends ' + label : undefined
 }
 
-// RewardSheet binds one row to its detail sheet. Open state is local per
-// row; Radix restores focus to the trigger (the row button) on close.
-function RewardSheet({
-  reward,
-  balance,
-  pending,
-  onRedeem,
-  trigger,
-}: {
-  reward: StudentReward
-  balance: number
-  pending: boolean
-  onRedeem: (rewardId: number) => void
-  trigger: ReactNode
-}) {
-  const [open, setOpen] = useState(false)
-  return (
-    <Sheet open={open} onOpenChange={setOpen} title={reward.name} trigger={trigger}>
-      <RewardDetail
-        reward={reward}
-        balance={balance}
-        pending={pending}
-        onRedeem={() => {
-          onRedeem(reward.reward_id)
-          setOpen(false)
-        }}
-      />
-    </Sheet>
-  )
-}
-
-// RewardDetail is the sheet a row tap opens: image, description, exact cost
-// and what the balance becomes — uncertainty resolved before the spend.
-function RewardDetail({
-  reward,
-  balance,
-  pending,
-  onRedeem,
-}: {
-  reward: StudentReward
-  balance: number
-  pending: boolean
-  onRedeem: () => void
-}) {
-  const short = reward.points - balance
+// The URL remembers what to show. Confirmation stays local to this
+// mount, identity and cost: following a link can never replay a spend.
+function RewardDetail({ reward, status }: { reward: StudentReward; status: string }) {
+  const { fullLogin, identity, balance, bag, redeem, redeemReward } = useStudentPocket()
+  const [reviewedCost, setReviewedCost] = useState<number>()
+  const confirm = reviewedCost === reward.points
+  const [submitted, setSubmitted] = useState(false)
+  const current = submitted && redeem.variables?.rewardId === reward.reward_id
+  const pending = redeem.variables?.rewardId === reward.reward_id && redeem.isPending
+  const success = current && redeem.isSuccess
+  const failure = current && redeem.isError
+  const cost = formatPoints(reward.points)
+  const bagLink = <Link className="student-secondary" to={fullLogin ? '/student/bag' : studentLogin('bag')}>{fullLogin ? 'View bag' : 'Sign in to view bag'}</Link>
   return (
     <div>
-      <div aria-hidden="true" className="h-44 overflow-hidden rounded-2xl border border-line bg-subtle">
-        {reward.image_url ? (
-          <img src={reward.image_url} alt="" decoding="async" onError={(event) => event.currentTarget.remove()} className="h-full w-full object-cover" />
-        ) : null}
-      </div>
-      <p className="mt-4 text-lg font-semibold leading-snug text-ink">{reward.name}</p>
-      {reward.description ? (
-        <RichTextView html={reward.description} className="mt-1.5 text-base leading-relaxed text-body" />
-      ) : null}
-      <div className="mt-4 flex items-baseline justify-between gap-4 text-base">
-        <p className="num text-secondary">
-          Cost <span className="font-semibold text-ink">{formatPoints(reward.points)}</span> points
-        </p>
-        <p className="num text-secondary">
-          {reward.redeemed ? (
-            'Reserved'
-          ) : short > 0 ? (
+      {identity && <p className="mb-3 text-base">{identity.nickname || identity.full_name} · <span className="whitespace-nowrap font-mono">{identity.wcode}</span></p>}
+      {success ? (
+        <div role="status">
+          <h3 className="text-lg">Redeemed {reward.name}</h3>
+          <p>{formatPoints(redeem.data.points ?? reward.points)} points spent · {formatPoints(redeem.data.balance)} points left</p>
+          <p className="mt-3">{pickupInstructions(bag.data)}</p>
+          {bagLink}
+        </div>
+      ) : pending ? (
+        <p className="flex min-h-touch items-center gap-2" role="status"><Spinner /> Redeeming…</p>
+      ) : (
+        <>
+          {!confirm && !failure && (
             <>
-              <span className="font-semibold text-ink">{formatPoints(short)}</span> more points
-            </>
-          ) : (
-            <>
-              Left: <span className="font-semibold text-ink">{formatPoints(balance - reward.points)}</span> points
+              <RewardImage url={reward.image_url} large />
+              {reward.description && <RichTextView html={reward.description} className="mt-1.5 text-base leading-relaxed text-body" />}
             </>
           )}
-        </p>
-      </div>
-      <div className="mt-5">
-        {reward.redeemed ? (
-          <PrimaryButton type="button" disabled>
-            <span>Yours</span>
-          </PrimaryButton>
-        ) : short > 0 ? (
-          <PrimaryButton type="button" disabled>
-            <span>Not enough points</span>
-          </PrimaryButton>
-        ) : (
-          <PrimaryButton type="button" onClick={onRedeem} pending={pending} pendingLabel="Reserving\u2026">
-            <span>Redeem now</span>
-          </PrimaryButton>
-        )}
-      </div>
+          {reviewedCost !== undefined && !confirm && <ErrorBanner message="The cost changed. Check the new cost before redeeming." />}
+          {failure && (
+            <div>
+              <ErrorBanner message={studentProblemCopy(redeem.error, 'Couldn’t confirm redemption. Check your bag before trying again.')} />
+              {!reward.redeemed && bagLink}
+            </div>
+          )}
+          {!reward.redeemed && reward.ends_on && <p className="mt-2 text-secondary">{endsOnLine(reward.ends_on)}</p>}
+          <p className="mt-4 tabular-nums text-secondary">Cost: {cost} points · Balance: {formatPoints(balance)} points</p>
+          <div className="mt-4">
+            {reward.redeemed ? (
+              <>
+                <p>{status} · One per student. Check your bag for details.</p>
+                {bagLink}
+              </>
+            ) : reward.points > balance ? (
+              <>
+                <p>{status}</p>
+                <p className="mt-2 text-secondary">Check in to eligible classes to earn more points.</p>
+              </>
+            ) : !fullLogin ? (
+              <>
+                <p>Protect your points with the six digits after W and your registered phone. You’ll return here to confirm.</p>
+                <Link className="student-secondary" to={studentLogin('rewards', reward.reward_id)}>Sign in to redeem</Link>
+              </>
+            ) : (
+              <>
+                <p className="mb-3">After redemption: {formatPoints(balance - reward.points)} points left</p>
+                {confirm ? (
+                  <>
+                    <p role="status" className="mb-3">Redeem {reward.name}? {pickupInstructions(bag.data)}</p>
+                    <PrimaryButton type="button" onClick={() => {
+                      setSubmitted(true)
+                      setReviewedCost(undefined)
+                      redeemReward(reward.reward_id, { confirmedCost: reward.points })
+                    }}>Spend {cost} points</PrimaryButton>
+                    <button className="student-secondary w-full" type="button" onClick={() => setReviewedCost(undefined)}>Go back</button>
+                  </>
+                ) : (
+                  <PrimaryButton type="button" onClick={() => setReviewedCost(reward.points)}>Redeem now</PrimaryButton>
+                )}
+              </>
+            )}
+          </div>
+        </>
+      )}
     </div>
   )
 }
 
 export function BagPanel() {
-  const { bag, cancel, cancelRedemption, pendingCancelIds } = useStudentPocket()
+  const { bag, cancel, cancelRedemption, pendingCancelIds, redeem } = useStudentPocket()
 
   const rows = bag.data?.bag ?? []
   const awaiting = rows.filter((row) => row.status === 'awaiting')
   const others = rows.filter((row) => row.status !== 'awaiting')
-  const cancelError = cancel.error ? studentProblemCopy(cancel.error, 'Could not continue. Try again') : null
+  const cancelError = cancel.error ? studentProblemCopy(cancel.error, 'Couldn’t confirm cancellation. Check the item status before trying again.') : null
 
   return (
     <MotionConfig reducedMotion="user">
       <div className="mt-6">
-      {cancelError ? (
+      {redeem.isError && <ErrorBanner message={studentProblemCopy(redeem.error, 'Couldn’t confirm redemption. Check your bag or try again in Rewards.')} />}
+      {cancelError && !awaiting.some(row => row.redemption_id === cancel.variables?.row.redemption_id) ? (
         <div className="mb-4">
           <ErrorBanner message={cancelError} />
         </div>
       ) : null}
 
-      {rows.length === 0 ? (
+      {pendingCancelIds.length > 0 && <p role="status">Cancelling… Checking the refund.</p>}
+      {rows.length === 0 && pendingCancelIds.length === 0 ? (
         <div className="mt-10 flex flex-col items-center text-center">
           <BagSpot className="h-24 w-auto" />
           <p className="mt-4 text-base text-ink">Nothing in your bag yet</p>
-          <p className="mt-1 text-base text-secondary">Points you earn can be redeemed here</p>
+          <p className="mt-1 text-base text-secondary">Redeem a reward to add it here.</p>
+          <Link className="student-secondary w-full" to="/student/rewards">View rewards</Link>
         </div>
       ) : null}
 
       {awaiting.length > 0 ? (
         <>
-          <p className="text-base font-semibold text-secondary">Pick up at the office</p>
+          <p className="text-lg font-semibold text-ink">{pickupInstructions(bag.data)}</p>
           <div className="mt-3 flex flex-col gap-3">
             <AnimatePresence initial={false}>
               {awaiting.map((row) => (
                 <motion.div key={row.redemption_id} layout exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.2, ease: 'easeOut' }} className="overflow-hidden">
-                  <div className="rounded-2xl border border-line bg-surface p-4 shadow-card">
+                  <div className="pickup-ticket rounded-2xl border border-line bg-surface p-4 shadow-card">
                     <div className="flex items-start gap-3">
                       <CheckBadge size={32} />
                       <div className="min-w-0 flex-1">
                         <p className="text-md font-semibold leading-snug text-ink">{row.reward.name}</p>
-                        <p className="mt-1 text-base leading-relaxed text-body">Pick up at the office, open 9:00–17:00</p>
-                        <p className="num mt-1 text-sub text-secondary">Redeemed {relativeDays(row.at)}</p>
+                        <p className="mt-1 text-base text-secondary">{formatPoints(row.points)} points</p>
+                        <p className="mt-1 text-sub text-secondary">Redeemed {relativeDays(row.at)}</p>
                       </div>
                     </div>
-                    <div className="mt-3 border-t border-line pt-2">
+                    <p className="mt-3 text-sub text-secondary">Cancel before pickup to get {formatPoints(row.points)} points back.</p>
+                    {cancelError && cancel.variables?.row.redemption_id === row.redemption_id && <ErrorBanner message={cancelError} />}
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-dashed border-line pt-2">
+                      <span className="font-medium text-ink">Awaiting pickup</span>
                       <button type="button" onClick={() => cancelRedemption(row)} disabled={pendingCancelIds.includes(row.redemption_id)} className="flex min-h-touch items-center rounded-md px-1 text-base font-medium text-red disabled:opacity-40">
                         {pendingCancelIds.includes(row.redemption_id) ? <span>Cancelling…</span> : <span>Cancel</span>}
                       </button>
@@ -313,17 +274,23 @@ export function BagPanel() {
 
       {others.length > 0 ? (
         <>
-          <p className="mt-6 text-base font-semibold text-secondary">Earlier</p>
+          <p className="mt-6 text-lg font-semibold text-ink">Earlier</p>
           <ul className="mt-3 overflow-hidden rounded-2xl border border-line bg-surface">
             {others.map((row, i) => (
               <li key={row.redemption_id} className={i > 0 ? 'border-t border-line' : ''}>
                 <div className="px-4 py-3.5">
                   <p className="text-base text-body">{row.reward.name}</p>
-                  <p className="num mt-0.5 text-sub text-secondary">{statusLabel(row.status)} · {relativeDays(row.at)}</p>
+                  <p className="mt-0.5 text-sub text-secondary">{statusLabel(row.status)} · Redeemed {relativeDays(row.at)}</p>
+                  {row.reason?.trim() && <p className="mt-1 text-base">{row.reason}</p>}
+                  <p className="mt-1 text-sub text-secondary">
+                    {formatPoints(row.points)} points {row.status === 'delivered' ? 'spent. If you didn’t receive it, ask at the office.'
+                      : row.status === 'rejected' ? 'refunded. Ask at the office if you need help.' : 'refunded. You can choose another reward.'}
+                  </p>
                 </div>
               </li>
             ))}
           </ul>
+          <Link className="student-secondary" to="/student/rewards">View rewards</Link>
         </>
       ) : null}
       </div>
@@ -390,7 +357,7 @@ export function PocketGate({
       <div>
         <Skeleton className="mt-6 h-7 w-24" />
         <Skeleton className="mt-4 h-24 w-full rounded-2xl" />
-        <p className="mt-6 text-base text-secondary">{loading}</p>
+        <p role="status" className="mt-6 text-base text-secondary">{loading}</p>
       </div>
     )
   }
@@ -398,7 +365,8 @@ export function PocketGate({
   if (errored) {
     return (
       <div className="mt-8">
-        <p className="text-base text-ink">{failed}</p>
+        <p role="alert" className="text-base text-ink">{failed}</p>
+        <p className="mt-2 text-secondary">{studentProblemCopy(queries.find(q => q.isError)?.error, 'Check your connection, then try again.')}</p>
         <button
           type="button"
           onClick={() => void Promise.all(queries.map((q) => q.refetch()))}

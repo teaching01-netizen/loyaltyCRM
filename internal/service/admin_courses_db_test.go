@@ -31,11 +31,13 @@ func TestStaffProbeRosterAuditAndLinkRevision(t *testing.T) {
 		t.Fatalf("actor seed: %v", err)
 	}
 	actor := domain.User{ID: actorID}
-	admin := service.NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), nil)
+	admin := service.NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), nil, service.TestPhoneCrypto())
 
 	var studentID uuid.UUID
 	wcode := fmt.Sprintf("W%06d", uuid.New().ID()%1000000)
-	if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone) values ($1, 'Roster', 'Kid', '0812345678') returning id`, wcode).Scan(&studentID); err != nil {
+	ph0812 := service.TestPhoneCrypto().Hash("0812345678")
+	pe0812, _ := service.TestPhoneCrypto().Encrypt("0812345678")
+	if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone_hash, phone_enc) values ($1, 'Roster', 'Kid', $2, $3) returning id`, wcode, ph0812, pe0812).Scan(&studentID); err != nil {
 		t.Fatalf("student seed: %v", err)
 	}
 

@@ -1,3 +1,7 @@
+import { snackbar } from '../shared/snackbar'
+import { meQuery } from '../shared/api/ops/session'
+import { useFilter, useListContext } from '../shared/use-filter'
+import { queryGate } from '../shared/ui/async'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -18,14 +22,16 @@ import { ImageUploadField, ImportButton, TemplateLink } from '../shared/ui/file-
 // The course form. It is the one screen that generates work: picking an
 // attendance campaign and a class count creates the class rows.
 export function AdminCoursesRoute() {
+  const { linkState } = useListContext()
+  const canOpenRoom = useQuery(meQuery).data?.permissions.includes('class_attendance') ?? false
   const [editing, setEditing] = useState<CourseRow | null>(null)
   const [creating, setCreating] = useState(false)
   const [archiving, setArchiving] = useState<CourseRow | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [formPending, setFormPending] = useState(false)
-  const [statusFilter, setStatusFilter] = useState<'' | 'active' | 'inactive'>('')
-  const [from, setFrom] = useState('')
-  const [to, setTo] = useState('')
+  const [statusFilter, setStatusFilter] = useFilter('status', '', ['', 'active', 'inactive'] as const)
+  const [from, setFrom] = useFilter('from')
+  const [to, setTo] = useFilter('to')
   const formRef = useRef<HTMLFormElement>(null)
   const queryClient = useQueryClient()
 
@@ -53,6 +59,7 @@ export function AdminCoursesRoute() {
       setCourseActive(id, active),
     onSuccess: () => {
       setNotice(null)
+      snackbar.show('Course status updated.')
       setArchiving(null)
       void queryClient.invalidateQueries({ queryKey: qk.coursesPrefix() })
     },
@@ -64,9 +71,10 @@ export function AdminCoursesRoute() {
 
   return (
     <section>
-      <div className="flex items-baseline justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl">Courses</h1>
+          {queryGate(courses, 'courses')}
           <p className="mt-1 text-sub text-secondary">
             {courses.data
               ? `${courses.data.courses.length} ${courses.data.courses.length === 1 ? 'course' : 'courses'}`
@@ -80,7 +88,7 @@ export function AdminCoursesRoute() {
             onDone={() => void queryClient.invalidateQueries({ queryKey: qk.coursesPrefix() })}
           />
           <Button
-            size="sm"
+            variant="primary" size="sm"
             onClick={() => {
               setCreating(true)
               setEditing(null)
@@ -95,6 +103,7 @@ export function AdminCoursesRoute() {
       {formOpen ? (
         <BottomDialog
           open
+          dismissible={!formPending}
           onOpenChange={(next) => {
             if (!next && !formPending) {
               closeForm()
@@ -149,7 +158,9 @@ export function AdminCoursesRoute() {
         </Field>
       </div>
 
-      <div className="mt-6 border-t border-line">
+      {courses.isPlaceholderData && <p role="status">Updating courses…</p>}
+      <div inert={courses.isPlaceholderData || undefined} aria-busy={courses.isPlaceholderData} className="mt-6 border-t border-line">
+        {courses.data?.truncated && <p role="status">Showing {courses.data.courses.length} of {courses.data.total}. Narrow the filters to see other courses.</p>}
         {courses.data?.courses.map((course) => (
           <div
             key={course.course_id}
@@ -159,7 +170,7 @@ export function AdminCoursesRoute() {
               {/* Stretched link: the name covers the whole row (after:inset-0
                   against the relative row) so any tap lands on Enrol, while
                   the row actions below stay clickable above it. */}
-              <Link
+              <Link state={linkState}
                 to={`/admin/courses/${course.course_id}/enrol`}
                 className="block truncate text-base font-medium text-ink after:absolute after:inset-0 after:content-[''] group-hover:underline focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-tealdeep"
               >
@@ -188,8 +199,8 @@ export function AdminCoursesRoute() {
               {course.is_active ? 'Active' : 'Inactive'}
             </span>
 
-            {course.is_active && (course.live_session_id || course.next_session_id) ? (
-              <Link
+            {canOpenRoom && course.is_active && (course.live_session_id || course.next_session_id) ? (
+              <Link state={linkState}
                 to={`/rooms/${course.live_session_id ?? course.next_session_id}`}
                 className="relative z-10 inline-flex min-h-11 md:min-h-8 shrink-0 items-center rounded-pill border border-tealdeep/40 bg-tealsoft px-3 text-sub font-medium text-tealdeep"
               >
@@ -197,7 +208,7 @@ export function AdminCoursesRoute() {
               </Link>
             ) : null}
 
-            <Link
+            <Link state={linkState}
               to={`/admin/courses/${course.course_id}/enrol`}
               className={buttonClass({ variant: 'secondary', size: 'xs', className: 'relative z-10 shrink-0' })}
             >
@@ -292,7 +303,9 @@ function CourseForm({
   const queryClient = useQueryClient()
   const navigate = useNavigate()
 
+  const canLink = useQuery(meQuery).data?.permissions.includes('campaign') ?? false
   const campaigns = useQuery({
+    enabled: canLink,
     queryKey: qk.campaigns(''),
     queryFn: () => listCampaigns(),
   })
@@ -363,7 +376,11 @@ function CourseForm({
   const attendanceCampaigns = campaigns.data?.campaigns.filter((c) => c.kind === 'attendance') ?? []
   const enrollmentCampaigns = campaigns.data?.campaigns.filter((c) => c.kind === 'enrollment') ?? []
 
-  const { error, fields: fieldErrors, submit, pending } = useEntityForm({
+  const { error, fields: fieldErrors, submit, pending, confirmation } = useEntityForm({
+    deactivate: course?.is_active && !active && {
+      label: 'Deactivate course',
+      consequence: `${course.name} will be hidden from students and can no longer open classes.`,
+    },
     submit: async () => {
       if (course && linksBlocked) {
         // Keyboard submit reaches here even with the button disabled.
@@ -426,6 +443,7 @@ function CourseForm({
         queryClient.setQueryData(qk.courseCampaigns(course.course_id), seeded)
         void queryClient.invalidateQueries({ queryKey: qk.courseCampaigns(course.course_id) })
       }
+      snackbar.show(course ? 'Course saved.' : 'Course created.')
       onDone()
       if (result) {
         navigate(`/admin/courses/${result.course_id}/enrol`)
@@ -440,7 +458,9 @@ function CourseForm({
   }, [pending, onPendingChange])
 
   return (
-    <form ref={formRef} onSubmit={submit}>
+    <form ref={formRef} onSubmit={submit}
+      data-staff-dirty={imageUrl !== (course?.image_url ?? '') || dirty.current.other || dirty.current.attendance || dirty.current.enrollment}>
+      {confirmation}
 
       <div className="mt-6 grid gap-5 md:grid-cols-2">
         <Checkbox label="Active" checked={active} onChange={setActive} />
@@ -503,6 +523,8 @@ function CourseForm({
           )}
         </Field>
 
+        {queryGate(teachers, 'teachers')}
+        {!canLink ? <p>Campaign access is required to change campaign links.</p> : queryGate(campaigns,'campaigns') ?? <>
         <Field label="Enrolment campaign" error={fieldErrors.enrollment_campaign_id}>
           {(id, invalid) => (
             <Select id={id} invalid={invalid} value={enrollment} onChange={(e) => { dirty.current.enrollment = true; setEnrollment(e.target.value) }}>
@@ -569,6 +591,7 @@ function CourseForm({
           </Field>
         </div>
 
+        </>}
         {!course ? (
           <Field
             label="Classes"
@@ -610,7 +633,7 @@ function CourseForm({
       <div className="mt-6 space-y-4">
         {course && links.isError ? (
           <p role="alert" className="text-sub text-red">
-            The current campaign links could not be loaded, so saving is paused. Close and reopen the form to retry; nothing will be changed by saving now.
+            The current campaign links could not be loaded, so saving is paused. <button type="button" className="underline" onClick={() => void links.refetch()}>Retry without closing</button>
           </p>
         ) : null}
         <FormError message={error} />
@@ -618,11 +641,6 @@ function CourseForm({
           submitLabel={course ? 'Save course' : 'Create course'}
           busy={pending}
           disabled={linksBlocked}
-          onCancel={() => {
-            if (!pending) {
-              onDone()
-            }
-          }}
         />
       </div>
     </form>
@@ -631,16 +649,19 @@ function CourseForm({
 
 // EnrolRoute is the roster screen: search, add, remove.
 export function EnrolRoute() {
-  const courseId = Number(useParams().courseId)
+  const { source, linkState } = useListContext()
+  const canViewLedger = useQuery(meQuery).data?.permissions.includes('point') ?? false
+  const rawCourseId = Number(useParams().courseId)
+  const courseId = Number.isSafeInteger(rawCourseId) && rawCourseId > 0 ? rawCourseId : 0
   const queryClient = useQueryClient()
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useFilter('query')
   const [removing, setRemoving] = useState<Student | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
   const enrolled = useQuery({
     queryKey: qk.enrolled(courseId),
     queryFn: () => listEnrollments(courseId),
-    enabled: Number.isFinite(courseId),
+    enabled: courseId > 0,
   })
 
   const search = useQuery({
@@ -662,6 +683,7 @@ export function EnrolRoute() {
         setNotice('Enrolled. The enrolment campaign paid this student.')
       } else {
         setNotice(null)
+        snackbar.show('Student enrolled.')
       }
       void queryClient.invalidateQueries({ queryKey: qk.enrolled(courseId) })
       void queryClient.invalidateQueries({ queryKey: qk.coursesPrefix() })
@@ -674,6 +696,7 @@ export function EnrolRoute() {
       removeEnrollment(courseId, studentId),
     onSuccess: () => {
       setNotice(null)
+      snackbar.show('Enrolment removed.')
       setRemoving(null)
       void queryClient.invalidateQueries({ queryKey: qk.enrolled(courseId) })
     },
@@ -685,9 +708,18 @@ export function EnrolRoute() {
   const importPath = '/imports/enrollments?course_id=' + courseId
   const onRoster = new Set(enrolled.data?.students.map((s) => s.student_id) ?? [])
 
+  if (courseId === 0) {
+    return (
+      <section>
+        <BackLink to={source ?? '/admin/courses'}>Back to Courses</BackLink>
+        <p className="mt-4 text-base text-ink">That course address is not valid.</p>
+      </section>
+    )
+  }
+
   return (
     <section>
-      <BackLink to="/admin/courses">Back to Courses</BackLink>
+      <BackLink to={source ?? "/admin/courses"}>Back to Courses</BackLink>
       <h1 className="mt-3 text-xl">Enrolment</h1>
       <p className="mt-1 text-sub text-secondary">
         {enrolled.data ? `${enrolled.data.students.length} enrolled` : 'Loading roster'}
@@ -716,10 +748,12 @@ export function EnrolRoute() {
       </label>
 
       {notice ? (
-        <p role="alert" className="mt-4 text-sub text-red">
-          {notice}
-        </p>
+        <p role={notice.startsWith('Enrolled.') ? 'status' : 'alert'} className={notice.startsWith('Enrolled.') ? 'text-tealdeep' : 'text-red'}>{notice}</p>
       ) : null}
+      {queryGate(enrolled, 'enrolments')}
+      {query.trim().length > 1 && queryGate(search, 'students')}
+      {query.trim().length >= 2 && search.data && search.data.students.length >= 20 &&
+        <p role="status">Showing the first 20 matches. Narrow your search to find another student.</p>}
       {query.trim().length > 1 ? (
         <ul className="mt-3 max-w-[32rem] border-t border-line">
           {search.data?.students.map((student) => (
@@ -756,9 +790,9 @@ export function EnrolRoute() {
             <span className="w-20 shrink-0 text-right text-sub text-secondary">
               <span className="num text-ink">{student.balance}</span> pts
             </span>
-            <TextLink to={`/students/${student.student_id}`} className="shrink-0">
+            {canViewLedger && <TextLink state={linkState} to={`/students/${student.student_id}`} className="shrink-0">
               Ledger
-            </TextLink>
+            </TextLink>}
             <Button variant="dangerQuiet" size="xs" className="shrink-0" onClick={() => setRemoving(student)}>
               Remove
             </Button>

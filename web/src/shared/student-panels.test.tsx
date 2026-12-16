@@ -1,10 +1,11 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
 import { stubFetch, problem } from '../test/fetch-stub'
 import { mountPocket } from '../test/mount-pocket'
 import { PocketGate, RewardsPanel, BagPanel } from './student-panels'
-import { useStudentHomeInterest, useStudentPocket } from './student-data'
+import { useLocation } from 'react-router-dom'
+import { useStudentHomeInterest } from './student-data'
 import type { StudentBagRow } from './api/types'
 
 const CATALOGUE = {
@@ -29,8 +30,7 @@ function HomeInterest() {
 }
 
 function HomeErrorProbe() {
-  const { home } = useStudentPocket()
-  return <p>{home.isError ? 'home-errored' : 'home-not-errored'}</p>
+  return <p>{useLocation().pathname}</p>
 }
 
 function ui(children: ReactNode) {
@@ -49,12 +49,31 @@ function reads(balance: number, bag: StudentBagRow[]) {
 }
 
 describe('RewardsPanel', () => {
+  it('keeps a reward actionable after a broken photo and allows dismissal without spending', async () => {
+    const read = reads(240, [])
+    const { calls } = stubFetch((path, method, body) => {
+      if (path === '/student/rewards') return {
+        status: 200, body: { balance: 240, rewards: [{ ...CATALOGUE.rewards[0], image_url: '/missing.jpg' }] },
+      }
+      return read(path, method, body)
+    })
+    ui(<RewardsPanel />)
+    const card = await screen.findByRole('button', { name: /View details for บัตรกาแฟ/ })
+    fireEvent.error(card.querySelector('img')!)
+    expect(card.querySelector('img')).toBeNull()
+    expect(card.querySelector('svg')).toBeInTheDocument()
+    fireEvent.click(card)
+    fireEvent.click(await screen.findByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(calls.every(call => call.method === 'GET')).toBe(true)
+  })
+
   it('only the tapped reward goes pending', async () => {
     let release!: (v: { status: number; body: unknown }) => void
     const gate = new Promise<{ status: number; body: unknown }>((res) => {
       release = res
     })
-    stubFetch((path, method, body) => {
+    const { calls } = stubFetch((path, method, body) => {
       if (method === 'POST' && path === '/student/redeem') return gate
       return reads(240, [])(path, method, body)
     })
@@ -62,16 +81,62 @@ describe('RewardsPanel', () => {
     // Single redeem path: the card opens the sheet, the sheet spends.
     fireEvent.click(await screen.findByRole('button', { name: /View details for บัตรกาแฟ/ }))
     fireEvent.click(await screen.findByRole('button', { name: 'Redeem now' }))
-    expect(await screen.findByText('Reserving…')).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Spend 150 points' }))
+    expect(await screen.findByText('Redeeming…')).toBeInTheDocument()
+    expect(calls.find(call => call.method === 'POST')?.body).toEqual({ reward_id: 1, expected_points: 150 })
     release({ status: 200, body: { balance: 90 } })
-    await waitFor(() => expect(screen.queryByText('Reserving…')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText('Redeeming…')).not.toBeInTheDocument())
+    const receipt = within(screen.getByRole('dialog'))
+    expect(await receipt.findByText(/Redeemed บัตรกาแฟ/)).toBeVisible()
+    expect(receipt.getByText('View bag')).toHaveAttribute('href', '/student/bag')
   })
 
-  it('shows points missing, never classes away, when the server sends a class count', async () => {
+  it('falls back to points when there is no agreed class rate', async () => {
     stubFetch(reads(240, []))
     ui(<RewardsPanel />)
     expect(await screen.findByText('60 more points')).toBeInTheDocument()
     expect(screen.queryByText(/more classes/)).not.toBeInTheDocument()
+  })
+  it('restores a selected reward, shows class distance, and never spends on arrival', async () => {
+    const { calls } = stubFetch((path,m,b) => path === '/student/rewards'
+      ? { status: 200, body: { ...CATALOGUE, per_class_points: 15 } } : reads(240, [])(path,m,b))
+    mountPocket({ kind: { type: 'login' }, route: '/student/rewards?reward=2', children: <RewardsPanel /> })
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText('4 more classes')).toBeVisible()
+    expect(dialog.queryByRole('button', { name: 'Not enough points' })).toBeNull()
+    expect(calls.every(c => c.method === 'GET')).toBe(true)
+  })
+  it('shows a changed price alongside the new balance and requires another confirmation', async () => {
+    let cost = 150
+    const { calls } = stubFetch((p,m,b) => {
+      if (m === 'POST') {
+        cost = 190
+        const refusal = problem(422, 'changed', 'VALIDATION')
+        return { status: 422, body: { ...refusal.body, fields: { expected_points: 'changed' } } }
+      }
+      if (p === '/student/rewards') return { status: 200, body: { ...CATALOGUE, rewards: [{ ...CATALOGUE.rewards[0], points: cost }] } }
+      return reads(240, [])(p,m,b)
+    })
+    ui(<RewardsPanel />)
+    fireEvent.click(await screen.findByText('บัตรกาแฟ'))
+    fireEvent.click(await screen.findByText('Redeem now'))
+    fireEvent.click(await screen.findByText('Spend 150 points'))
+    const sheet = within(screen.getByRole('dialog'))
+    expect(await sheet.findByText(/Cost: 190 points · Balance: 240 points/)).toBeVisible()
+    expect(sheet.getByRole('alert')).toHaveTextContent(/cost changed/i)
+    expect(sheet.getByText('Redeem now')).toBeVisible()
+    expect(calls.filter(c => c.method === 'POST')).toHaveLength(1)
+  })
+  it('keeps refusal next to the spend and lets the student check their bag', async () => {
+    const { calls } = stubFetch((p,m,b) => m === 'POST' ? problem(500, 'timeout', 'INTERNAL') : reads(240, [])(p,m,b))
+    ui(<RewardsPanel />)
+    fireEvent.click(await screen.findByText('บัตรกาแฟ'))
+    fireEvent.click(await screen.findByText('Redeem now'))
+    expect(calls.every(c => c.method === 'GET')).toBe(true)
+    fireEvent.click(await screen.findByText('Spend 150 points'))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(await dialog.findByRole('alert')).toHaveTextContent(/check your bag/i)
+    expect(dialog.getByText('View bag')).toBeVisible()
   })
   it('gate shows error copy and retry refetches', async () => {
     let attempts = 0
@@ -100,7 +165,7 @@ describe('RewardsPanel', () => {
     row.focus()
     fireEvent.click(row)
     expect(await screen.findByText('กาแฟมูลค่า 100 บาท รับที่ร้านในสถาบัน')).toBeInTheDocument()
-    expect(screen.getByText(/Left:/)).toHaveTextContent('90')
+    expect(screen.getByText(/After redemption:/)).toHaveTextContent('90')
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() =>
       expect(screen.queryByText('กาแฟมูลค่า 100 บาท รับที่ร้านในสถาบัน')).not.toBeInTheDocument(),
@@ -110,6 +175,26 @@ describe('RewardsPanel', () => {
 })
 
 describe('BagPanel', () => {
+  it('uses school pickup instructions and explains rejected items', async () => {
+    stubFetch((p,m,b) => {
+      const res = reads(240, [ROW, { ...ROW, redemption_id: 8, status: 'rejected', reason: 'Sold out' }])(p,m,b)
+      return p === '/student/bag' ? { status: 200, body: { ...res.body, collection_place: 'ชั้น 2', collection_hours: 'Mon 8–4' } } : res
+    })
+    ui(<BagPanel />)
+    expect(await screen.findByText(/ชั้น 2/)).toBeVisible()
+    expect(screen.getByText(/Mon 8–4/)).toBeVisible()
+    expect(screen.getByText(/Sold out/)).toBeVisible()
+    expect(screen.getByText(/150 points refunded/)).toBeVisible()
+  })
+  it('asks when pickup is unknown and links to Rewards when empty', async () => {
+    stubFetch(reads(240, [ROW]))
+    const view = ui(<BagPanel />)
+    expect(await screen.findByText(/Ask at the office/)).toBeVisible()
+    view.unmount()
+    stubFetch(reads(240, []))
+    ui(<BagPanel />)
+    expect(await screen.findByRole('link', { name: 'View rewards' })).toHaveAttribute('href', '/student/rewards')
+  })
   it('cancels without a confirm dialog and offers undo', async () => {
     stubFetch((path, method, body) => {
       if (method === 'DELETE') return { status: 200, body: { balance: 390 } }
@@ -119,7 +204,7 @@ describe('BagPanel', () => {
     const cancelBtn = await screen.findByRole('button', { name: 'Cancel' })
     fireEvent.click(cancelBtn)
     await waitFor(() => expect(screen.queryByText('Pick up at the office')).not.toBeInTheDocument())
-    expect(await screen.findByRole('status')).toHaveTextContent('Reservation cancelled')
+    expect(await screen.findByRole('status')).toHaveTextContent('Cancelled')
   })
 
   it('undo from the snackbar re-redeems the reward', async () => {
@@ -185,10 +270,8 @@ describe('PocketGate home', () => {
         </PocketGate>
       </>,
     )
-    // The probe proves the home error has settled; the gate must still
-    // read as pending (the provider is redirecting to login), never the
-    // failed state.
-    expect(await screen.findByText('home-errored')).toBeInTheDocument()
+    // Observe the completed redirect: the failed query itself is purged.
+    expect(await screen.findByText('/student/login')).toBeInTheDocument()
     expect(screen.getByText('Loading home')).toBeInTheDocument()
     expect(screen.queryByText("Home couldn't load")).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()

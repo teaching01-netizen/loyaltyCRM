@@ -1,6 +1,6 @@
 # 02 Backend
 
-Go 1.26, chi v5, pgx v5, sqlc, golang-migrate. Read [README.md](README.md) first.
+Go 1.26, chi v5, pgx v5, hand-written SQL (no sqlc), golang-migrate. Read [README.md](README.md) first.
 
 ## 1. Package layout and the import rule
 
@@ -35,7 +35,19 @@ plus doc 10's fast harvest (`legacysync_cache.go` shared cache lake,
 routes under `/migration/*`). The loader core (`store/migrationload.go`) is
 shared by `cmd/load` and the bundle paths so the insert rules cannot drift.
 
-The rule, enforced in review and by a `go vet`-adjacent dependency check in CI: `domain` imports nothing of ours, `service` never imports `httpapi`, `store` never imports `service`, and `httpapi` never imports `store`. A handler that needs a rule calls a service method; a service that needs a query calls a store method; neither reaches past the other. Two seams keep the HTTP layer off the store concretely: the health check pings through a `dbPinger` interface defined in `httpapi` (main wires the store in), and `Auth.Authenticate` returns the stored session id so session middleware never hashes a cookie value itself.
+The rule, enforced in review: `domain` imports nothing of ours, `service` never
+imports `httpapi`, `store` never imports `service`, and `httpapi` never runs
+SQL or holds a `store.Querier` — a handler that needs a rule calls a service
+method; a service that needs a query calls a store method. The one exception
+in the tree today is narrow value references: four `httpapi` files name
+`store.LoginSessionRow`, the `store.Session*` kind constants, `store.HashToken`
+and `store.WithImportOperation` (plus the `store.ImportOperation` context key
+the importer reads). They are data and one context key, not queries; moving
+them behind `service` types is a cleanup, listed in the review follow-ups. Two
+seams keep the HTTP layer off the store concretely: the health check pings
+through a `dbPinger` interface defined in `httpapi` (main wires the store in),
+and `Auth.Authenticate` returns the stored session id so session middleware
+never hashes a cookie value itself.
 
 File-size convention: one aggregate per file. Catalogue writes and staff/role administration are separate files at every layer (`admin.go` vs `admin_staff.go` in store, service and httpapi); wire DTOs and handlers split by area (`wire_courses.go`, `handlers_room.go`, ...). Split a file when it passes roughly 600 lines or gains a second aggregate.
 
@@ -43,19 +55,24 @@ Why bother at this size: the points ledger is the part of the system that must b
 
 ## 2. Config
 
-Parsed once at boot from the environment, validated, then immutable. A missing or malformed value fails the process in one second with a message naming the variable.
+Parsed once at boot from the environment, validated, then immutable. A missing or malformed value fails the process in one second with a message naming the variable. The live struct is `internal/config/config.go`; the fields grew beyond this original sketch (check-in origin, session TTLs, Bangkok location, pool size, legacy sync credentials, harvest tuning, media scanner, full-sync target):
 
 ```go
 type Config struct {
+    Env             string        // dev | staging | prod
     Addr            string        // :8080
     DatabaseURL     string        // required
-    QRSecret        []byte        // 32 bytes, required
-    QRTTL           time.Duration // default 45s
+    QRSecret        []byte        // required outside dev (generated in dev)
+    CheckInOrigin   string        // CHECKIN_PUBLIC_ORIGIN
+    QRTTL           time.Duration // default 60s, ceiling 120s
     QRRotations     int           // default 5, the Warwick cycle
-    Env             string        // dev | staging | prod
+    TrustProxy      bool
     StaticDir       string        // empty in release builds (embedded)
     ShutdownGrace   time.Duration // 15s
-    SeedDemo        bool          // dev only
+    SessionIdleTTL  time.Duration // 12h
+    SessionMaxTTL   time.Duration // 7d
+    BangkokLocation *time.Location
+    // ... legacy sync, harvest, media scan, full-sync target
 }
 ```
 
@@ -184,7 +201,7 @@ are Postgres semantics, and a fake would hide exactly what must be proven.
 
 ### Undo is a correction, not a delete
 
-The 4 second undo in the room calls `POST /api/v1/awards/{id}/correct` with `points: -N`. It writes a second ledger row pointing at the first. The UI shows the pair linked by a rail, per the design. There is no `DELETE` on the ledger and the database refuses one.
+The 4 second undo in the room calls `POST /api/v1/awards/{id}/correct` with a `reason`. The server reads the original entry and writes its negation in full — there is no caller-named amount, so a stale client cannot ask for a partial reversal. It writes a second ledger row pointing at the first. The UI shows the pair linked by a rail, per the design. There is no `DELETE` on the ledger and the database refuses one.
 
 ### Check-in
 
@@ -203,15 +220,15 @@ The conflict clause is the whole idempotency story for check-in: two taps, two d
 
 ```go
 type Hub struct {
-    mu     sync.RWMutex
-    rooms  map[int64]map[*subscriber]struct{}
-    buffer map[int64]*ring.Buffer[Event] // last 64 events per session
+    mu      sync.RWMutex
+    rooms   map[int64]*room // each room: last 256 events, subscribers, next id
+    retired map[int64]int64 // tombstones for evicted rooms (forces resync)
 }
 ```
 
-- One goroutine per subscriber, writing to its own channel. A slow client is dropped after 32 buffered events rather than blocking the publisher. A teacher on a bad wifi must not stall a room.
-- `Last-Event-ID` on reconnect replays from the ring buffer. Ids are monotonic per session, assigned under the room lock.
-- A `ping` comment every 20 seconds keeps proxies from closing an idle stream.
+- One goroutine per subscriber, writing to its own channel. A slow client is dropped after 256 buffered events rather than blocking the publisher. A teacher on a bad wifi must not stall a room.
+- `Last-Event-ID` on reconnect replays from the ring buffer. Ids are monotonic per session, assigned under the room lock. A reconnect whose id cannot be honoured (restart, evicted room, ring gap) receives a synthetic `resync` event and the client refetches.
+- A `: keepalive` comment every 20 seconds keeps proxies from closing an idle stream.
 - `Publish` is called after the transaction commits, never inside it.
 - On shutdown, the hub closes every subscriber so `EventSource` reconnects against the new instance.
 
@@ -224,38 +241,42 @@ Why SSE and not WebSocket: the traffic is server to client only, `EventSource` r
 - **CSRF:** double submit. A `csrf` cookie readable by JS, echoed in `X-CSRF-Token` on every mutation, compared with `subtle.ConstantTimeCompare`. `SameSite=Lax` already blocks most of this; the token closes the rest and costs ten lines.
 - **Throttle:** per-IP and per-account token buckets on `POST /auth/login`. `golang.org/x/time/rate` in memory is enough for one instance; the design's `ErrAuthConflict` concern disappears because we no longer share a Warwick session pool.
 - **Multiple sessions allowed.** A teacher on a classroom desktop and a coordinator on a laptop are different people with different accounts. Nothing in our system needs Warwick's single-session rule.
-- **Student surface:** `/checkin/:token` is public. The token is the capability, short-lived and single-purpose. It identifies a session, never a student; the student is identified by a signed short-lived student session cookie issued after they confirm their W-code. A token that leaks grants one check-in attempt in a 55 second window, which is an acceptable blast radius.
+- **Student surface:** `/checkin/:token` is public. The token is the capability, short-lived and single-purpose. It identifies a session, never a student; the student is identified by an opaque random student session cookie (hashed at rest) issued after they prove their W-code (or number + phone for a full login). A scan capability is fixed at 30 minutes; a login slides on use (30 days idle, 365 days absolute, at most five devices). A token that leaks grants one check-in attempt in the token's TTL plus 10s grace window, which is an acceptable blast radius.
 
 ## 7. QR
 
 ```go
 type Token struct {
-    SessionID int64
-    Rotation  int
-    IssuedAt  time.Time
+    SessionID  int64
+    Generation int64 // qr cycle generation (migration 0016)
+    Rotation   int16
+    IssuedAt   time.Time
 }
 
-func (g *Generator) Issue(sessionID int64, rotation int, now time.Time) (Token, string) // token, encoded
+func (g *Generator) IssueWithGeneration(sessionID, generation int64, rotation int16, now time.Time) string
 func (g *Generator) Verify(encoded string, now time.Time) (Token, error)
 ```
 
 - HMAC-SHA256 over a canonical byte layout, truncated to 16 bytes, base64url. Short enough to be a URL, long enough that guessing is not a strategy.
-- The rotation index is inside the token, so the server knows which rotation a scan belongs to and can reject a token from a rotation that has been superseded by more than one step.
-- `qr.RenderSVG(content string, size int) ([]byte, error)` uses `boombuler/barcode/qr` at error correction level M, with a 4 module quiet zone, and writes SVG with `shape-rendering="crispEdges"` and a pure black on pure white fill. No rounded corners, no logo, no gradient: the design forbids all three and the scanner agrees.
-- The SVG is generated per request and cached for the rotation's TTL, keyed by `(sessionID, rotation)`. It is deterministic, so the cache is safe.
+- The rotation index and the cycle generation are inside the token: the server knows which rotation a scan belongs to, rejects a token from a rotation superseded by more than one step (current-or-previous is the accepted window, SEC-009), and refuses a token from a previous cycle even when its rotation is current again. The database records issued rotations in `qr_rotations` and the cycle generation on `attendance_sessions`.
+- `qr.RenderSVG(content string, size int) (string, error)` uses `skip2/go-qrcode` at error correction level M and writes SVG with `shape-rendering="crispEdges"` and a pure black on pure white fill. No rounded corners, no logo, no gradient: the design forbids all three and the scanner agrees.
+- The SVG is generated per request (deterministic, no cache).
 
 ## 8. Idempotency
 
-Mutations accept an optional `Idempotency-Key` header. Middleware stores `(key, actor, body_hash) -> (status, headers, body)` for 24 hours and replays a stored response on a repeat. A key reused with a different body is a `409 IDEMPOTENCY_MISMATCH`.
+There is no global `Idempotency-Key` middleware. Retry safety is built into each mutation that needs it:
 
-This exists because the classroom case is real: a teacher taps Award, the network stalls, they tap again. Without it, the second tap either double-awards or fails confusingly. With it, the second tap is free.
+- **Check-in** (scan or login) is idempotent by the `checkins (session_id, student_id)` unique constraint: a duplicate scan is `already: true`, not a second row, and the scan award runs in the same transaction as the check-in insert.
+- **Awards** take the balance row lock, judge the limits under it, and write one signed ledger row. A second deliberate tap is a second award, visible in the ledger and reversible by a correction; the award sheet holds its pending state while a request is in flight.
+- **Bulk actions** carry a client-generated `operation_id` and a receipt table (`adjustment_operations`, `delivery_operations`, `import_batches.operation_id`, `campaign_import_receipts`). Retrying with the same id resumes only uncommitted targets; reusing the id with a different payload is a `409 CONFLICT`.
+- **Bulk deliver** re-reads its per-row receipts so a retry reports committed rows as delivered without handing them over again.
 
 ## 9. Observability
 
-- `slog` with a JSON handler in staging and prod, text in dev. Every line carries `request_id`, `route`, `actor_id`.
-- Prometheus on `/metrics`, private. Four metrics that matter: `http_request_duration_seconds` by route, `sse_subscribers` by session, `points_award_total` by result, `qr_verify_failures_total` by reason.
-- A `/readyz` that runs `SELECT 1` with a 500ms timeout. Not a liveness check: a slow database should pull a pod out of rotation, not restart it.
-- No tracing yet. The system has two hops. Add OpenTelemetry when there is a third.
+- `slog` with a JSON handler in staging and prod, text in dev. Request lines carry method, route pattern, status, duration, `request_id` and `actor` id; 5xx lines include the cause.
+- A `/readyz` that pings the database. Not a liveness check: a slow database should pull a pod out of rotation, not restart it.
+- A background maintenance ticker in `cmd/api` purges expired staff sessions, expired student sessions and unreferenced media uploads.
+- No metrics endpoint and no tracing yet. The system has two hops. Add OpenTelemetry when there is a third.
 
 ## 10. Shutdown
 
@@ -266,19 +287,19 @@ This exists because the classroom case is real: a teacher taps Award, the networ
 | Level | What | How |
 |---|---|---|
 | Domain | Points rules, QR token verification, rotation windows | Pure unit tests, no database |
-| Store | Every query, against real Postgres | `testcontainers` or a local `TEST_DATABASE_URL`, migrations applied per run, each test in a rolled-back transaction |
+| Store | Queries and constraints, against real Postgres | Local `TEST_DATABASE_URL` (migrated to head), shared database, fixtures with unique ids; no testcontainers |
 | Service | Award, undo, check-in, redemption | Real store against a test database, fake notifier |
 | Handler | Status codes, problem details, validation, the wire shape | `httptest`, and a contract test over `wire.go` |
 | Wire | Every key the client reads exists on the payload it reads it from | Reflection over `wire.go`, against `web/src/shared/api/types.ts` |
 | Concurrency | Two simultaneous awards for one student | Two goroutines, real database, assert exactly one succeeds |
 | Load | 40 concurrent SSE subscribers, 500 check-ins | `k6` script, run manually before a term starts |
 
-The concurrency test is not optional. The `Limit` rule is the documented correctness trap in the Warwick system, and the only way to know the row lock works is to race it.
+The concurrency test is not optional. The `Limit` rule is the documented correctness trap in the Warwick system, and the only way to know the row lock works is to race it. Because the test database is shared and the ledger is append-only, tests that query global state must scope their assertions to the rows they created.
 
 ## 12. What we deliberately do not do
 
-- No ORM, no query builder beyond sqlc.
-- No GraphQL, no gRPC, no OpenAPI-first codegen. Twenty endpoints with hand-written DTOs is smaller than the generator config.
+- No ORM and no query generator (no sqlc): the SQL is written out.
+- No GraphQL, no gRPC, no OpenAPI-first codegen. Hand-written DTOs over the route tables in `routes.go`.
 - No queue, no Redis, no cron beyond one `pg_cron`-free scheduled command run by the platform.
 - No WebSocket. See section 5.
 - No reflection-based validation framework. Explicit checks in the service, with typed error codes.

@@ -76,7 +76,7 @@ func AdministratorRoleCountQ(ctx context.Context, q Querier) (int, error) {
 // is the caller's next step in the same transaction.
 func (r *Admin) SetStaffPassword(ctx context.Context, q Querier, id uuid.UUID, hash string) error {
 	tag, err := q.Exec(ctx, `
-		update users set password_hash = $2, updated_at = now() where id = $1`, id, hash)
+		update users set password_hash = $2, must_change_password = true, updated_at = now() where id = $1`, id, hash)
 	if err != nil {
 		return err
 	}
@@ -144,12 +144,23 @@ func (r *Admin) Staff(ctx context.Context) ([]StaffRow, error) {
 	return out, rows.Err()
 }
 
+// StaffByID loads one account row (email/name for password-policy anchors
+// and admin operations).
+func (r *Admin) StaffByID(ctx context.Context, id uuid.UUID) (StaffRow, error) {
+	var s StaffRow
+	err := r.db.QueryRow(ctx, `
+		select u.id, u.email, u.full_name, r.id, r.name, r.permissions, u.is_active, u.created_at
+		from users u join roles r on r.id = u.role_id where u.id = $1`, id).
+		Scan(&s.ID, &s.Email, &s.FullName, &s.RoleID, &s.RoleName, &s.Permissions, &s.IsActive, &s.CreatedAt)
+	return s, err
+}
+
 // CreateStaff inserts an account with a hashed password.
 func (r *Admin) CreateStaff(ctx context.Context, q Querier, email, fullName, hash string, roleID int64, actorID uuid.UUID) (uuid.UUID, error) {
 	var id uuid.UUID
 	err := q.QueryRow(ctx, `
-		insert into users (email, full_name, password_hash, role_id, created_by)
-		values ($1, $2, $3, $4, $5)
+		insert into users (email, full_name, password_hash, role_id, created_by, must_change_password)
+		values ($1, $2, $3, $4, $5, true)
 		returning id`, email, fullName, hash, roleID, actorID).Scan(&id)
 	return id, err
 }
@@ -297,7 +308,12 @@ func (r *Admin) StaffSessions(ctx context.Context, userID uuid.UUID) ([]Session,
 // RevokeSession ends one session other than the caller's own, so a person can
 // sign out a browser they no longer have.
 func (r *Admin) RevokeSession(ctx context.Context, userID uuid.UUID, sessionID string) (bool, error) {
-	tag, err := r.db.Exec(ctx, `
+	return r.RevokeSessionQ(ctx, r.db, userID, sessionID)
+}
+
+// RevokeSessionQ is RevokeSession inside the caller's transaction.
+func (r *Admin) RevokeSessionQ(ctx context.Context, q Querier, userID uuid.UUID, sessionID string) (bool, error) {
+	tag, err := q.Exec(ctx, `
 		delete from auth_sessions where id = $1 and user_id = $2`, sessionID, userID)
 	if err != nil {
 		return false, err

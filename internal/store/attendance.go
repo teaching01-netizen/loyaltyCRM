@@ -17,7 +17,7 @@ type Attendance struct{ db Querier }
 func NewAttendance(db Querier) *Attendance { return &Attendance{db: db} }
 
 // SessionLock is the session row a scan or a room transition takes under
-// FOR UPDATE. It carries exactly what the locked re-reads judge: the live
+// FOR SHARE or FOR UPDATE. It carries exactly what the locked re-reads judge: the live
 // status, the course identity (enrolment is rechecked against this course,
 // never a caller's earlier snapshot) and whether that course is still
 // published. Finding 08: every session transition -- scan record, close,
@@ -32,19 +32,30 @@ type SessionLock struct {
 	// Generation is the session's QR cycle generation (migration 0016) at
 	// lock time. A QR scan presented under the lock must carry exactly it.
 	Generation int64
+	QRPaused   bool
 }
 
 // LockSession selects the session row FOR UPDATE over q and returns its
 // locked state. ErrNoRows when no such session.
 func (r *Attendance) LockSession(ctx context.Context, q Querier, sessionID int64) (SessionLock, error) {
+	return readSessionLocked(ctx, q, sessionID, "for update of s for share of c")
+}
+
+// ShareSession lets independent ledger transactions read a room concurrently.
+// Transitions still take LockSession and must wait for all readers to finish.
+func (r *Attendance) ShareSession(ctx context.Context, q Querier, sessionID int64) (SessionLock, error) {
+	return readSessionLocked(ctx, q, sessionID, "for share of s, c")
+}
+
+func readSessionLocked(ctx context.Context, q Querier, sessionID int64, clause string) (SessionLock, error) {
 	var locked SessionLock
 	err := q.QueryRow(ctx, `
-		select s.id, s.course_id, s.campaign_id, s.status, c.is_active, s.qr_cycle_generation
+		select s.id, s.course_id, s.campaign_id, s.status, c.is_active, s.qr_cycle_generation, s.qr_paused
 		from attendance_sessions s
 		join courses c on c.id = s.course_id
 		where s.id = $1
-		for update of s`, sessionID).Scan(
-		&locked.ID, &locked.CourseID, &locked.CampaignID, &locked.Status, &locked.CourseIsActive, &locked.Generation)
+		`+clause, sessionID).Scan(
+		&locked.ID, &locked.CourseID, &locked.CampaignID, &locked.Status, &locked.CourseIsActive, &locked.Generation, &locked.QRPaused)
 	if err != nil {
 		return SessionLock{}, err
 	}
@@ -87,6 +98,13 @@ func (r *Attendance) SessionGenerationQ(ctx context.Context, q Querier, sessionI
 	return generation, err
 }
 
+func SetQRPaused(ctx context.Context, q Querier, id int64, paused bool) error {
+	_, err := q.Exec(ctx, "update attendance_sessions set qr_paused=$2 where id=$1", id, paused)
+	return err
+}
+
+const PausedRotation int16 = -1
+
 // RotationState returns the current rotation and cycle generation in one
 // snapshot statement, so a room display can never pair a new generation
 // with the previous cycle's rotation (or vice versa) when a restart lands
@@ -94,7 +112,7 @@ func (r *Attendance) SessionGenerationQ(ctx context.Context, q Querier, sessionI
 func (r *Attendance) RotationState(ctx context.Context, sessionID int64) (rotation int16, generation int64, err error) {
 	err = r.db.QueryRow(ctx, `
 		select s.qr_cycle_generation,
-		       coalesce((select max(rotation) from qr_rotations where session_id = s.id), 0)
+		       case when s.qr_paused then -1 else coalesce((select max(rotation) from qr_rotations where session_id = s.id), 0) end
 		from attendance_sessions s
 		where s.id = $1`, sessionID).Scan(&generation, &rotation)
 	return rotation, generation, err
@@ -169,7 +187,8 @@ func (r *Attendance) Roster(ctx context.Context, sessionID int64) ([]domain.Rost
 			c.checked_in_at,
 			coalesce(c.source, ''),
 			coalesce(actor.full_name, ''),
-			coalesce(pts.awarded, 0)                   as awarded_this_session,
+			pts.correctable,
+   coalesce(pts.awarded, 0)                   as awarded_this_session,
 			coalesce(cpts.awarded, 0)                  as awarded_from_campaign
 		from enrollments e
 		join attendance_sessions sess on sess.id = $1 and sess.course_id = e.course_id
@@ -178,7 +197,10 @@ func (r *Attendance) Roster(ctx context.Context, sessionID int64) ([]domain.Rost
 		left join checkins c on c.session_id = sess.id and c.student_id = s.id
 		left join users actor on actor.id = c.actor_id
 		left join lateral (
-			select sum(l.points)::int as awarded
+			select sum(l.points)::int as awarded,
+    coalesce(jsonb_agg(jsonb_build_object('entry_id', l.id, 'points', l.points, 'created_at', l.created_at)
+      order by l.id desc) filter (where l.actor_id is not null and l.points > 0 and
+      not exists (select 1 from points_ledger rev where rev.corrects_entry_id=l.id)), '[]'::jsonb) as correctable
 			from points_ledger l
 			where l.student_id = s.id and l.session_id = sess.id and l.origin = 'class'
 			  and l.corrects_entry_id is null
@@ -187,7 +209,7 @@ func (r *Attendance) Roster(ctx context.Context, sessionID int64) ([]domain.Rost
 			select count(*)::int as awarded
 			from points_ledger l
 			where l.student_id = s.id and l.campaign_id = sess.campaign_id
-			  and l.session_id = sess.id
+			  and l.session_id = sess.id and l.actor_id is null
 			  and l.corrects_entry_id is null
 		) cpts on true
 		where s.is_active
@@ -203,10 +225,10 @@ func (r *Attendance) Roster(ctx context.Context, sessionID int64) ([]domain.Rost
 		err := rows.Scan(
 			&e.Student.ID, &e.Student.WCode, &e.Student.FirstNameEN, &e.Student.LastNameEN,
 			&e.Student.Nickname, &e.Student.FullName, &e.Student.School,
-			&e.Student.Phone, &e.Student.ParentPhone, &e.Student.AvatarURL,
+			&e.Student.PhoneHash, &e.Student.ParentPhoneHash, &e.Student.PhoneEnc, &e.Student.ParentPhoneEnc, &e.Student.AvatarURL,
 			&e.Student.IsActive, &e.Student.ExpiresAt, &e.Student.Balance,
 			&e.CheckedIn, &e.CheckedInAt, &e.Source, &e.ActorName,
-			&e.AwardedThisSession, &e.AwardedFromCampaign,
+			&e.CorrectableAwards, &e.AwardedThisSession, &e.AwardedFromCampaign,
 		)
 		if err != nil {
 			return nil, err
@@ -319,7 +341,7 @@ func (r *Attendance) AwardsFromCampaignInSession(ctx context.Context, q Querier,
 	err := q.QueryRow(ctx, `
 		select count(*)::int
 		from points_ledger
-		where campaign_id = $1 and student_id = $2 and session_id = $3
+		where campaign_id = $1 and student_id = $2 and session_id = $3 and actor_id is null
 		  and corrects_entry_id is null`,
 		campaignID, studentID, sessionID).Scan(&n)
 	return n, err
@@ -350,24 +372,31 @@ func (r *Attendance) CampaignByID(ctx context.Context, q Querier, id int64) (dom
 	return c, nil
 }
 
-// SessionState is one student's own state for one class: whether they are in, and
-// what this class paid them. The roster answers it for every student behind a
-// staff session; this answers it for the student themselves, which is what a
-// reload needs and what a duplicate scan has to say.
-func (r *Attendance) SessionState(ctx context.Context, sessionID int64, studentID uuid.UUID) (checkedIn bool, at *time.Time, source string, points int32, err error) {
-	err = r.db.QueryRow(ctx, `
-		select
-			(c.id is not null),
-			c.checked_in_at,
-			coalesce(c.source, ''),
-			coalesce((
-				select sum(l.points)::int from points_ledger l
-				where l.session_id = $1 and l.student_id = $2 and l.origin = 'class'
-			), 0)
-		from (select 1) one
-		left join checkins c on c.session_id = $1 and c.student_id = $2`,
-		sessionID, studentID).Scan(&checkedIn, &at, &source, &points)
-	return checkedIn, at, source, points, err
+// StudentSessionSnapshot keeps attendance, enrolment and the two award
+// counts in one read. Corrections never reopen either cap.
+type StudentSessionSnapshot struct {
+	CheckedIn, Enrolled        bool
+	At                         *time.Time
+	Source                     string
+	Earned, Awarded, Automatic int32
+}
+
+func (r *Attendance) SessionState(ctx context.Context, session domain.Session, studentID uuid.UUID) (StudentSessionSnapshot, error) {
+	var row StudentSessionSnapshot
+	err := r.db.QueryRow(ctx, `
+        select c.id is not null, c.checked_in_at, coalesce(c.source, ''),
+               exists(select 1 from enrollments where student_id=$2 and course_id=$3),
+               totals.earned, totals.awarded, totals.automatic
+        from (
+            select coalesce(sum(points) filter (where origin='class'),0)::int earned,
+                   coalesce(sum(points) filter (where origin='class' and corrects_entry_id is null),0)::int awarded,
+                   count(*) filter (where campaign_id=$4 and actor_id is null and corrects_entry_id is null)::int automatic
+            from points_ledger where session_id=$1 and student_id=$2
+        ) totals
+        left join checkins c on c.session_id=$1 and c.student_id=$2`,
+		session.ID, studentID, session.CourseID, session.CampaignID).
+		Scan(&row.CheckedIn, &row.At, &row.Source, &row.Enrolled, &row.Earned, &row.Awarded, &row.Automatic)
+	return row, err
 }
 
 // ClassRow is one class as one student sees it: the class they can check into,
@@ -581,4 +610,10 @@ func (r *Attendance) SessionPoints(ctx context.Context, sessionID int64) (int32,
 		return 0, err
 	}
 	return points, nil
+}
+
+func (r *Attendance) RotationExpiry(ctx context.Context, id int64, rotation int16, generation int64) (time.Time, error) {
+	var expiry time.Time
+	err := r.db.QueryRow(ctx, `select q.expires_at from qr_rotations q join attendance_sessions s on s.id=q.session_id where s.id=$1 and q.rotation=$2 and s.qr_cycle_generation=$3`, id, rotation, generation).Scan(&expiry)
+	return expiry, err
 }

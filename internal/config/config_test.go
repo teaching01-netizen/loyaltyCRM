@@ -13,6 +13,8 @@ func loadForTest(t *testing.T) {
 	t.Setenv("APP_ENV", "prod")
 	t.Setenv("DATABASE_URL", "postgres://localhost:5432/checkin")
 	t.Setenv("QR_SECRET", secret)
+	// Scanner is required outside dev (SEC-006/V5.4.3); `true` exits 0.
+	t.Setenv("MEDIA_SCAN_CMD", "true")
 }
 
 func TestLoadPoolMaxConnsFromEnv(t *testing.T) {
@@ -56,6 +58,56 @@ func TestLoadRejectsMalformedValues(t *testing.T) {
 		if _, err := Load(); err == nil || !strings.Contains(err.Error(), tc.key) {
 			t.Fatalf("%s=%q: got %v, want boot error naming the variable", tc.key, tc.value, err)
 		}
+	}
+}
+
+// SEC-009: the TTL ceiling is a security bound (replay window ~2xTTL).
+func TestLoadRejectsExcessiveQRTTL(t *testing.T) {
+	loadForTest(t)
+	t.Setenv("QR_TTL_SECONDS", "121")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "QR_TTL_SECONDS") {
+		t.Fatalf("QR_TTL_SECONDS=121: got %v, want boot error", err)
+	}
+	t.Setenv("QR_TTL_SECONDS", "120")
+	if _, err := Load(); err != nil {
+		t.Fatalf("QR_TTL_SECONDS=120 (the ceiling): %v", err)
+	}
+}
+
+// SEC-010: legacy bases must be HTTPS outside dev.
+func TestLoadRejectsHTTPLegacyBasesInProd(t *testing.T) {
+	loadForTest(t)
+	t.Setenv("OLD_SITE_BASE_URL", "http://warwick.example.org")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "OLD_SITE_BASE_URL") {
+		t.Fatalf("prod http OLD_SITE_BASE_URL: got %v, want boot error", err)
+	}
+	t.Setenv("OLD_SITE_BASE_URL", "https://warwick.example.org")
+	t.Setenv("MIGRATION_MEDIA_BASE_URL", "http://cdn.example.org/Images/")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "MIGRATION_MEDIA_BASE_URL") {
+		t.Fatalf("prod http MIGRATION_MEDIA_BASE_URL: got %v, want boot error", err)
+	}
+	t.Setenv("APP_ENV", "dev")
+	t.Setenv("MIGRATION_MEDIA_BASE_URL", "http://cdn.example.org/Images/")
+	if _, err := Load(); err != nil {
+		t.Fatalf("dev http bases must load: %v", err)
+	}
+}
+
+// SEC-006/V5.4.3: prod boot fails without a scanner command, passes with one.
+func TestLoadRequiresMediaScannerInProd(t *testing.T) {
+	loadForTest(t)
+	t.Setenv("MEDIA_SCAN_CMD", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "MEDIA_SCAN_CMD") {
+		t.Fatalf("prod without MEDIA_SCAN_CMD: got %v, want boot error", err)
+	}
+	t.Setenv("MEDIA_SCAN_CMD", "definitely-not-a-real-scanner-binary-xyz")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "MEDIA_SCAN_CMD") {
+		t.Fatalf("prod with missing scanner binary: got %v, want boot error", err)
+	}
+	t.Setenv("APP_ENV", "dev")
+	t.Setenv("MEDIA_SCAN_CMD", "")
+	if _, err := Load(); err != nil {
+		t.Fatalf("dev without scanner must load: %v", err)
 	}
 }
 
@@ -145,5 +197,20 @@ func TestLoadSecretsNotMarshaled(t *testing.T) {
 	}
 	if secretB64 := base64.StdEncoding.EncodeToString(cfg.QRSecret); strings.Contains(s, secretB64) {
 		t.Fatalf("marshaled config leaks QRSecret value: %s", s)
+	}
+}
+
+func TestCheckInPublicOrigin(t *testing.T) {
+	loadForTest(t)
+	for _, bad := range []string{"http://students.example.org", "https://example.org/path", "https://example.org?query", "https://user@example.org"} {
+		t.Setenv("CHECKIN_PUBLIC_ORIGIN", bad)
+		if _, err := Load(); err == nil {
+			t.Errorf("accepted invalid origin %q", bad)
+		}
+	}
+	t.Setenv("CHECKIN_PUBLIC_ORIGIN", "https://students.example.org/")
+	cfg, err := Load()
+	if err != nil || cfg.CheckInOrigin != "https://students.example.org" {
+		t.Fatalf("public origin: %v", err)
 	}
 }

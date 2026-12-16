@@ -35,7 +35,7 @@ func TestStaffProbeRoleWritesPoolOne(t *testing.T) {
 		t.Fatalf("seed actor: %v", err)
 	}
 	actor := domain.User{ID: actorID}
-	staff := service.NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), nil).AdminStaff
+	staff := service.NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), nil, service.TestPhoneCrypto()).AdminStaff
 
 	wctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -158,7 +158,7 @@ func TestStaffProbeRoleWritesConcurrentAndForcedAuditFailure(t *testing.T) {
 		t.Fatalf("seed actor: %v", err)
 	}
 	actor := domain.User{ID: actorID}
-	staff := service.NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), nil).AdminStaff
+	staff := service.NewAdmin(db, db.Admin(), db.StudentSessions(), db.Users(), nil, service.TestPhoneCrypto()).AdminStaff
 
 	sameSet := func(got, want []domain.Permission) bool {
 		if len(got) != len(want) {

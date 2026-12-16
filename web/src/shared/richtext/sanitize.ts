@@ -139,7 +139,9 @@ function isAllowedLink(value: string): boolean {
 }
 
 function isAllowedImageSrc(value: string): boolean {
-  if (/^data:image\//i.test(value.trim())) {
+  // Raster subtypes only (SEC-006): data:image/svg+xml is refused here
+  // as it is by the server-side sanitizer.
+  if (/^data:image\/(png|jpeg|gif|webp);/i.test(value.trim())) {
     return true
   }
   const url = parseUrl(value)

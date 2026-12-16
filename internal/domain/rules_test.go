@@ -58,12 +58,12 @@ func TestEvaluateAward(t *testing.T) {
 		},
 		{
 			name:   "manual award after close, within caps",
-			req:    AwardRequest{Session: closedSession(nil, once), Points: 10, Manual: true},
+			req:    AwardRequest{Session: closedSession(nil, once), Points: 10, Manual: true, CheckedIn: true},
 			wantOK: true,
 		},
 		{
 			name:   "manual award ignores the campaign limit",
-			req:    AwardRequest{Session: closedSession(nil, once), Points: 10, Manual: true, AlreadyAwardedFromCampaign: 1},
+			req:    AwardRequest{Session: closedSession(nil, once), Points: 10, Manual: true, CheckedIn: true, AlreadyAwardedFromCampaign: 1},
 			wantOK: true,
 		},
 		{
@@ -72,8 +72,28 @@ func TestEvaluateAward(t *testing.T) {
 			wantOK: true,
 		},
 		{
+			name:   "live manual award does not require a check-in",
+			req:    AwardRequest{Session: openSession(nil, once), Points: 10, Manual: true, CheckedIn: false},
+			wantOK: true,
+		},
+		{
+			name:     "manual award after close to a student who never checked in",
+			req:      AwardRequest{Session: closedSession(nil, once), Points: 10, Manual: true},
+			wantCode: "NOT_CHECKED_IN",
+		},
+		{
+			name:     "blocked account is refused on the live rule",
+			req:      AwardRequest{Session: openSession(nil, once), Points: 10, AccountBlocked: true},
+			wantCode: "NOT_ENROLLED",
+		},
+		{
+			name:     "blocked account is refused even after close with a check-in",
+			req:      AwardRequest{Session: closedSession(nil, once), Points: 10, Manual: true, CheckedIn: true, AccountBlocked: true},
+			wantCode: "NOT_ENROLLED",
+		},
+		{
 			name:     "manual award past the class cap",
-			req:      AwardRequest{Session: closedSession(int32ptr(10), once), Points: 10, Manual: true, AlreadyAwardedThisSession: 10},
+			req:      AwardRequest{Session: closedSession(int32ptr(10), once), Points: 10, Manual: true, CheckedIn: true, AlreadyAwardedThisSession: 10},
 			wantCode: "LIMIT_REACHED",
 		},
 		{
@@ -277,6 +297,21 @@ func TestAwardEligibilityAgreesWithEvaluate(t *testing.T) {
 				t.Fatalf("row says %+v, award says %+v", row, award)
 			}
 		})
+	}
+
+	// A blocked account is refused by the count-only question the same way
+	// the award path refuses it.
+	blockedRow := AwardEligibility(EligibilityRequest{
+		Session:        Session{Status: StatusLive, Campaign: Campaign{}},
+		AccountBlocked: true,
+	})
+	blockedAward := EvaluateAward(AwardRequest{
+		Session:        Session{Status: StatusLive, Campaign: Campaign{}},
+		Points:         1,
+		AccountBlocked: true,
+	})
+	if blockedRow.Allowed || blockedRow.Code != blockedAward.Code || blockedRow.Code != "NOT_ENROLLED" {
+		t.Fatalf("blocked account: row %+v, award %+v", blockedRow, blockedAward)
 	}
 
 	// The case the roster query used to get wrong: the campaign limit is one,

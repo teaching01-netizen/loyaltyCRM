@@ -36,10 +36,10 @@ type Admin struct {
 // enrolment pays its enrolment campaign (F2): enrolment and the award are
 // one business act, split into two transactions so a refused award never
 // un-enrols a student.
-func NewAdmin(tx adminAuditer, admin *store.Admin, sessions *store.StudentSessions, users *store.Users, ledger *Ledger) *Admin {
+func NewAdmin(tx adminAuditer, admin *store.Admin, sessions *store.StudentSessions, users *store.Users, ledger *Ledger, phones *PhoneCrypto) *Admin {
 	return &Admin{
 		Courses:    &AdminCourses{tx: tx, repo: admin, ledger: ledger},
-		Students:   &AdminStudents{tx: tx, repo: admin, sessions: sessions},
+		Students:   &AdminStudents{tx: tx, repo: admin, sessions: sessions, phones: phones},
 		Rewards:    &AdminRewards{tx: tx, repo: admin},
 		AdminStaff: &AdminStaff{tx: tx, repo: admin, users: users},
 	}
@@ -147,6 +147,14 @@ func (a *Admin) DeleteRole(ctx context.Context, id int64, actor domain.User) err
 
 func (a *Admin) ResetStaffPassword(ctx context.Context, id uuid.UUID, password string, actor domain.User) error {
 	return a.AdminStaff.ResetStaffPassword(ctx, id, password, actor)
+}
+
+func (a *Admin) AdminRevokeSession(ctx context.Context, userID uuid.UUID, sessionID string, actor domain.User) (bool, error) {
+	return a.AdminStaff.AdminRevokeSession(ctx, userID, sessionID, actor)
+}
+
+func (a *Admin) AdminRevokeAllSessions(ctx context.Context, userID uuid.UUID, keepStoredID string, actor domain.User) error {
+	return a.AdminStaff.AdminRevokeAllSessions(ctx, userID, keepStoredID, actor)
 }
 
 func (a *Admin) MySessions(ctx context.Context, userID uuid.UUID) ([]SessionView, error) {

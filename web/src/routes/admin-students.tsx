@@ -1,3 +1,7 @@
+import { snackbar } from '../shared/snackbar'
+import { meQuery } from '../shared/api/ops/session'
+import { useFilter, useListContext } from '../shared/use-filter'
+import { queryGate } from '../shared/ui/async'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -12,10 +16,12 @@ import { ChevronRight } from '../shared/ui/icons'
 import { ImportButton, TemplateLink } from '../shared/ui/file-controls'
 import { formatDate } from '../shared/format'
 
-// Students is search-first. 2,695 rows is a report, not a screen, so the page
-// starts empty and asks for a name or a W-code.
 export function AdminStudentsRoute() {
-  const [query, setQuery] = useState('')
+  const { linkState } = useListContext()
+  const allowed = useQuery(meQuery).data?.permissions.includes('point') ?? false
+  const [query, setQuery] = useFilter('query')
+  const [expanded, setExpanded] = useFilter('moreStudents')
+  const limit = expanded === '1' ? 50 : 20
   const [editing, setEditing] = useState<Student | null>(null)
   const [creating, setCreating] = useState(false)
   const [terminating, setTerminating] = useState<Student | null>(null)
@@ -32,8 +38,8 @@ export function AdminStudentsRoute() {
   }
 
   const students = useQuery({
-    queryKey: qk.students(query),
-    queryFn: () => searchStudents(query, 20),
+    queryKey: [...qk.students(query), limit],
+    queryFn: () => searchStudents(query, Math.min(limit + 1, 50)),
     placeholderData: keepPreviousData,
   })
 
@@ -41,6 +47,7 @@ export function AdminStudentsRoute() {
     mutationFn: (id: string) => terminateStudent(id),
     onSuccess: () => {
       setNotice(null)
+      snackbar.show('Student terminated.')
       setTerminating(null)
       void queryClient.invalidateQueries({ queryKey: qk.studentsPrefix() })
     },
@@ -54,6 +61,7 @@ export function AdminStudentsRoute() {
     mutationFn: (id: string) => reactivateStudent(id),
     onSuccess: () => {
       setNotice(null)
+      snackbar.show('Student reactivated.')
       void queryClient.invalidateQueries({ queryKey: qk.studentsPrefix() })
     },
     onError: (err) => {
@@ -63,16 +71,17 @@ export function AdminStudentsRoute() {
 
   return (
     <section>
-      <div className="flex items-baseline justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl">Students</h1>
+          {queryGate(students, 'students')}
           <p className="mt-1 text-sub text-secondary">Search by W-code, name or nickname.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <TemplateLink kind="students" />
           <ImportButton path="/imports/students" onDone={() => void queryClient.invalidateQueries({ queryKey: qk.studentsPrefix() })} />
           <Button
-            size="sm"
+            variant="primary" size="sm"
             onClick={() => {
               setCreating(true)
               setEditing(null)
@@ -85,12 +94,13 @@ export function AdminStudentsRoute() {
       </div>
 
       <div className="mt-6 max-w-search">
-        <SearchField label="Search students" value={query} onQueryChange={setQuery} placeholder="W240567 or Payton" />
+        <SearchField label="Search students" value={query} onQueryChange={value => setQuery(value, ['moreStudents'])} placeholder="W240567 or Payton" />
       </div>
 
       {formOpen ? (
         <BottomDialog
           open
+          dismissible={!formPending}
           onOpenChange={(next) => {
             if (!next && !formPending) {
               closeForm()
@@ -117,8 +127,9 @@ export function AdminStudentsRoute() {
           {notice}
         </p>
       ) : null}
-      <ul className="mt-6 border-t border-line">
-        {students.data?.students.map((student) => (
+      {students.isPlaceholderData && <p role="status">Updating students…</p>}
+      <ul className="staff-list student-directory mt-6" aria-busy={students.isPlaceholderData} inert={students.isPlaceholderData || undefined}>
+        {students.data?.students.slice(0, limit).map((student) => (
           <li
             key={student.student_id}
             className="group relative flex items-center gap-3 border-b border-line py-2.5 transition-[color,background-color,border-color,opacity,transform] duration-140 hover:bg-subtle"
@@ -127,13 +138,13 @@ export function AdminStudentsRoute() {
                 the name link stretches across the row and the actions
                 sit above it as separate controls. */}
             <div className="min-w-0 flex-1">
-              <Link
+              {allowed ? <Link state={linkState}
                 to={`/students/${student.student_id}`}
                 className="block truncate text-base text-ink after:absolute after:inset-0 after:content-[''] group-hover:underline focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-tealdeep"
               >
                 {student.full_name}
-              </Link>
-              <p className="mt-0.5 truncate text-sub text-secondary">
+              </Link> : <p>{student.full_name}</p>}
+              <p className="mt-0.5 text-sub text-secondary">
                 <span className="num">{student.wcode}</span>
                 {student.school ? ` · ${student.school}` : ' · No school'}
               </p>
@@ -148,7 +159,7 @@ export function AdminStudentsRoute() {
             <span className="hidden w-16 shrink-0 text-right text-sub text-secondary md:block">
               <span className="num text-ink">{student.balance}</span> pts
             </span>
-            <ChevronRight className="h-4 w-4 shrink-0 text-muted" />
+            {allowed && <ChevronRight className="h-4 w-4 shrink-0 text-muted" />}
             <Button
               variant="secondary"
               size="xs"
@@ -186,11 +197,16 @@ export function AdminStudentsRoute() {
           </li>
         ) : null}
       </ul>
+      {students.data && students.data.students.length > limit && (
+        <Button className="mt-4" size="sm" variant="secondary" pending={students.isFetching}
+          pendingLabel="Loading…" onClick={() => setExpanded('1')}>Show up to 50 matches</Button>
+      )}
+      {students.data?.students.length === 50 && <p role="status">Showing up to 50 matches. Search by W-code to find another student.</p>}
       {terminating ? (
         <ConfirmDialog
           open
           title={`Terminate ${terminating.full_name}?`}
-          description="The student account is deactivated and signed out everywhere. Points and history are kept, and the account can be reactivated."
+          description={`${terminating.wcode} · This account will be deactivated and signed out everywhere. Points and history are kept. You can reactivate the account later.`}
           confirmLabel="Terminate student"
           busy={terminate.isPending}
           error={terminate.isError ? problemDetail(terminate.error, 'The student could not be terminated. Try again.') : null}
@@ -233,8 +249,11 @@ function StudentForm({
   const [last, setLast] = useState(student?.last_name_en ?? '')
   const [nickname, setNickname] = useState(student?.nickname ?? '')
   const [school, setSchool] = useState(student?.school ?? '')
-  const [phone, setPhone] = useState(student?.phone ?? '')
-  const [parentPhone, setParentPhone] = useState(student?.parent_phone ?? '')
+  // Phones are masked in the DTO (SEC-002) and never round-trip: blank
+  // keeps the current number, a typed ten digits replaces it (and signs
+  // the student's devices out server-side).
+  const [phone, setPhone] = useState('')
+  const [parentPhone, setParentPhone] = useState('')
 
   const { error, fields, submit, pending } = useEntityForm({
     submit: async () => {
@@ -253,6 +272,7 @@ function StudentForm({
     fallback: 'The student could not be saved. Try again.',
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: qk.studentsPrefix() })
+      snackbar.show('Student saved.')
       onDone()
     },
   })
@@ -289,13 +309,13 @@ function StudentForm({
           )}
         </Field>
 
-        <Field label="Phone" helper="Ten digits, or blank." error={fields.phone}>
+        <Field label="Phone" helper={student ? `Leave blank to keep ${student.phone || 'the current number'}.` : 'Ten digits.'} error={fields.phone}>
           {(id, invalid) => (
             <TextInput id={id} invalid={invalid} value={phone} onChange={(e) => setPhone(e.target.value)} />
           )}
         </Field>
 
-        <Field label="Parent phone" helper="Ten digits, or blank." error={fields.parent_phone}>
+        <Field label="Parent phone" helper={student ? `Leave blank to keep ${student.parent_phone || 'the current number'}.` : 'Ten digits, or blank.'} error={fields.parent_phone}>
           {(id, invalid) => (
             <TextInput id={id} invalid={invalid} value={parentPhone} onChange={(e) => setParentPhone(e.target.value)} />
           )}
@@ -313,11 +333,6 @@ function StudentForm({
         <FormActions
           submitLabel={student ? 'Save student' : 'Create student'}
           busy={pending}
-          onCancel={() => {
-            if (!pending) {
-              onDone()
-            }
-          }}
         />
       </div>
     </form>

@@ -21,6 +21,7 @@ type Entry struct {
 	ActorName string          `json:"actor_name,omitempty"`
 	Action    string          `json:"action"`
 	Entity    string          `json:"entity"`
+	WCode     string          `json:"wcode,omitempty"`
 	EntityID  string          `json:"entity_id"`
 	Before    json.RawMessage `json:"before,omitempty"`
 	After     json.RawMessage `json:"after,omitempty"`
@@ -113,11 +114,12 @@ func (r *Audit) List(ctx context.Context, f ListFilter) ([]Entry, error) {
 
 	rows, err := r.db.Query(ctx, `
 		select a.id, a.actor_id, coalesce(u.full_name, ''), a.action,
-		       a.entity, a.entity_id, a.before, a.after, a.at
+		       a.entity, a.entity_id, coalesce(st.wcode,''), a.before, a.after, a.at
 		from audit_log a
 		left join users u on u.id = a.actor_id
+  left join students st on st.id = case when a.entity_id ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' then a.entity_id::uuid end
 		where ($1 = '' or a.entity = $1)
-		  and ($2 = '' or a.entity_id = $2)
+		  and ($2 = '' or a.entity_id = $2 or st.wcode = upper($2))
 		  and ($3::uuid is null or a.actor_id = $3)
 		  and ($4 = '' or a.action = $4)
 		  and ($5::bigint is null or a.id < $5)
@@ -133,7 +135,7 @@ func (r *Audit) List(ctx context.Context, f ListFilter) ([]Entry, error) {
 	for rows.Next() {
 		var e Entry
 		if err := rows.Scan(&e.ID, &e.ActorID, &e.ActorName, &e.Action,
-			&e.Entity, &e.EntityID, &e.Before, &e.After, &e.At); err != nil {
+			&e.Entity, &e.EntityID, &e.WCode, &e.Before, &e.After, &e.At); err != nil {
 			return nil, err
 		}
 		out = append(out, e)

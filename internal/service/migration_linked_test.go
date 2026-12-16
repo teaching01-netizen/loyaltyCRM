@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/warwick/checkin/internal/service"
 	"github.com/warwick/checkin/internal/store"
 )
 
@@ -22,7 +23,9 @@ func TestStaffProbeLinkedBundleIntegrity(t *testing.T) {
 	mkStudent := func(tag string) uuid.UUID {
 		var id uuid.UUID
 		wcode := fmt.Sprintf("W%06d", uuid.New().ID()%1000000)
-		if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone) values ($1, 'Link', $2, '0812345678') returning id`, wcode, tag).Scan(&id); err != nil {
+		ph0812 := service.TestPhoneCrypto().Hash("0812345678")
+		pe0812, _ := service.TestPhoneCrypto().Encrypt("0812345678")
+		if err := pool.QueryRow(ctx, `insert into students (wcode, first_name_en, last_name_en, phone_hash, phone_enc) values ($1, 'Link', $2, $3, $4) returning id`, wcode, tag, ph0812, pe0812).Scan(&id); err != nil {
 			t.Fatalf("student %s: %v", tag, err)
 		}
 		if _, err := pool.Exec(ctx, `insert into point_balances (student_id, balance) values ($1, 0) on conflict do nothing`, id); err != nil {
@@ -46,7 +49,7 @@ func TestStaffProbeLinkedBundleIntegrity(t *testing.T) {
 	}
 	apply := func(files map[string][][]string) []store.ApplyEntityResult {
 		uploadID := uuid.New()
-		if err := db.StageBundleRows(ctx, uploadID, files); err != nil {
+		if err := db.StageBundleRows(ctx, uploadID, files, service.TestPhoneCrypto(), service.SanitizeRichText); err != nil {
 			t.Fatalf("stage: %v", err)
 		}
 		res, err := db.ApplyBundle(ctx, uploadID, nil, false)
@@ -196,7 +199,7 @@ func TestStaffProbeLinkedBundleIntegrity(t *testing.T) {
 	rekey := map[string][][]string{
 		"points_ledger.csv": {ledgerRow("900703", stuB.String(), "15", "adjustment", "", "", "rekey probe", "", ts2)},
 	}
-	if err := db.StageBundleRows(ctx, uploadID, rekey); err != nil {
+	if err := db.StageBundleRows(ctx, uploadID, rekey, service.TestPhoneCrypto(), service.SanitizeRichText); err != nil {
 		t.Fatal(err)
 	}
 	diffs, err := db.DiffBundle(ctx, uploadID, nil)
@@ -415,7 +418,7 @@ func TestStaffProbeLinkedBundleIntegrity(t *testing.T) {
 	uploadID2 := uuid.New()
 	if err := db.StageBundleRows(ctx, uploadID2, map[string][][]string{
 		"points_ledger.csv": {ledgerRow("901803", stuD.String(), "15", "adjustment", "", "", "cross twin", "", ts2)},
-	}); err != nil {
+	}, service.TestPhoneCrypto(), service.SanitizeRichText); err != nil {
 		t.Fatal(err)
 	}
 	diffs2, err := db.DiffBundle(ctx, uploadID2, nil)
@@ -438,5 +441,21 @@ func TestStaffProbeLinkedBundleIntegrity(t *testing.T) {
 	})
 	if n := count(`select count(*) from points_ledger where description = 'cross twin'`); n != 2 {
 		t.Fatalf("exact replay doubled: count=%d, want 2", n)
+	}
+
+	rw := fmt.Sprint(rewardID)
+	res = apply(map[string][][]string{
+		"redemptions.csv":   {redemptionRow("920001", stuA.String(), "30", "cancelled", ts)},
+		"points_ledger.csv": {ledgerRow("920002", stuA.String(), "-30", "redemption", rw, "920001", "purchase", "", ts), ledgerRow("920003", stuA.String(), "30", "redemption", rw, "920001", "refund", "920002", ts)},
+	})
+	if entityErr(res, "ledger") != "" || count("select count(*) from points_ledger where redemption_id=920001") != 2 {
+		t.Fatalf("refund round trip: %+v", res)
+	}
+	res = apply(map[string][][]string{
+		"redemptions.csv":   {redemptionRow("920004", stuA.String(), "30", "delivered", ts)},
+		"points_ledger.csv": {ledgerRow("900401", stuA.String(), "-30", "redemption", rw, "920004", "collision", "", ts)},
+	})
+	if entityErr(res, "ledger") == "" || count("select count(*) from redemptions where id=920004") != 0 {
+		t.Fatal("colliding spend committed")
 	}
 }

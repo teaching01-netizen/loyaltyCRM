@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { AppShell } from '../app/shell'
+import { createMemoryRouter, RouterProvider, MemoryRouter } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
 import { stubFetch, problem, type StubResponse } from '../test/fetch-stub'
 import { RedemptionsRoute } from './redemptions'
@@ -62,13 +63,14 @@ const REWARDS_LIST = [
 
 function renderRedemptions() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/rewards/redemptions']}>
         <RedemptionsRoute />
       </MemoryRouter>
     </QueryClientProvider>,
   )
+  return client
 }
 
 function stubQueue(opts: {
@@ -85,7 +87,7 @@ function stubQueue(opts: {
           full_name: 'Staff User',
           role: 'staff',
           csrf_token: 'token',
-          permissions: ['redemption'],
+          permissions: ['redemption','reward'],
         },
       }
     }
@@ -125,6 +127,15 @@ async function openDeliverConfirm() {
 }
 
 describe('Redemptions bulk deliver confirmation', () => {
+  it('identifies the student and reward before a single delivery', async () => {
+    const { calls } = stubQueue({})
+    renderRedemptions()
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select Ada Srisai' }))
+    fireEvent.click(screen.getByText('Deliver').closest('button') as HTMLElement)
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Ada Srisai (W000001) · Coffee')
+    expect(deliverCalls(calls)).toHaveLength(0)
+  })
+
   it('opens the confirmation naming the count and total points, and Cancel sends nothing', async () => {
     const { calls } = stubQueue({})
     renderRedemptions()
@@ -349,4 +360,50 @@ describe('Redemptions row details and filters', () => {
       ).toBe(true),
     )
   })
+})
+
+it('keeps the rejection reason in the dialog when the row fails', async () => {
+  stubQueue({})
+  renderRedemptions()
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'Select Ada Srisai' }))
+  fireEvent.click(screen.getByText('Reject'))
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText('W000001')).toHaveClass('num')
+  expect(dialog.getByText(/Coffee/)).toHaveTextContent('10 points')
+  const field = dialog.getByLabelText('Reason')
+  fireEvent.change(field, {target: {value:'Duplicate request'}})
+  fireEvent.click(dialog.getByText('Reject'))
+  expect(await dialog.findByRole('alert')).toHaveTextContent('not stubbed')
+  expect(field).toHaveValue('Duplicate request')
+})
+
+it('guards filter changes until discard and identifies capped reward choices',async()=>{
+ const rewards=Array.from({length:100},(_,i)=>({reward_id:i+1,name:'Reward '+i}))
+ stubFetch(path=>({status:200,body:path==='/auth/me'?{permissions:['redemption','reward'],full_name:'Staff',user_id:'1'}:{rewards,redemptions:AWAITING}}))
+ const router=createMemoryRouter([{element:<AppShell/>,children:[{path:'/rewards/redemptions',element:<RedemptionsRoute/>}]}],{initialEntries:['/rewards/redemptions']})
+ render(<QueryClientProvider client={new QueryClient()}><RouterProvider router={router}/></QueryClientProvider>)
+ expect(await screen.findByText(/Reward filter shows/)).toBeVisible()
+ const box=await screen.findByRole('checkbox',{name:'Select Ada Srisai'})
+ fireEvent.click(box)
+ expect(screen.getByLabelText('Search redemptions')).toBeDisabled()
+ fireEvent.click(screen.getByRole('button',{name:'Rejected'}))
+ fireEvent.click(within(await screen.findByRole('dialog')).getByText('Cancel'))
+ expect(box).toBeChecked()
+ fireEvent.click(screen.getByRole('button',{name:'Rejected'}))
+ fireEvent.click(await screen.findByText('Discard and leave'))
+ await waitFor(()=>expect(router.state.location.search).toContain('status=rejected'))
+ await waitFor(()=>expect(screen.getByLabelText('Search redemptions')).not.toBeDisabled())
+})
+
+it('blocks a batch when a selected recipient disappears during review', async () => {
+  const { calls } = stubQueue({})
+  const client = renderRedemptions()
+  const dialog = await openDeliverConfirm()
+  client.setQueriesData({queryKey: ['redemptions']}, () => ({
+    pages: [{ redemptions: AWAITING.slice(1) }], pageParams: [undefined],
+  }))
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent('no longer visible')
+  expect(within(dialog).getByText('Deliver').closest('button')).toBeDisabled()
+  expect(within(dialog).getByText('Cancel').closest('button')).toBeEnabled()
+  expect(deliverCalls(calls)).toHaveLength(0)
 })
