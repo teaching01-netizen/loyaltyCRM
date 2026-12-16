@@ -575,6 +575,7 @@ export type HarvestStats = {
 }
 
 export type MigrationReport = {
+  balance_differences?: { student: string; legacy: number; rebuilt: number }[]
   entities: MigrationEntityCount[]
   quarantine: MigrationQuarantine[]
   summary?: string
@@ -600,6 +601,8 @@ export type MigrationApply = {
 }
 
 export type SyncJob = {
+  applied_at?: string
+  apply_ready?: boolean
   job_id: number
   kind: string
   status: string

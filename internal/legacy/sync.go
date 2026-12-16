@@ -1487,11 +1487,14 @@ func (m *Legacy) StartSync(ctx context.Context, actorID uuid.UUID) (int64, error
 		return 0, errs.Internal(err)
 	}
 	started := m.now().UTC()
-	go m.runSyncJob(jobID, owner, lakeDir, started)
+	go m.runSyncJob(jobID, owner, lakeDir, started, "manual")
 	return jobID, nil
 }
 
-func (m *Legacy) runSyncJob(jobID int64, owner, lakeDir string, started time.Time) {
+func (m *Legacy) runSyncJob(jobID int64, owner, lakeDir string, started time.Time, mode string) {
+	if mode != "manual" {
+		defer os.RemoveAll(lakeDir)
+	}
 	r := &jobRunner{m: m, kind: "sync", jobID: jobID, owner: owner, timeout: 30 * time.Minute, panicPrefix: "sync panicked"}
 	r.run(func(ctx context.Context) {
 		fail := func(stage string, err error) { r.fail(ctx, stage, err) }
@@ -1554,13 +1557,18 @@ func (m *Legacy) runSyncJob(jobID int64, owner, lakeDir string, started time.Tim
 				forceMovFull = false
 			}
 		}
+		detailMode := "delta"
+		if mode == "reconcile" {
+			forceMovFull = true
+			detailMode = "full"
+		}
 		movementsDelta, err := client.harvestMovementsCached(ctx, lakeDir, cache, movWindowStart, movWindowEnd, forceMovFull)
 		if err != nil {
 			fail("harvesting movements", err)
 			return
 		}
 		progress("harvesting details")
-		if err := client.harvestDetailsMode(ctx, lakeDir, progress, cache, "delta"); err != nil {
+		if err := client.harvestDetailsMode(ctx, lakeDir, progress, cache, detailMode); err != nil {
 			fail("harvesting details", err)
 			return
 		}
@@ -1578,11 +1586,6 @@ func (m *Legacy) runSyncJob(jobID int64, owner, lakeDir string, started time.Tim
 			return
 		}
 		report, err := m.diffReport(ctx, uploadID, parseNotes)
-		// Best-effort cleanup of the throwaway diff staging rows: the job
-		// outcome below does not depend on it (uploadID is per-job).
-		if err := m.db.DeleteStaged(ctx, uploadID); err != nil {
-			m.logger().Warn("failed to delete staged diff rows after diffReport", "upload_id", uploadID.String(), "err", err)
-		}
 		if err != nil {
 			fail("diffing", err)
 			return
@@ -1593,56 +1596,18 @@ func (m *Legacy) runSyncJob(jobID int64, owner, lakeDir string, started time.Tim
 			summary += " · movements window-delta"
 		}
 		syncReport := service.SyncReportView{Entities: report.Entities, Quarantine: report.Quarantine, Summary: summary, Harvest: &hv}
-		// The watermark bounds the next delta sync: if it cannot be recorded
-		// the job must fail, not complete (a completed row without a
-		// watermark would silently re-delta from a stale point). It is set
-		// before the completed-row write so fail() can still mark the job.
-		// S19 publication fencing: a replaced owner's watermark must never
-		// land. Re-check the lease immediately before recording it.
-		if owner != "" {
-			live, lerr := m.db.SyncJobLeaseLive(ctx, jobID, owner)
-			if lerr != nil {
-				fail("recording watermark", fmt.Errorf("check sync lease: %w", lerr))
-				return
-			}
-			if !live {
-				fail("recording watermark", fmt.Errorf("%w: sync job %d", store.ErrSyncJobFenced, jobID))
-				return
-			}
-		}
-		if err := m.db.SetWatermark(ctx, started, manifestHash); err != nil {
-			fail("recording watermark", fmt.Errorf("set watermark: %w", err))
+		actor, err := m.publishPreview(ctx, jobID, owner, uploadID, manifestHash, syncReport)
+		if err != nil {
+			fail("publishing", err)
 			return
 		}
-		// Audit the completed run (actor read back from the job row) before
-		// marking completed, so an audit failure fails the job instead of
-		// leaving an unaudited completion.
-		job, jerr := m.db.GetSyncJob(ctx, jobID)
-		if jerr != nil {
-			fail("auditing", fmt.Errorf("read sync job for audit: %w", jerr))
-			return
-		}
-		if job.ActorID != nil {
-			if err := m.db.InTx(ctx, func(tx store.Querier) error {
-				if owner != "" {
-					live, lerr := m.db.SyncJobLeaseLive(ctx, jobID, owner)
-					if lerr != nil {
-						return fmt.Errorf("check sync lease: %w", lerr)
-					}
-					if !live {
-						return fmt.Errorf("%w: sync job %d", store.ErrSyncJobFenced, jobID)
-					}
-				}
-				return noteAudit(ctx, tx, job.ActorID, service.ActMigrationSync, "migration", fmt.Sprint(jobID), nil,
-					map[string]any{"lake_dir": lakeDir, "manifest_hash": manifestHash})
-			}); err != nil {
-				fail("auditing", fmt.Errorf("write sync audit: %w", err))
-				return
+		if mode == "safe" {
+			applyCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			if _, err := m.applyPreview(applyCtx, jobID, actor, true); err != nil {
+				m.logger().Warn("scheduled sync apply failed", "job_id", jobID, "err", err)
+				_, _ = m.db.Exec(ctx, "update sync_schedule set last_error='Automatic apply stopped. Review the latest job.' where last_job=$1", jobID)
 			}
-		}
-		if err := m.db.UpdateSyncJobOwned(ctx, jobID, owner, "completed", "completed", syncReport, "", true); err != nil {
-			fail("diffing", err)
-			return
 		}
 		m.logger().Info("legacy sync job completed", "job_id", jobID, "entities", len(report.Entities), "quarantine", len(report.Quarantine))
 	})
@@ -1654,7 +1619,7 @@ func (m *Legacy) GetSyncJob(ctx context.Context, id int64) (service.SyncJobView,
 	if err != nil {
 		return service.SyncJobView{}, errs.NotFound("sync job")
 	}
-	view := service.SyncJobView{
+	view := service.SyncJobView{AppliedAt: job.AppliedAt, ApplyReady: job.ApplyReady,
 		ID: job.ID, Kind: job.Kind, Status: job.Status, Stage: job.Stage,
 		StartedAt: job.StartedAt, FinishedAt: job.FinishedAt, Error: job.Error, LakeDir: job.LakeDir,
 	}
@@ -1667,31 +1632,8 @@ func (m *Legacy) GetSyncJob(ctx context.Context, id int64) (service.SyncJobView,
 	return view, nil
 }
 
-// ApplySync applies a completed sync's safe entities (doc 09 phase 6):
-// students/courses/campaigns/enrollments/sessions/check-ins/course_campaigns
-// upserted from the job's transformed lake; ledger, redemptions, rewards,
-// users and roles are never touched by a sync apply.
-func (m *Legacy) ApplySync(ctx context.Context, jobID int64, actorID uuid.UUID) (service.ApplyResultView, error) {
-	job, err := m.db.GetSyncJob(ctx, jobID)
-	if err != nil {
-		return service.ApplyResultView{}, errs.NotFound("sync job")
-	}
-	if job.Kind != "sync" || job.Status != "completed" {
-		return service.ApplyResultView{}, errs.Conflict("Only a completed sync can be applied.")
-	}
-	uploadID := uuid.New()
-	if _, err := stageDerivedDir(ctx, m.db, uploadID, gopath.Join(job.LakeDir, "derived"), m.phones); err != nil {
-		return service.ApplyResultView{}, errs.Internal(err)
-	}
-	watermark, _, err := m.db.Watermark(ctx)
-	if err != nil {
-		return service.ApplyResultView{}, errs.Internal(err)
-	}
-	results, err := m.db.ApplyBundle(ctx, uploadID, watermark, true)
-	if err != nil {
-		return service.ApplyResultView{}, errs.Internal(err)
-	}
-	return m.finishApply(ctx, uploadID, results, actorID, false, service.ActMigrationSyncApply)
+func (m *Legacy) ApplySync(ctx context.Context, id int64, actor uuid.UUID) (service.ApplyResultView, error) {
+	return m.applyPreview(ctx, id, actor, false)
 }
 
 func truncateStr(s string, n int) string {

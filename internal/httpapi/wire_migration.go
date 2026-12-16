@@ -18,6 +18,8 @@ type syncStartResponse struct {
 }
 
 type syncJobResponse struct {
+	AppliedAt  *time.Time              `json:"applied_at,omitempty"`
+	ApplyReady bool                    `json:"apply_ready"`
 	JobID      int64                   `json:"job_id"`
 	Kind       string                  `json:"kind"`
 	Status     string                  `json:"status"`
@@ -29,7 +31,7 @@ type syncJobResponse struct {
 }
 
 func toSyncJob(job service.SyncJobView) syncJobResponse {
-	out := syncJobResponse{
+	out := syncJobResponse{AppliedAt: job.AppliedAt, ApplyReady: job.ApplyReady,
 		JobID: job.ID, Kind: job.Kind, Status: job.Status, Stage: job.Stage,
 		StartedAt: job.StartedAt, FinishedAt: job.FinishedAt, Error: job.Error,
 	}

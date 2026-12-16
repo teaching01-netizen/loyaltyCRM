@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/warwick/checkin/internal/errs"
@@ -19,8 +20,8 @@ import (
 
 // Full-sync rebuild (doc 10 appendix A): harvest 100% of legacy fast,
 // transform, and load into a SEPARATE EMPTY target database in one
-// transaction. The live database is never written except sync_jobs +
-// audit (INV-R1); cutover is manual (INV-R6).
+// transaction. The live database stores a staged
+// preview and audit. Only an explicit apply merges eligible records.
 
 // Temp passwords come from service.GenerateTempPassword (SEC-011).
 
@@ -228,6 +229,18 @@ func (m *Legacy) runFullSyncJob(jobID int64, owner, lakeDir string, started time
 			rollback("gates", fmt.Errorf("gate failed: negative=%d ledger_match=%v", gates.NegativeBalances, gates.LedgerBalanceMatch))
 			return
 		}
+		// The expected balances disappear with the temporary migration schema.
+		rows, err := tx.Query(ctx, `select e.wcode,e.old_current_point::bigint,b.balance from mig.stg_expected_balances e
+ join point_balances b on b.student_id=e.student_id::uuid where b.balance<>e.old_current_point::bigint order by e.wcode`)
+		if err != nil {
+			rollback("comparing balances", err)
+			return
+		}
+		differences, err := pgx.CollectRows(rows, pgx.RowToStructByPos[service.BalanceDifference])
+		if err != nil {
+			rollback("comparing balances", err)
+			return
+		}
 		if err := store.SetWatermarkTx(ctx, tx, started, manifestHash); err != nil {
 			rollback("loading", err)
 			return
@@ -280,34 +293,21 @@ func (m *Legacy) runFullSyncJob(jobID int64, owner, lakeDir string, started time
 		hv := client.stats.view(time.Since(started))
 		summary := fmt.Sprintf("rebuilt into %s: %d staff credentials · media %d loaded / %d skipped · gates negative=%d ledger_match=%v variance_vs_old=%d · %s · credentials %s",
 			targetName, len(creds), mediaLoaded, mediaSkipped, gates.NegativeBalances, gates.LedgerBalanceMatch, gates.BalanceVarianceVsOld, client.stats.summary(), credsPath)
-		report := service.SyncReportView{Entities: entities, Quarantine: quarantine, Summary: summary, Harvest: &hv}
-		// Audit before marking completed (the target tx is already
-		// committed, so an audit failure marks this job failed loudly
-		// rather than leaving an unaudited completion on record).
-		job, jerr := m.db.GetSyncJob(ctx, jobID)
-		if jerr != nil {
-			fail("reporting", fmt.Errorf("read sync job for audit: %w", jerr))
+		report := service.SyncReportView{Differences: differences, Entities: entities, Quarantine: quarantine, Summary: summary, Harvest: &hv}
+		uploadID := uuid.New()
+		notes, err := stageDerivedDir(ctx, m.db, uploadID, derivedDir, m.phones)
+		if err != nil {
+			fail("staging review", err)
 			return
 		}
-		if job.ActorID != nil {
-			if err := m.db.InTx(ctx, func(tx store.Querier) error {
-				if owner != "" {
-					live, lerr := m.db.SyncJobLeaseLive(ctx, jobID, owner)
-					if lerr != nil {
-						return fmt.Errorf("check sync lease: %w", lerr)
-					}
-					if !live {
-						return fmt.Errorf("%w: sync job %d", store.ErrSyncJobFenced, jobID)
-					}
-				}
-				return noteAudit(ctx, tx, job.ActorID, service.ActMigrationFullSync, "migration", fmt.Sprint(jobID), nil,
-					map[string]any{"target_database": targetName, "manifest_hash": manifestHash, "credentials": len(creds)})
-			}); err != nil {
-				fail("reporting", fmt.Errorf("write full-sync audit: %w", err))
-				return
-			}
+		delta, err := m.diffReport(ctx, uploadID, notes)
+		if err != nil {
+			fail("preparing review", err)
+			return
 		}
-		if err := m.db.UpdateSyncJobOwned(ctx, jobID, owner, "completed", "completed", report, "", true); err != nil {
+		report.Entities = delta.Entities
+		report.Quarantine = append(report.Quarantine, delta.Quarantine...)
+		if _, err = m.publishPreview(ctx, jobID, owner, uploadID, manifestHash, report); err != nil {
 			fail("reporting", err)
 			return
 		}

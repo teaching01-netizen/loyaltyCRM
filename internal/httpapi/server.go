@@ -59,6 +59,10 @@ type dbPinger interface {
 // (wired in the composition root). SyncConfigured is deliberately not
 // part of it: its datum rides in Jobs' bool result.
 type MigrationService interface {
+	Schedule(context.Context) (service.Schedule, error)
+	SaveSchedule(context.Context, service.ScheduleInput, uuid.UUID) error
+	TestConnection(context.Context) error
+	CancelSync(context.Context, int64, uuid.UUID) error
 	ExportBundle(ctx context.Context, from, to time.Time, fromLabel, toLabel string, actor domain.User) ([]byte, service.BundleManifest, error)
 	StageBundle(ctx context.Context, data []byte, actor domain.User) (service.UploadReportView, error)
 	ApplyBundle(ctx context.Context, uploadID uuid.UUID, actor domain.User) (service.ApplyResultView, error)

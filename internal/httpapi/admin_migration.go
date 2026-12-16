@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/warwick/checkin/internal/errs"
+	"github.com/warwick/checkin/internal/service"
 )
 
 // Staff Migration & Sync page handlers (doc 09): export today's bundle,
@@ -180,4 +181,46 @@ func (s *Server) handleMigrationJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, toMigrationJobs(rows, configured, s.Migration.FullSyncConfigured()))
+}
+
+func (s *Server) handleMigrationSchedule(w http.ResponseWriter, r *http.Request) {
+	v, err := s.Migration.Schedule(r.Context())
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+func (s *Server) handleMigrationSaveSchedule(w http.ResponseWriter, r *http.Request) {
+	var in service.ScheduleInput
+	if err := decodeStrict(r, &in); err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	user, _ := UserFrom(r.Context())
+	if err := s.Migration.SaveSchedule(r.Context(), in, user.ID); err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+func (s *Server) handleMigrationTestConnection(w http.ResponseWriter, r *http.Request) {
+	if err := s.Migration.TestConnection(r.Context()); err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+func (s *Server) handleMigrationCancelSync(w http.ResponseWriter, r *http.Request) {
+	id, err := pathInt(r, "jobID")
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	user, _ := UserFrom(r.Context())
+	if err := s.Migration.CancelSync(r.Context(), id, user.ID); err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct{}{})
 }

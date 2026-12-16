@@ -134,6 +134,18 @@ break-glass SQL no longer applies because its columns are gone; an
 administrator uses the Staff screens (role, active, password reset and
 session termination, each audited) instead.
 
+## Automatic Warwick sync
+
+Apply migration 0029 before starting the API. In **Migration & Sync**, test the legacy connection and save a schedule. It starts off. The API checks for due runs every 30 seconds and coalesces missed intervals. The administrator who saves the schedule must retain administrator access. Closing the dashboard has no effect on the worker.
+
+- **Preview changes only** compares legacy records with the current database.
+- **Refresh all details and preview** also refreshes cached details and the full movements export.
+- **Automatically apply safe changes** merges eligible records after each scheduled preview. Choose **Off** and save to prevent future runs and pending automatic applies. A transaction already committing may finish.
+
+**Apply sync** uses the saved preview for a regular sync or a new full rebuild. Previews expire 24 hours after starting and are superseded by a newer completed job of the same kind or a newer applied job. For older jobs use **Sync now** to generate a new preview. Full rebuilds still need an empty target.
+
+The merge can add students, courses, campaigns, course links, enrollments, sessions and check-ins. Existing students, courses and campaigns can receive updates after a matching baseline has been recorded and while their local values remain unchanged. Review discrepancies separately. The merge does not switch databases, delete records, transfer media files, change staff access, or import rewards, redemptions or points history.
+
 ## Migration tooling custody (SEC-011)
 
 The legacy load/full-sync tooling works with credential material. Custody rules:

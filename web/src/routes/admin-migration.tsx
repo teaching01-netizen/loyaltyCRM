@@ -12,7 +12,8 @@ import {
   startSync,
   uploadBundle,
 } from '../shared/api/ops/migration'
-import { problemDetail } from '../shared/api/client'
+import { SyncSchedule } from './sync-schedule'
+import { post, problemDetail } from '../shared/api/client'
 import { qk } from '../shared/api/keys'
 import { ConfirmDialog } from '../shared/ui/form'
 import { queryGate } from '../shared/ui/async'
@@ -406,6 +407,7 @@ export function AdminMigrationRoute() {
     mutationFn: () => startFullSync(),
     onSuccess: (res) => {
       setSyncJobId(res.job_id)
+      setConfirmSync(false)
       setSyncApplyResult(null)
       setConfirmFullSync(false)
       invalidateJobs()
@@ -413,10 +415,17 @@ export function AdminMigrationRoute() {
     onError: (err) => fail(err, 'The full sync could not be started.'),
   })
 
+  const cancelSync = useMutation({
+    mutationFn: (id: number) => post(`/migration/sync/${id}/cancel`),
+    onSuccess: () => void syncJob.refetch(),
+    onError: err => fail(err, 'Could not cancel the sync.'),
+  })
+
   const applySyncMut = useMutation({
     mutationFn: () => applySync(syncJobId as number),
     onSuccess: (res) => {
       setSyncApplyResult(res)
+      void syncJob.refetch()
       setConfirmSync(false)
       snackbar.show(res.failures.length ? 'Sync partially applied. Review the failed entries.' : 'Sync changes applied.')
       invalidateJobs()
@@ -644,6 +653,8 @@ export function AdminMigrationRoute() {
             </span>
           ) : null}
         </div>
+        {jobRunning && job?.kind === 'sync' && <Button size="sm" variant="secondary" disabled={cancelSync.isPending}
+          onClick={() => cancelSync.mutate(job.job_id)}>Cancel sync</Button>}
         {syncJobId !== null && queryGate(syncJob, 'the sync report')}
         {job ? (
           <div className="mt-3" ref={jobAnchorRef}>
@@ -666,13 +677,30 @@ export function AdminMigrationRoute() {
             ) : null}
             {job.report ? (
               <div key={job.job_id + '-' + job.status} className="animate-rise-in">
+                {job.report.balance_differences?.length ? (
+                  <details className="my-3 text-sub">
+                    <summary className="cursor-pointer">{job.report.balance_differences.length} point balances differ. Apply sync leaves live balances unchanged.</summary>
+                    <div className="mt-2 max-h-64 overflow-auto">
+                      <table className="w-full text-left">
+                        <thead><tr><th>Student</th><th>Old site</th><th>Rebuilt</th></tr></thead>
+                        <tbody>{job.report.balance_differences.map(row => (
+                          <tr key={row.student}><td>{row.student}</td><td>{row.legacy}</td><td>{row.rebuilt}</td></tr>
+                        ))}</tbody>
+                      </table>
+                    </div>
+                  </details>
+                ) : null}
                 <ReportTable entities={job.report.entities} quarantine={job.report.quarantine} />
-                {job.kind === 'sync' && job.status === 'completed' && !syncJob.isError && !syncJob.isFetching && !startSyncMut.isPending && !startFullSyncMut.isPending ? (
+                {(job.kind === 'sync' || job.kind === 'fullsync') && job.status === 'completed' && !syncJob.isError && !syncJob.isFetching && !startSyncMut.isPending && !startFullSyncMut.isPending ? (
                   syncApplyResult ? (
                     <ApplySummary result={syncApplyResult} />
+                  ) : job.applied_at ? (
+                    <p role="status">Applied {new Date(job.applied_at).toLocaleString()}</p>
+                  ) : !job.apply_ready ? (
+                    <p className="mt-3 text-sub">No current preview for this job. Use Sync now to compare the latest records before applying.</p>
                   ) : confirmSync ? (
                     <div className="mt-4 flex flex-wrap items-center gap-2 animate-rise-in">
-                      <p className="text-sub text-body">Apply the safe-entity changes from this sync?</p>
+                      <p className="text-sub text-body">Apply eligible changes from job {job.job_id} to this site? Local edits, points, rewards, redemptions and staff accounts stay unchanged.</p>
                       <Button size="sm" pending={applySyncMut.isPending} pendingLabel="Applying…" onClick={() => applySyncMut.mutate()}>
                         Yes, apply sync
                       </Button>
@@ -694,14 +722,16 @@ export function AdminMigrationRoute() {
         ) : null}
       </div>
 
+      <SyncSchedule configured={syncConfigured} busy={changingJob || jobRunning}
+        onView={id => { setConfirmSync(false); setSyncApplyResult(null); setSyncJobId(id) }} />
+
       {/* Full sync rebuild (doc 10 appendix A) */}
       <div className="mt-8 border-t border-line pt-6">
         <h2 className="text-base font-medium text-ink">Full sync (rebuild from the old site)</h2>
         <p className="mt-1 text-sub text-secondary">
-          Re-harvests everything from the old Warwick site and rebuilds into a separate empty
-          database; this system&apos;s data is not touched. Switch traffic manually afterwards
-          (restart with the rebuilt database&apos;s URL). Prefer a freeze on the old site while it
-          runs, and note the temporary staff passwords are written to a file on the server.
+          Builds a separate copy in an empty database. After it finishes, use Apply sync to merge eligible
+          records from the preview within 24 hours. This keeps the current database and excludes points,
+          rewards, redemptions and staff accounts.
         </p>
         {confirmFullSync ? (
           <div className="mt-4 flex flex-wrap items-center gap-2 animate-rise-in">

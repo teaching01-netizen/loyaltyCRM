@@ -99,11 +99,18 @@ type HarvestStatsView struct {
 	ElapsedSeconds int64 `json:"elapsed_seconds"`
 }
 
+type BalanceDifference struct {
+	Student string `json:"student"`
+	Legacy  int64  `json:"legacy"`
+	Rebuilt int64  `json:"rebuilt"`
+}
+
 type SyncReportView struct {
-	Entities   []EntityDiffView  `json:"entities"`
-	Quarantine []QuarantineView  `json:"quarantine"`
-	Summary    string            `json:"summary,omitempty"`
-	Harvest    *HarvestStatsView `json:"harvest,omitempty"`
+	Differences []BalanceDifference `json:"balance_differences,omitempty"`
+	Entities    []EntityDiffView    `json:"entities"`
+	Quarantine  []QuarantineView    `json:"quarantine"`
+	Summary     string              `json:"summary,omitempty"`
+	Harvest     *HarvestStatsView   `json:"harvest,omitempty"`
 }
 
 type ApplyEntityView struct {
@@ -126,6 +133,8 @@ type SyncJobView struct {
 	StartedAt  time.Time
 	FinishedAt *time.Time
 	Error      string
+	AppliedAt  *time.Time
+	ApplyReady bool
 	LakeDir    string
 	Report     *SyncReportView
 }
@@ -137,4 +146,20 @@ type JobHistoryView struct {
 	ActorName string    `json:"actor_name"`
 	At        time.Time `json:"at"`
 	Summary   string    `json:"summary"`
+}
+
+type ScheduleInput struct {
+	Mode     string `json:"mode"`
+	Minutes  int    `json:"minutes"`
+	Revision int64  `json:"revision"`
+}
+type Schedule struct {
+	ScheduleInput
+	Next      *time.Time `json:"next_run"`
+	Last      *time.Time `json:"last_run"`
+	LastJob   *int64     `json:"last_job"`
+	LastError string     `json:"last_error"`
+	Applied   *time.Time `json:"last_applied"`
+	Success   *time.Time `json:"last_success"`
+	Running   *int64     `json:"running"`
 }

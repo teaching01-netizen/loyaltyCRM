@@ -294,8 +294,70 @@ func TestFullSyncRebuildIntegration(t *testing.T) {
 	if liveStudentsAfter != liveStudentsBefore {
 		t.Fatalf("live students changed %d -> %d during full sync", liveStudentsBefore, liveStudentsAfter)
 	}
-	// Second rebuild into the now-populated target fails preflight and
-	// leaves the target untouched.
+	if !job.ApplyReady {
+		t.Fatal("missing full sync preview")
+	}
+	receipt, err := mig.ApplySync(ctx, jobID, fx.actorID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(receipt.Entities) != 7 {
+		t.Fatal(receipt)
+	}
+	var count int
+	if err := livePool.QueryRow(ctx, "select count(*) from students where wcode='W240001'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("full apply: %v students=%d receipt=%v", err, count, receipt)
+	}
+	if _, err := mig.ApplySync(ctx, jobID, fx.actorID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = livePool.Exec(ctx, "update students set first_name_en='Local' where wcode='W240001'"); err != nil {
+		t.Fatal(err)
+	}
+	// Force real source changes for both a locally edited and an untouched record.
+	if _, err = livePool.Exec(ctx, "update sync_origin set source_hash='previous'"); err != nil {
+		t.Fatal(err)
+	}
+	in := service.ScheduleInput{Mode: "safe", Minutes: 5}
+	if err = mig.SaveSchedule(ctx, in, fx.actorID); err != nil {
+		t.Fatal(err)
+	}
+	if err = mig.SaveSchedule(ctx, in, fx.actorID); err == nil {
+		t.Fatal("accepted stale settings")
+	}
+	if _, err = livePool.Exec(ctx, "update sync_schedule set next_run=now()"); err != nil {
+		t.Fatal(err)
+	}
+	if err = mig.tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = mig.tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	schedule, err := mig.Schedule(ctx)
+	if err != nil || schedule.LastJob == nil {
+		t.Fatalf("schedule: %v %+v", err, schedule)
+	}
+	scheduled := pollJob(t, mig, *schedule.LastJob, 20*time.Second)
+	for until := time.Now().Add(5 * time.Second); scheduled.AppliedAt == nil && time.Now().Before(until); {
+		time.Sleep(50 * time.Millisecond)
+		scheduled, err = mig.GetSyncJob(ctx, *schedule.LastJob)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if scheduled.AppliedAt == nil {
+		t.Fatalf("auto apply failed %+v", scheduled)
+	}
+	var name string
+	if err = livePool.QueryRow(ctx, "select first_name_en from students where wcode='W240001'").Scan(&name); err != nil || name != "Local" {
+		t.Fatalf("local name: %q %v", name, err)
+	}
+	var synced bool
+	if err = livePool.QueryRow(ctx, "select source_hash<>'previous' from sync_origin where entity='campaigns' and source_id='5'").Scan(&synced); err != nil || !synced {
+		t.Fatalf("untouched campaign was not synced: %v", err)
+	}
+	// Populated rebuild targets remain protected.
 	jobID2, err := mig.StartFullSync(ctx, fx.actorID)
 	if err != nil {
 		t.Fatalf("second start: %v", err)

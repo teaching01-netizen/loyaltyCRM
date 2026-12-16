@@ -42,7 +42,7 @@ describe('Migration & sync page', () => {
         return {
           status: 200,
           body: {
-            job_id: 7, kind: 'sync', status: 'completed', stage: 'completed',
+            job_id: 7, apply_ready: true, kind: 'sync', status: 'completed', stage: 'completed',
             started_at: '2026-01-05T00:00:00Z', error: '',
             report: { entities, quarantine: [] },
           },
@@ -93,11 +93,14 @@ describe('Migration & sync page', () => {
       if (method === 'POST' && path === '/migration/full-sync') {
         return { status: 202, body: { job_id: 9, status: 'running' } }
       }
+      if (method === 'POST' && path === '/migration/sync/9/apply') {
+        return { status: 200, body: { entities: [{ entity: 'students', applied: 3, failed: false }], failures: [] } }
+      }
       if (method === 'GET' && path === '/migration/sync/9') {
         return {
           status: 200,
           body: {
-            job_id: 9, kind: 'fullsync', status: 'completed', stage: 'completed',
+            job_id: 9, apply_ready: true, kind: 'fullsync', status: 'completed', stage: 'completed',
             started_at: '2026-01-05T00:00:00Z', error: '',
             report: {
               entities, quarantine: [],
@@ -117,6 +120,10 @@ describe('Migration & sync page', () => {
     expect(await screen.findByText(/Job 9: completed/)).toBeTruthy()
     expect(await screen.findByText(/rebuilt into checkin_rebuild/)).toBeTruthy()
     expect(await screen.findByText(/Harvest: 42 requests/)).toBeTruthy()
+    fireEvent.click(await screen.findByText('Apply sync'))
+    expect(await screen.findByText(/eligible changes from job 9/)).toBeVisible()
+    fireEvent.click(await screen.findByText('Yes, apply sync'))
+    expect(await screen.findByText(/Applied 3 rows/)).toBeVisible()
   })
 
   it('shows live motion state while a sync is running', async () => {
@@ -357,4 +364,24 @@ it('refreshes the job history when the polled job reaches a terminal state', asy
   expect(await screen.findByText(/Job 21: completed/)).toBeTruthy()
   expect(await screen.findByText(/sync 21 finished/)).toBeTruthy()
   expect(calls.filter((c) => c.method === 'GET' && c.path === '/migration/jobs').length).toBeGreaterThanOrEqual(3)
+})
+
+it('saves automatic sync only after an administrator chooses a mode and interval', async () => {
+  const { calls } = stubFetch((path, method) => {
+    if (path === '/migration/jobs') return { status: 200, body: { jobs: [], sync_configured: true } }
+    if (path === '/migration/schedule' && method === 'GET') {
+      return { status: 200, body: { mode: 'off', minutes: 60, revision: 4 } }
+    }
+    if (path === '/migration/schedule' && method === 'POST') return { status: 200, body: {} }
+    return problem(404, 'not stubbed')
+  })
+  renderPage()
+  const mode = await screen.findByLabelText('Sync mode')
+  expect(screen.getByRole('button', { name: 'Save schedule' })).toBeDisabled()
+  fireEvent.change(mode, { target: { value: 'safe' } })
+  fireEvent.change(screen.getByLabelText('Interval in minutes'), { target: { value: '30' } })
+  expect(calls.every(call => call.method === 'GET')).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Save schedule' }))
+  expect(await screen.findByText('Schedule saved.')).toBeVisible()
+  expect(calls.find(call => call.method === 'POST')?.body).toEqual({ mode: 'safe', minutes: 30, revision: 4 })
 })

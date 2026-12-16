@@ -1756,6 +1756,7 @@ func validUUID(s string) bool {
 // validates them with the bundle validators (invalid rows become quarantine
 // notes, never staged), and stages the rest under uploadID.
 func stageDerivedDir(ctx context.Context, db *store.Store, uploadID uuid.UUID, derivedDir string, phones *service.PhoneCrypto) ([]service.QuarantineNote, error) {
+	var readErr error
 	read := func(file string) (map[string]int, [][]string) {
 		f, err := os.Open(gopath.Join(derivedDir, file))
 		if err != nil {
@@ -1809,6 +1810,10 @@ func stageDerivedDir(ctx context.Context, db *store.Store, uploadID uuid.UUID, d
 	var notes []service.QuarantineNote
 	stage := func(entity, derivedFile string, transform func(idx map[string]int, row []string, i int) []string) {
 		idx, rows := read(derivedFile)
+		if idx == nil {
+			readErr = fmt.Errorf("missing or invalid derived file %s", derivedFile)
+			return
+		}
 		sp := specByEntity[entity]
 		var converted [][]string
 		for i, row := range rows {
@@ -1870,6 +1875,9 @@ func stageDerivedDir(ctx context.Context, db *store.Store, uploadID uuid.UUID, d
 	// them (it does not today); the overrides above only fire for columns the
 	// derived header lacks, because project() falls back to "" for missing
 	// columns anyway. Ledger rows from transform never carry them.
+	if readErr != nil {
+		return nil, readErr
+	}
 	if err := db.StageBundleRows(ctx, uploadID, files, phones, service.SanitizeRichText); err != nil {
 		return nil, err
 	}

@@ -163,7 +163,7 @@ func (m *Legacy) stagedExists(ctx context.Context, uploadID uuid.UUID) (bool, er
 		fmt.Fprintf(&sb, "exists(select 1 from mig2.%s where upload_id = $1)", sp.Table)
 	}
 	var ok bool
-	err := m.db.QueryRow(ctx, sb.String(), uploadID).Scan(&ok)
+	err := m.db.QueryRow(ctx, "select not exists(select 1 from sync_jobs where staged_id=$1) and ("+sb.String()+")", uploadID).Scan(&ok)
 	return ok, err
 }
 

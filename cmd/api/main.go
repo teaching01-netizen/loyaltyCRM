@@ -167,6 +167,14 @@ func run() error {
 
 	pointsSvc := service.NewPoints(db, db.Points(), db.Presets(), db.Students(), cfg.BangkokLocation, ledger)
 
+	migration := legacy.New(db, service.MigrationConfig{
+		OldSiteBaseURL: cfg.OldSiteBaseURL, OldSiteUsername: cfg.OldSiteUsername,
+		OldSitePassword: cfg.OldSitePassword, DataDir: cfg.DataDir, Bangkok: cfg.BangkokLocation,
+		HarvestWorkers: cfg.HarvestWorkers, HarvestRPS: cfg.HarvestRPS,
+		MediaWorkers: cfg.MediaWorkers, CacheTTLHours: cfg.CacheTTLHours,
+		MediaBaseURL: cfg.MediaBaseURL, FullSyncTargetDatabaseURL: cfg.FullSyncTargetDatabaseURL,
+	}, slog.Default(), phones)
+	go migration.RunScheduler(ctx)
 	srv := &httpapi.Server{
 		Config:        &cfg,
 		Log:           log,
@@ -189,15 +197,9 @@ func run() error {
 		Audit:         service.NewAudit(db.Audit()),
 		Media:         service.NewMediaService(db.MediaStore(), mediaScannerFromCmd(cfg.MediaScanCmd)),
 		Importer:      service.NewImporter(db, db.Students(), db.Imports(), adminSvc, ledger),
-		Migration: legacy.New(db, service.MigrationConfig{
-			OldSiteBaseURL: cfg.OldSiteBaseURL, OldSiteUsername: cfg.OldSiteUsername,
-			OldSitePassword: cfg.OldSitePassword, DataDir: cfg.DataDir, Bangkok: cfg.BangkokLocation,
-			HarvestWorkers: cfg.HarvestWorkers, HarvestRPS: cfg.HarvestRPS,
-			MediaWorkers: cfg.MediaWorkers, CacheTTLHours: cfg.CacheTTLHours,
-			MediaBaseURL: cfg.MediaBaseURL, FullSyncTargetDatabaseURL: cfg.FullSyncTargetDatabaseURL,
-		}, slog.Default(), phones),
-		Hub:         hub,
-		PhoneCrypto: phones,
+		Migration:     migration,
+		Hub:           hub,
+		PhoneCrypto:   phones,
 	}
 
 	httpServer := &http.Server{
@@ -282,9 +284,9 @@ func run() error {
 	return nil
 }
 
-// Schema 28 introduced the ledger receipts required by this binary.
+// Schema 29 adds the scheduler and guarded apply receipts.
 func checkSchema(version int, dirty bool) error {
-	if dirty || version < 28 {
+	if dirty || version < 29 {
 		return fmt.Errorf("database not ready: schema version %d, dirty %t", version, dirty)
 	}
 	return nil

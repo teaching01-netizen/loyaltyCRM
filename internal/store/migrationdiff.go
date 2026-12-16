@@ -470,8 +470,45 @@ func ledgerExtras() []string {
 // checks (earlier entities have committed by the time later ones run), and
 // the DO UPDATE WHERE clauses enforce the watermark (INV-1) inside the
 // statement, so a conflict row cannot move even if counted wrong upstream.
-func applyStmts() []applyStmt {
+func applyStmts(syncMode bool) []applyStmt {
 	wm := `($2::timestamptz is null or %s.updated_at <= $2::timestamptz)`
+	sessionConflict := `on conflict (id) do update set course_id = excluded.course_id, campaign_id = excluded.campaign_id,
+			       seq = excluded.seq, name = excluded.name, starts_at = excluded.starts_at, ends_at = excluded.ends_at,
+			       status = excluded.status, closed_at = excluded.closed_at, closed_by = excluded.closed_by where attendance_sessions.status <> 'live'`
+	scope := func(table string) string {
+		if !syncMode {
+			return ""
+		}
+		return ` and not exists(select 1 from sync_origin o where o.entity='` + table + `' and o.source_id=s.id
+ and (o.source_hash=` + sourceFingerprint + ` or not exists(select 1 from ` + table + ` t where t.id::text=s.id)))`
+	}
+	updateGuard := func(table string) string {
+		if !syncMode {
+			return fmt.Sprintf(wm, table)
+		}
+		return `exists(select 1 from sync_origin o where o.entity='` + table + `'
+ and o.source_id=` + table + `.id::text and o.local_hash=md5(to_jsonb(` + table + `)::text))`
+	}
+	if syncMode {
+		sessionConflict = "on conflict do nothing"
+	}
+	// A matching numeric ID alone cannot identify a legacy parent. Only link
+	// records to a parent whose staged and live fields agree after the upsert.
+	parents := func(pairs ...string) string {
+		if !syncMode {
+			return ""
+		}
+		var guard strings.Builder
+		for i := 0; i < len(pairs); i += 2 {
+			entity, key := pairs[i], pairs[i+1]
+			for _, d := range allDiffQueries {
+				if d.entity == entity {
+					guard.WriteString(" and exists(select 1 from mig2.stg_" + entity + " p where p.upload_id=$1 and p.id=s." + key + " and not (" + strings.ReplaceAll(d.changedQ, "s.", "p.") + "))")
+				}
+			}
+		}
+		return guard.String()
+	}
 	return []applyStmt{
 		{entity: "roles", safe: false, sql: `
 			insert into roles (id, name, permissions, created_at, updated_at)
@@ -509,12 +546,12 @@ func applyStmts() []applyStmt {
 			       coalesce(nullif(s.created_at,'')::timestamptz, now()),
 			       coalesce(nullif(s.updated_at,'')::timestamptz, now())
 			from mig2.stg_campaigns s
-			where s.upload_id = $1
+			where s.upload_id = $1` + scope("campaigns") + `
 			  and not (s.code <> '' and exists (select 1 from campaigns l where l.code = s.code and l.id <> s.id::bigint))
 			on conflict (id) do update set code = excluded.code, name = excluded.name, kind = excluded.kind,
 			       points = excluded.points, limit_per_student = excluded.limit_per_student,
 			       is_active = excluded.is_active, updated_at = excluded.updated_at
-			where ` + fmt.Sprintf(wm, "campaigns")},
+			where ` + updateGuard("campaigns")},
 		// keep in sync with domain.ValidWCode
 		{entity: "students", safe: true, sql: `
 			insert into students (id, wcode, first_name_en, last_name_en, nickname, school, phone_hash, parent_phone_hash, phone_enc, parent_phone_enc,
@@ -525,7 +562,7 @@ func applyStmts() []applyStmt {
 			       coalesce(nullif(s.created_at,'')::timestamptz, now()),
 			       coalesce(nullif(s.updated_at,'')::timestamptz, now())
 			from mig2.stg_students s
-			where s.upload_id = $1
+			where s.upload_id = $1` + scope("students") + `
 			  and s.wcode ~ '^W[0-9]{6}$'
 			  and not s.phone_bad
 			  and not exists (select 1 from students l where l.wcode = s.wcode and l.id <> s.id::uuid)
@@ -534,7 +571,7 @@ func applyStmts() []applyStmt {
 			       phone_hash = excluded.phone_hash, parent_phone_hash = excluded.parent_phone_hash, phone_enc = excluded.phone_enc, parent_phone_enc = excluded.parent_phone_enc, avatar_url = excluded.avatar_url,
 			       is_active = excluded.is_active, terminated_at = excluded.terminated_at,
 			       expires_at = excluded.expires_at, updated_at = excluded.updated_at
-			where ` + fmt.Sprintf(wm, "students")},
+			where ` + updateGuard("students")},
 		{entity: "courses", safe: true, sql: `
 			insert into courses (id, name, detail, image_url, teacher_id, starts_on, ends_on, is_active,
 			       limit_participation_points, created_at, created_by, updated_at, updated_by)
@@ -544,7 +581,7 @@ func applyStmts() []applyStmt {
 			       coalesce(nullif(s.created_at,'')::timestamptz, now()), nullif(s.created_by,'')::uuid,
 			       coalesce(nullif(s.updated_at,'')::timestamptz, now()), nullif(s.updated_by,'')::uuid
 			from mig2.stg_courses s
-			where s.upload_id = $1
+			where s.upload_id = $1` + scope("courses") + `
 			  and (s.teacher_id = '' or exists (select 1 from users l where l.id = s.teacher_id::uuid))
 			  and (s.created_by = '' or exists (select 1 from users l where l.id = s.created_by::uuid))
 			  and (s.updated_by = '' or exists (select 1 from users l where l.id = s.updated_by::uuid))
@@ -552,12 +589,12 @@ func applyStmts() []applyStmt {
 			       teacher_id = excluded.teacher_id, starts_on = excluded.starts_on, ends_on = excluded.ends_on,
 			       is_active = excluded.is_active, limit_participation_points = excluded.limit_participation_points,
 			       updated_at = excluded.updated_at, created_by = excluded.created_by, updated_by = excluded.updated_by
-			where ` + fmt.Sprintf(wm, "courses")},
+			where ` + updateGuard("courses")},
 		{entity: "course_campaigns", safe: true, sql: `
 			insert into course_campaigns (course_id, campaign_id, purpose)
 			select s.course_id::bigint, s.campaign_id::bigint, s.purpose
 			from mig2.stg_course_campaigns s
-			where s.upload_id = $1
+			where s.upload_id = $1` + parents("courses", "course_id", "campaigns", "campaign_id") + `
 			  and exists (select 1 from courses l where l.id = s.course_id::bigint)
 			  and exists (select 1 from campaigns l where l.id = s.campaign_id::bigint)
 			on conflict do nothing`},
@@ -566,7 +603,7 @@ func applyStmts() []applyStmt {
 			select s.course_id::bigint, s.student_id::uuid,
 			       coalesce(nullif(s.enrolled_at,'')::timestamptz, now()), nullif(s.enrolled_by,'')::uuid
 			from mig2.stg_enrollments s
-			where s.upload_id = $1
+			where s.upload_id = $1` + parents("courses", "course_id", "students", "student_id") + `
 			  and exists (select 1 from courses l where l.id = s.course_id::bigint)
 			  and exists (select 1 from students l where l.id = s.student_id::uuid)
 			  and (s.enrolled_by = '' or exists (select 1 from users l where l.id = s.enrolled_by::uuid))
@@ -591,21 +628,19 @@ func applyStmts() []applyStmt {
 			       nullif(s.closed_at,'')::timestamptz, nullif(s.closed_by,'')::uuid,
 			       coalesce(nullif(s.created_at,'')::timestamptz, now())
 			from mig2.stg_sessions s
-			where s.upload_id = $1
+			where s.upload_id = $1` + parents("courses", "course_id", "campaigns", "campaign_id") + `
 			  and exists (select 1 from courses l where l.id = s.course_id::bigint)
 			  and exists (select 1 from campaigns l where l.id = s.campaign_id::bigint)
 			  and (s.closed_by = '' or exists (select 1 from users l where l.id = s.closed_by::uuid))
 			  and not exists (select 1 from attendance_sessions l where l.course_id = s.course_id::bigint and l.seq = s.seq::smallint and l.id <> s.id::bigint)
-			on conflict (id) do update set course_id = excluded.course_id, campaign_id = excluded.campaign_id,
-			       seq = excluded.seq, name = excluded.name, starts_at = excluded.starts_at, ends_at = excluded.ends_at,
-			       status = excluded.status, closed_at = excluded.closed_at, closed_by = excluded.closed_by where attendance_sessions.status <> 'live'`},
+			` + sessionConflict},
 		{entity: "checkins", safe: true, sql: `
 			insert into checkins (session_id, student_id, checked_in_at, source, qr_rotation, actor_id, note)
 			select s.session_id::bigint, s.student_id::uuid,
 			       coalesce(nullif(s.checked_in_at,'')::timestamptz, now()), s.source,
 			       nullif(s.qr_rotation,'')::smallint, nullif(s.actor_id,'')::uuid, nullif(s.note,'')
 			from mig2.stg_checkins s
-			where s.upload_id = $1
+			where s.upload_id = $1` + parents("sessions", "session_id", "students", "student_id") + `
 			  and exists (select 1 from attendance_sessions l where l.id = s.session_id::bigint)
 			  and exists (select 1 from students l where l.id = s.student_id::uuid)
 			  and (s.actor_id = '' or exists (select 1 from users l where l.id = s.actor_id::uuid))
@@ -693,7 +728,7 @@ func probeConflicts(ctx context.Context, tx Querier, sql string, uploadID uuid.U
 // safeOnly restricts to the sync-apply entity set (doc 09 phase 6).
 func (s *Store) ApplyBundle(ctx context.Context, uploadID uuid.UUID, watermark *time.Time, safeOnly bool) ([]ApplyEntityResult, error) {
 	out := []ApplyEntityResult{}
-	stmts := applyStmts()
+	stmts := applyStmts(false)
 	for i := 0; i < len(stmts); {
 		st := stmts[i]
 		if safeOnly && !st.safe {
@@ -773,4 +808,53 @@ func (s *Store) ApplyBundle(ctx context.Context, uploadID uuid.UUID, watermark *
 		return out, fmt.Errorf("reset sequences after apply: %w", err)
 	}
 	return out, nil
+}
+
+// Phone ciphertext is randomized on each import. The keyed hashes are stable.
+const sourceFingerprint = "md5((to_jsonb(s)-array['upload_id','staged_at','phone_enc','parent_phone_enc'])::text)"
+
+// ApplySyncTx uses the existing validated projections, with stricter ownership
+// rules than an uploaded bundle. A local edit or deletion breaks ownership.
+func ApplySyncTx(ctx context.Context, q Querier, upload uuid.UUID) ([]ApplyEntityResult, error) {
+	var results []ApplyEntityResult
+	for _, st := range applyStmts(true) {
+		if !st.safe {
+			continue
+		}
+		sql := st.sql
+		table := st.entity
+		switch table {
+		case "sessions":
+			table = "attendance_sessions"
+		case "students", "courses", "campaigns":
+			// An existing installation can adopt matching records without replacing any differing values.
+			for _, d := range allDiffQueries {
+				if d.entity != table {
+					continue
+				}
+				_, err := q.Exec(ctx, `insert into sync_origin(entity,source_id,source_hash,local_hash)
+ select '`+table+`',s.id,`+sourceFingerprint+`,md5(to_jsonb(t)::text)
+ from mig2.stg_`+table+` s join `+table+` t on t.id::text=s.id where s.upload_id=$1
+ and not (`+d.quar+`) and not (`+d.changedQ+`) on conflict do nothing`, upload)
+				if err != nil {
+					return nil, err
+				}
+			}
+			sql = `with written as (` + sql + ` returning id,md5(to_jsonb(` + table + `)::text) as fingerprint)
+ insert into sync_origin(entity,source_id,source_hash,local_hash)
+ select '` + table + `',s.id,` + sourceFingerprint + `,w.fingerprint from written w join mig2.stg_` + table + ` s on s.id=w.id::text where s.upload_id=$1
+ on conflict(entity,source_id) do update set source_hash=excluded.source_hash,local_hash=excluded.local_hash`
+		}
+		tag, err := q.Exec(ctx, sql, upload)
+		if err != nil {
+			return nil, fmt.Errorf("sync %s: %w", st.entity, err)
+		}
+		results = append(results, ApplyEntityResult{Entity: st.entity, Applied: tag.RowsAffected()})
+		if tag.RowsAffected() > 0 && (table == "courses" || table == "campaigns" || table == "attendance_sessions") {
+			if _, err = q.Exec(ctx, `select setval(pg_get_serial_sequence('`+table+`','id'),max(id)) from `+table+` having max(id)>coalesce(pg_sequence_last_value(pg_get_serial_sequence('`+table+`','id')::regclass),0)`); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return results, nil
 }

@@ -207,7 +207,7 @@ func (s *Store) StageBundleRows(ctx context.Context, uploadID uuid.UUID, files m
 			return fmt.Errorf("stage bundle rows: transaction is not a pgx.Tx")
 		}
 		for _, sp := range BundleSpecs {
-			if _, err := tx.Exec(ctx, "delete from mig2."+sp.Table+" where staged_at < now() - interval '1 hour'"); err != nil {
+			if _, err := tx.Exec(ctx, "delete from mig2."+sp.Table+" where staged_at < now() - interval '1 hour' and not exists (select 1 from sync_jobs j where j.staged_id=upload_id and j.applied_at is null and j.started_at > now()-interval '24 hours')"); err != nil {
 				return err
 			}
 		}
@@ -379,6 +379,8 @@ var ErrSyncRunning = errors.New("a sync is already running")
 
 // SyncJob is one row of the page's job history.
 type SyncJob struct {
+	AppliedAt  *time.Time
+	ApplyReady bool
 	ID         int64
 	Kind       string
 	Status     string
@@ -541,10 +543,12 @@ func (s *Store) GetSyncJob(ctx context.Context, id int64) (SyncJob, error) {
 	var j SyncJob
 	err := s.pool.QueryRow(ctx, `
 		select j.id, j.kind, j.status, j.stage, j.actor_id, coalesce(u.full_name,''), j.started_at,
-		       j.finished_at, j.lake_dir, j.report, j.error
+		       j.finished_at, j.lake_dir, j.report, j.error,j.applied_at,
+ j.staged_id is not null and j.applied_at is null and j.started_at>now()-interval '24 hours'
+ and not exists(select 1 from sync_jobs x where x.id>j.id and (x.applied_at is not null or (x.kind=j.kind and x.status='completed')))
 		from sync_jobs j left join users u on u.id = j.actor_id
 		where j.id = $1`, id).Scan(&j.ID, &j.Kind, &j.Status, &j.Stage, &j.ActorID, &j.ActorName,
-		&j.StartedAt, &j.FinishedAt, &j.LakeDir, &j.Report, &j.Error)
+		&j.StartedAt, &j.FinishedAt, &j.LakeDir, &j.Report, &j.Error, &j.AppliedAt, &j.ApplyReady)
 	if err != nil {
 		return SyncJob{}, err
 	}
