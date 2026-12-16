@@ -34,3 +34,20 @@ mig10api*
 .idea/
 .vscode/
 *.tsbuildinfo
+
+# Local tooling, captures and audit artifacts (kept local, never commit)
+.gemini/
+.superpowers/
+captures/
+security-audit/
+docs/architecture/11-source-staff-parity-2026-12-11.md
+docs/architecture/12-source-ui-parity-2026-12-11.md
+docs/checkin-fix-plan.md
+docs/production-bug-audit.md
+docs/staff-audit-probes/
+docs/staff-fix-plan.md
+docs/staff-implementation-kit/
+docs/staff-production-audit.md
+docs/staff-ux-implementation-2026-12-14.md
+docs/staff-ux-workflow-audit-2026-12-14.md
+docs/superpowers/plans/2026-12-11-source-parity-parallel-plan.md
