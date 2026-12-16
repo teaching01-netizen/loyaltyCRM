@@ -103,12 +103,22 @@ over HTTPS, so exposing the binary directly on HTTP quietly disables both.
 All subdomains of the public origin must also be HTTPS (the HSTS header
 sets `includeSubDomains`).
 
-Uploads are antivirus-scanned before storage: install ClamAV (provides
-`clamdscan`) on the host and set `MEDIA_SCAN_CMD=clamdscan` (see
-`.env.example`). Outside dev the binary **refuses to boot** without it —
-the check is fail-closed by design, so provision the scanner before the
-first production start, not after. In dev the variable is optional and
-uploads skip scanning.
+Follow the [Railway release and recovery runbook](docs/runbooks/railway.md).
+Use one application replica and one private Railway PostgreSQL service in
+Singapore. Deploy a clean commit only. Docker builds Node 22 assets before
+Go embeds them. Leave `STATIC_DIR` and `ADDR` unset so the API serves the
+embedded app on Railway's `PORT`. Enable `TRUST_PROXY` only behind an edge
+that replaces `X-Real-IP`. Forwarded chains are ignored.
+
+Use `migrate up` in pre-deploy and gate on `/readyz`. Preserve the same
+vaulted `QR_SECRET` for migration, bootstrap, API, rollback and restore.
+Changing it breaks student logins and phone decryption. Run
+`seed -generate-password` privately once after readiness. Keep all legacy
+credentials unset. QR defaults are 60 seconds and five rotations.
+
+The image includes ClamAV. Follow the runbook's signature refresh schedule
+and test a real upload before opening classrooms. A scanner executable on
+PATH alone does not establish protection. Scanner errors must block storage.
 
 ## Staff sign-in
 
