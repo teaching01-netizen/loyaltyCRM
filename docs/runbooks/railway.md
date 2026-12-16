@@ -2,9 +2,25 @@
 
 Use one project, one production environment and two services. Keep one app replica and one private PostgreSQL primary in [Singapore](https://docs.railway.com/deployments/regions) (`asia-southeast1-eqsg3a`). No frontend service, public DB port, app volume, custom domain or legacy import. Staff and student browsers must use the same HTTPS origin. The classroom hub and login limits live in memory. Increase CPU or memory vertically until external fan-out and rate limiting are designed.
 
+## Live verification · 16 December 2026
+
+**Minimum tier verified. Synthetic use only.** [Project](https://railway.com/project/e8c52747-d018-46bc-831d-df5a8b7a8c11) → production → [staff login](https://warwickreward.up.railway.app/login). One checkin replica and private Postgres 18.7 in Singapore. Keep Hobby and the shared $40 hard cap. The prior workspace forecast of $35.09 excluded this app. Check usage before further testing. No school records until backups and recovery are verified. Railway refused manual snapshots, schedules and PITR on Hobby. The logical restore below leaves no retained backup.
+
+GitHub source is pinned to `acaf46b07bd4da7f719563c1ebe4cc159cb39c14` on `codex/railway`. Deployment `77e1b1a1-dc0d-4f87-ac2b-af86fa819366` succeeded after renaming the Railway domain and setting CHECKIN_PUBLIC_ORIGIN. Use this SHA for the build in §1. For future releases select the reviewed SHA in the service source and verify its effective settings before deployment. Skip resource creation, CLI upload and bootstrap for this existing installation.
+
+**Rebuild with updated signatures before 20 Dec 2026 06:26 UTC (13:26 Bangkok).** Verify the installed signature timestamp after rebuilding. Daily 28210 dates from 13 Dec 06:26 UTC. Startup and upload checks fail closed after seven days. No automatic refresh. CLI 5.89.3 reports railway.json support through 1 Jan 2027. Move to supported infrastructure configuration and repeat a clean provisioning test before relying on automation.
+
+| Check | Live evidence |
+|---|---|
+| Build and release | main lacked a Linux amd64 module checksum. fead54b fixed the build. The initial GitHub connection omitted pre-deploy and exposed an empty schema. Took it offline and explicitly configured migrate up, /readyz (600 s), Singapore, one replica, drain 20 s, overlap 0 and five retries. acaf46b also rejects dirty or pre-28 schemas at startup and fixes duplicate logout cookies. Targeted Go tests and readonly Linux amd64 build passed. |
+| Runtime | Railway deployment list showed /usr/local/bin/migrate up. Logs showed clean v28 at 09:53:13 UTC and listening at 09:53:32 UTC. This interval excludes build and scheduling. SSH on the same revision showed api PID 1 and clamd running as nobody, container memory 1,137,664,000 bytes. Database size 10 MB on a 5 GB volume. |
+| HTTPS and auth | SPA, hashed asset, unknown API route, readiness, one-time admin, forced password gate, CSRF denial, password change, new login, secure session and logout passed. A sampled prior log contained a masked token route and no matches for tested credentials, synthetic identity or PostgreSQL URL prefix. Browser enforcement and distinct network throttle checks remain open. |
+| Upload and recovery | Live PNG round trip succeeded. EICAR returned virus-specific 422. Only one asset persisted. PG18 pg_dump -Fc piped into pg_restore --exit-on-error in a temporary DB matched clean v28 and counts for users, encrypted phones, assets, ledger and rooms (1,1,1,0,1). Dropped the scratch DB. Snapshot recovery and live rollback remain untested. |
+| QR and continuity | Observed session, QR and heartbeat events, disconnect on redeploy and resync with Last-Event-ID. Student phone login survived redeploy. Decoded fresh SVG to the exact new HTTPS origin and verified 410 after restart. QA verification course 1 has a closed room and zero awards. Reuse it for §6 with the operator. Human phone scan, roster and single-award proof remain open. |
+
 ## 1. Freeze and prove the release
 
-The evidence table in section 8 records the tested candidate. Use the CLI upload path because there is no Git remote. Do not run `railway up` from the working directory. Railway uploads files before Docker filters the context. Export only the exact build inputs from a reviewed commit. No Git history, documentation, lakes, logs, captures or operator configuration travel with it.
+The evidence table in section 8 records the tested candidate. The CLI upload path is an alternative for an unconnected project. Do not run `railway up` from the working directory. Railway uploads files before Docker filters the context. Export only the exact build inputs from a reviewed commit. No Git history, documentation, lakes, logs, captures or operator configuration travel with it.
 
 ```sh
 set -euo pipefail
@@ -180,9 +196,9 @@ Alternatively use Deployments → previous successful release → Rollback. A re
 
 On dirty version stop releases and writes. Preserve a backup. Inspect the failing SQL and actual catalog in a restored scratch DB. `migrate force N` changes metadata only. Use it solely after confirming every object and data invariant corresponds to clean N. For example, a refused 28 down with the entire receipt table intact and schema verified at 28 permits `migrate force 28` followed by `migrate version` and `migrate up`. Rehearse `migrate down` (one step) only on a verified compatible empty scratch copy. Never erase receipts or change ledger rows to get past a guard. Down 24 creates empty plaintext columns, down 23 discards protected phones, and reversing 27 cannot restore lost MFA secrets. Prefer forward repair. Escalate ambiguous state for recovery from a verified backup.
 
-## 8. Release evidence · 16 December 2026
+## 8. Historical local release evidence · 16 December 2026
 
-**Local rehearsal passed. No live deployment tier reached.** The starting branch was main at `24c926c` with 283 status entries, no remote and only 18 migration pairs tracked. The application snapshot on `codex/railway` includes all 28 pairs. Local captures, audit workspaces, raw data, local secrets and unrelated drafts were excluded. No remote was created. For this release set `RELEASE_REV=7497b155d803af07f88ac54b2f3553a4ce4ab35e` before section 1. The later documentation and test scripts do not enter the image. No Railway deployment SHA or ID exists yet.
+**Local rehearsal before Railway sign-in. See the live results above for current status.** The starting branch was main at `24c926c` with 283 status entries, no remote and only 18 migration pairs tracked. The application snapshot on `codex/railway` includes all 28 pairs. Local captures, audit workspaces, raw data, local secrets and unrelated drafts were excluded. No remote was created. To reproduce that rehearsal set `RELEASE_REV=7497b155d803af07f88ac54b2f3553a4ce4ab35e` before section 1. The later documentation and test scripts do not enter the image. The cloud rows below describe that earlier rehearsal only.
 
 The no-cache build used the clean archive of `9bbf1025a5ac0cea38d299b02af966f76da2a0fb`. The candidate changes only the Railway health timeout to 600 seconds. Its filtered context, Dockerfile and ignore file matched byte for byte. The candidate rebuild reused 21 build steps and produced identical eight root filesystem layer digests. The two build attestations differ. Local Linux arm64, Docker Engine 29.5.2, two GiB Colima VM. The [smoke script](../../scripts/railway-smoke.mjs) runs only against disposable Docker resources. HTTP tests manually carry cookies, so browser enforcement over Railway HTTPS remains open.
 
