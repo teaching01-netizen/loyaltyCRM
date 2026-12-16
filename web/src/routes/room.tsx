@@ -5,7 +5,7 @@ import { meQuery } from '../shared/api/ops/session'
 import { useFilter, useListContext } from '../shared/use-filter'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as Dialog from '@radix-ui/react-dialog'
 import { post, problemDetail } from '../shared/api/client'
 import { awardRoomPoints, closeRoom, getRoom, manualRoomCheckIn, openRoom, removeRoomCheckIn, restartRoomQR, rotateRoomQR } from '../shared/api/ops/room'
@@ -45,6 +45,23 @@ export function RoomRoute() {
   const queryClient = useQueryClient()
   const [edit, setEdit] = useState<RoomEdit>()
   const [ending, setEnding] = useState(false)
+  const [presenting, setPresenting] = useState<number>()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const open = useMutation({
+    mutationFn: async () => {
+      await queryClient.cancelQueries({ queryKey: qk.room(sessionId) })
+      return openRoom(sessionId)
+    },
+    onSuccess: (data) => {
+      queryClient.setQueryData(qk.room(sessionId), data)
+      void queryClient.invalidateQueries({queryKey:qk.coursesPrefix()})
+      void queryClient.invalidateQueries({queryKey:qk.course(data.session.course_id)})
+    },
+  })
+  useEffect(() => {
+    if (room.data?.session.status !== 'live') setPresenting(undefined)
+  }, [sessionId, room.data?.session.status])
+
   const pause = useMutation({
     mutationFn: (paused: boolean) => paused ? restartRoomQR(sessionId) : post(`/sessions/${sessionId}/qr/pause`),
     onSuccess: (_, paused) => {
@@ -91,6 +108,51 @@ export function RoomRoute() {
       blocked={!editable || !current || current.checked_in} onOpenChange={() => setEdit(undefined)} />)
   const notIn = roster.filter((entry) => !entry.checked_in)
 
+  const live = session.status === 'live'
+  const showQR = (
+    <Button ref={trigger} size={live ? 'sm' : 'lg'} aria-haspopup="dialog"
+      pending={!live && open.isPending} pendingLabel={live ? undefined : "Opening…"}
+      onClick={() => {
+        setPresenting(sessionId)
+        if (!live && !open.isPending) open.mutate()
+      }}>
+      {live ? 'Show QR code' : session.status === 'closed' ? 'Open QR code to check in again' : 'Open QR code to check in'}
+    </Button>
+  )
+  const presentation = (
+    <Dialog.Root open={presenting === sessionId} onOpenChange={value => { if (!value) setPresenting(undefined) }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-overlay bg-ink/60" />
+        <Dialog.Content className="qr-presentation fixed inset-0 z-dialog m-auto flex h-fit max-h-[96dvh] w-[94vw] max-w-[56rem] flex-col items-center gap-2 overflow-y-auto rounded-xl bg-white p-4 text-center text-ink shadow-sheet focus:outline-none"
+          onCloseAutoFocus={event => {
+            event.preventDefault()
+            trigger.current?.focus({ preventScroll: true })
+          }}>
+          <Dialog.Close aria-label="Close QR code" className="absolute right-1 top-1 size-11 rounded-md text-xl hover:bg-subtle">×</Dialog.Close>
+          <Dialog.Title className="w-full truncate px-10 text-lg font-semibold">{session.name}</Dialog.Title>
+          <Dialog.Description className="text-sub text-secondary">Scan with your phone camera to check in</Dialog.Description>
+          {!live ? open.isError ? (
+            <div role="alert">
+              <p>{problemDetail(open.error, 'The class could not open. Try again.')}</p>
+              <Button onClick={() => open.mutate()}>Try again</Button>
+            </div>
+          ) : <p role="status">Opening class…</p> : qr.paused ? (
+            <p role="status">QR check-in is paused.</p>
+          ) : room.isError ? (
+            <div role="alert">
+              <p>Connection lost. Reconnecting…</p>
+              <Button pending={room.isFetching} pendingLabel="Retrying…" onClick={() => void room.refetch()}>Retry</Button>
+            </div>
+          ) : (
+            <QrPanel qr={qr} sessionId={sessionId} />
+          )}
+          <p className="num text-sub" aria-live="polite">{session.checked_in} / {session.enrolled} checked in</p>
+          <Dialog.Close asChild><Button variant="secondary">Close</Button></Dialog.Close>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  )
+
   // A class that is not open gets no code. The room says which state it is in
   // and offers the one action that changes it, because a projected code that
   // nobody can use is the worst thing this screen can show.
@@ -98,6 +160,7 @@ export function RoomRoute() {
   if (session.status !== 'live') {
     return (
       <section>
+        {presentation}
         {editor}
         {room.isError && queryGate(room, 'the room')}
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -117,7 +180,7 @@ export function RoomRoute() {
               : 'Open the class to show a QR code and take check-ins.'}
           </p>
           {session.status === 'closed' && <TextLink state={linkState} to={`/rooms/${sessionId}/absences`}>Absences</TextLink>}
-          <OpenRoomButton sessionId={sessionId} label={session.status === 'closed' ? 'Open QR code to check in again' : 'Open QR code to check in'} />
+          <div className="mt-6">{showQR}</div>
         </div>
 
         <Roster roster={roster} sessionId={sessionId} readOnly={session.status !== 'closed'} onEdit={setEdit} />
@@ -127,6 +190,7 @@ export function RoomRoute() {
 
   return (
     <section>
+      {presentation}
       {editor}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
@@ -155,18 +219,12 @@ export function RoomRoute() {
 
       {room.isError && queryGate(room, 'the room')}
       <div className="live-class mt-6 grid gap-6">
-        <div className="space-y-3">
-          <Button size="sm" variant="secondary" pending={pause.isPending} pendingLabel="Updating…"
+        <div className="flex flex-wrap items-center gap-3">
+          {!qr.paused && showQR}
+          <Button ref={qr.paused ? trigger : undefined} size="sm" variant="secondary" pending={pause.isPending} pendingLabel="Updating…"
             onClick={() => pause.mutate(Boolean(qr.paused))}>{qr.paused ? 'Resume QR' : 'Pause QR'}</Button>
           {pause.isError && <p role="alert">{problemDetail(pause.error,'Could not change QR check-in. Try again.')}</p>}
-          {qr.paused ? <p role="status">QR check-in is paused. Resume to issue a new code.</p> : <QrPanel
-            issuedAt={qr.issued_at}
-            svg={qr.svg}
-            rotation={qr.rotation}
-            expiresAt={qr.expires_at}
-            exhausted={qr.cycle_exhausted}
-            sessionId={sessionId}
-          />}
+          {qr.paused && <p role="status">QR check-in is paused. Resume to issue a new code.</p>}
         </div>
 
         <div>
@@ -574,57 +632,40 @@ function ManualSheet({
   )
 }
 
-function QrPanel({
-  issuedAt,
-  svg,
-  rotation,
-  expiresAt,
-  exhausted,
-  sessionId,
-}: {
-  issuedAt: string
-  svg: string
-  rotation: number
-  expiresAt: string
-  exhausted: boolean
-  sessionId: number
-}) {
+function QrPanel({ qr, sessionId }: { qr: Room['qr']; sessionId: number }) {
+  const { svg, rotation, expires_at: expiresAt, cycle_exhausted: exhausted } = qr
   const queryClient = useQueryClient()
-  const [remaining, setRemaining] = useState(() => secondsLeft(expiresAt))
-
+  const [, tick] = useState(0)
+  const remaining = secondsLeft(expiresAt)
   useEffect(() => {
-    setRemaining(secondsLeft(expiresAt))
+    let timer: number | undefined
+    function refresh() {
+      window.clearTimeout(timer)
+      tick(value => value + 1)
+      const ms = Date.parse(expiresAt) - Date.now()
+      if (ms > 0) timer = window.setTimeout(refresh, ms % 1000 || 1000)
+    }
+    refresh()
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
   }, [expiresAt])
 
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setRemaining(secondsLeft(expiresAt))
-    }, 1000)
-    return () => window.clearInterval(timer)
-  }, [expiresAt])
-
+  // A refresh can outlive the dialog. Wait for its room read before retrying.
+  const mutationKey = ['room-qr', sessionId]
+  const refreshing = useIsMutating({ mutationKey }) > 0
+  const resync = () => queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
   const rotate = useMutation({
+    mutationKey,
     mutationFn: () => rotateRoomQR(sessionId, expiresAt),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
-    },
-    // A refused rotation resyncs from the server (the panel then shows
-    // the finished state) instead of leaving a stale code on screen.
-    onError: () => {
-      void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
-    },
+    onSettled: resync,
   })
-
-  // Restart on its own mutation: the exhausted panel's one button must
-  // reset the cycle, show pending while it does, and never double-fire.
   const restart = useMutation({
+    mutationKey,
     mutationFn: () => restartRoomQR(sessionId),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
-    },
-    onError: () => {
-      void queryClient.invalidateQueries({ queryKey: qk.room(sessionId) })
-    },
+    onSettled: resync,
   })
 
   // When the TTL drains, ask for the next code. A dead code left on screen is
@@ -634,14 +675,14 @@ function QrPanel({
 
   const attempted = useRef('')
   useEffect(() => {
-    if (rotate.isPending || exhausted || remaining > 0 || rotation < 0) {
+    if (refreshing || exhausted || remaining > 0 || rotation < 0) {
       return
     }
     const key = [sessionId, rotation, expiresAt].join('/')
     if (attempted.current === key || secondsLeft(expiresAt) > 0) return
     attempted.current = key
     rotateRef.current()
-  }, [sessionId, expiresAt, exhausted, remaining, rotation, rotate.isPending])
+  }, [sessionId, expiresAt, exhausted, remaining, rotation, refreshing])
 
   if (exhausted && secondsLeft(expiresAt) <= 0) {
     return (
@@ -651,7 +692,7 @@ function QrPanel({
           The room is still open. Start a new cycle when the class is ready.
         </p>
         {restart.isError && <p role="alert">{problemDetail(restart.error, "Could not restart. Try again.")}</p>}
-        <Button className="mt-6" pending={restart.isPending} pendingLabel="Starting…" onClick={() => restart.mutate()}>
+        <Button className="mt-6" pending={refreshing} pendingLabel="Starting…" onClick={() => restart.mutate()}>
           Start a new code
         </Button>
       </div>
@@ -659,44 +700,26 @@ function QrPanel({
   }
 
   return (
-    <div className="flex flex-col items-center rounded-xl border border-line bg-surface p-4 xl:p-6">
-      <p className="text-sub text-secondary">Scan with your phone camera to check in</p>
-
-      {remaining > 0 && <div className="mt-4 flex w-full justify-center">
-        <div
-          className="qr-symbol w-full max-w-[min(100%,28rem)] [&>svg]:h-auto [&>svg]:w-full [&>svg]:rounded-none"
-          // The SVG is server-rendered: pure black on pure white, four module
-          // quiet zone, no rounding, no tint, no logo. Deterministic, so every
-          // projector shows the same code.
-          dangerouslySetInnerHTML={{ __html: svg }}
-        />
-      </div>}
-      {rotate.isError && <p role="alert">{problemDetail(rotate.error, "Could not refresh.")}</p>}
-
-      <div
-        aria-hidden="true"
-        className="mt-6 h-0.5 w-full max-w-[20rem] overflow-hidden rounded-full bg-line"
-      >
-        <div
-          className="h-full w-full origin-left bg-teal transition-transform duration-200 ease-linear"
-          style={{ transform: `scaleX(${Math.max(0, Math.min(1, remaining / Math.max(1, (Date.parse(expiresAt) - Date.parse(issuedAt)) / 1000)))})` }}
-        />
-      </div>
-
-      <p className="num mt-2 text-sub text-secondary">
-        {remaining > 0 ? `New code in ${formatSeconds(remaining)}` : rotate.isError ? 'Could not refresh. Try again below.' : 'Getting a new code'}
+    <>
+      {remaining > 0 && svg && (
+        <div role="img" aria-label="Class check-in QR code"
+          className="qr-symbol aspect-square shrink-0 [&>svg]:h-full [&>svg]:w-full"
+          dangerouslySetInnerHTML={{ __html: svg }} />
+      )}
+      <p className="num text-base font-medium" role="timer">
+        {remaining > 0 && svg ? `${exhausted ? 'Expires' : 'Refreshes'} in ${formatSeconds(remaining)}` :
+          rotate.isError ? 'Could not refresh. Try again below.' : 'Getting a new code'}
       </p>
-
       <button
         type="button"
         onClick={() => rotateRef.current()}
-        disabled={rotate.isPending || exhausted}
-        aria-busy={rotate.isPending}
+        disabled={refreshing || exhausted}
+        aria-busy={refreshing}
         className={`mt-2 -mx-2 px-2 ${textLinkClass} disabled:opacity-60`}
       >
-        {rotate.isPending ? 'Getting a new code…' : 'Show a new code now'}
+        {refreshing ? 'Getting a new code…' : 'Show a new code now'}
       </button>
-    </div>
+    </>
   )
 }
 
@@ -929,7 +952,7 @@ function secondsLeft(expiresAt: string): number {
   if (Number.isNaN(target)) {
     return 0
   }
-  return Math.max(0, Math.round((target - Date.now()) / 1000))
+  return Math.max(0, Math.ceil((target - Date.now()) / 1000))
 }
 
 function formatSeconds(seconds: number): string {
@@ -986,38 +1009,6 @@ function Roster({
       ))}
     </ul>
     <Pagination {...paging} total={matches.length} />
-    </div>
-  )
-}
-
-// OpenRoomButton is the one action on a class that is not open.
-function OpenRoomButton({ sessionId, label }: { sessionId: number; label: string }) {
-  const queryClient = useQueryClient()
-  const [error, setError] = useState<string | null>(null)
-
-  const open = useMutation({
-    mutationFn: () => openRoom(sessionId),
-    onSuccess: (data) => {
-      setError(null)
-      queryClient.setQueryData(qk.room(sessionId), data)
-      void queryClient.invalidateQueries({queryKey:qk.coursesPrefix()})
-      void queryClient.invalidateQueries({queryKey:qk.course(data.session.course_id)})
-    },
-    onError: (err) => {
-      setError(problemDetail(err, 'The class could not open. Try again.'))
-    },
-  })
-
-  return (
-    <div className="mt-6">
-      <Button size="lg" pending={open.isPending} pendingLabel="Opening" onClick={() => open.mutate()}>
-        {label}
-      </Button>
-      {error ? (
-        <p role="alert" className="mt-3 text-sub text-red">
-          {error}
-        </p>
-      ) : null}
     </div>
   )
 }

@@ -645,6 +645,7 @@ it('shows the last rotation until its own expiry',async()=>{
   room.qr.cycle_exhausted=true
   stubRoom(room)
   renderRoom()
+  fireEvent.click(await screen.findByText('Show QR code'))
   await screen.findByText('Scan with your phone camera to check in')
 })
 it('attempts automatic rotation only once per expired code after failure',async()=>{
@@ -652,6 +653,7 @@ it('attempts automatic rotation only once per expired code after failure',async(
   room.qr.expires_at=new Date(Date.now()-2000).toISOString()
   const { calls }=stubRoom(room)
   renderRoom()
+  fireEvent.click(await screen.findByText('Show QR code'))
   await screen.findByText('Could not refresh. Try again below.')
   await new Promise(resolve=>setTimeout(resolve,80))
   expect(calls.filter(c=>c.path.endsWith('/rotate'))).toHaveLength(1)
@@ -795,4 +797,25 @@ it('reuses the award operation after a failed response', async () => {
   expect(writes).toHaveLength(2)
   expect(writes[0]?.body).toMatchObject({ operation_id: expect.any(String) })
   expect(writes[1]?.body).toEqual(writes[0]?.body)
+})
+
+it('opens a closed class once and dismisses the QR without ending attendance', async () => {
+  const value = makeRoom()
+  value.session.status = 'closed'
+  const { calls } = stubFetch((path, method) => {
+    if (method === 'GET' && path === '/sessions/7') return { status: 200, body: value }
+    if (method === 'POST' && path === '/sessions/7/open') return { status: 200, body: makeRoom() }
+    return problem(404, 'unexpected request')
+  })
+  renderRoom()
+  fireEvent.click(await screen.findByText('Open QR code to check in again'))
+  expect(await screen.findByRole('img', {name: 'Class check-in QR code'})).toBeVisible()
+  fireEvent.click(screen.getByRole('button', {name: 'Close'}))
+  const show = await screen.findByRole('button', {name: 'Show QR code'})
+  await waitFor(() => expect(show).toHaveFocus())
+  fireEvent.click(show)
+  expect(await screen.findByRole('dialog')).toBeVisible()
+  fireEvent.keyDown(document, {key:'Escape'})
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(calls.filter(c => c.method === 'POST').map(c => c.path)).toEqual(['/sessions/7/open'])
 })

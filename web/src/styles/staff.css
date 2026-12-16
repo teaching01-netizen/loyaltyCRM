@@ -115,10 +115,6 @@ body:has(.staff-ui) :is(.staff-ui, [role="dialog"]) :is(input, textarea, select)
   .staff-ui .staff-list:has(.room-link) .course-row { padding-right: 7rem; }
   .staff-ui .staff-list:has(.room-link) div.course-row { padding-right: 6.25rem; }
   .staff-ui .room-link { position: absolute; right: 0; top: 50%; transform: translateY(-50%); }
-  .staff-ui .live-class { grid-template-columns: minmax(0, 1fr) minmax(23rem, 1.15fr); gap: 1rem; }
-  .staff-ui .live-class > :first-child { position: sticky; top: 5rem; align-self: start; }
-  .staff-ui .qr-symbol { max-width: min(28rem, 100%, 100dvh - 21rem); }
-
   body:has(.staff-ui) .staff-dialog {
     top: 0;
     height: fit-content;
@@ -129,9 +125,10 @@ body:has(.staff-ui) :is(.staff-ui, [role="dialog"]) :is(input, textarea, select)
   body:has(.staff-ui) .staff-dialog[data-state=closed] { animation: var(--animate-fade-out); }
   body:has(.staff-ui) .staff-dialog:has([aria-label="Spreadsheet preview"]) { max-width: min(90vw, 60rem); }
 }
-@media (min-width: 48rem) and (max-height: 38rem) {
-  .staff-ui .live-class > :first-child { position: static; }
-  .staff-ui .qr-symbol { max-width: 100%; }
+.qr-presentation .qr-symbol { width: min(100%, 40rem, max(8rem, 96dvh - 17rem)); }
+@media (max-height: 32rem) and (orientation: landscape) {
+  .qr-presentation:has(.qr-symbol) { display: grid; grid-template-columns: 1fr 1fr; justify-items: center; }
+  .qr-presentation .qr-symbol { grid-column: 1; grid-row: 1 / 7; width: min(100%, 96dvh - 2rem); }
 }
 @media (max-width: 47.99rem) {
   .staff-ui .room-link { margin-bottom: .85rem; }
