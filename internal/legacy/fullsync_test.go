@@ -357,6 +357,60 @@ func TestFullSyncRebuildIntegration(t *testing.T) {
 	if err = livePool.QueryRow(ctx, "select source_hash<>'previous' from sync_origin where entity='campaigns' and source_id='5'").Scan(&synced); err != nil || !synced {
 		t.Fatalf("untouched campaign was not synced: %v", err)
 	}
+	// Simulate an older completed rebuild with only the audit manifest.
+	if _, err = livePool.Exec(ctx, "update sync_jobs set manifest_hash=null,staged_id=null where id=$1", jobID); err != nil {
+		t.Fatal(err)
+	}
+	// Review is read-only, approval is bound to the target snapshot.
+	review, err := mig.FullMerge(ctx, jobID, fx.actorID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if review.Applied || review.Counts["points_ledger"] != 1 || review.Counts["users"] != 1 || review.Counts["rewards"] != 1 || review.Counts["redemptions"] != 1 {
+		t.Fatalf("review %+v", review)
+	}
+	if _, err = mig.FullMerge(ctx, jobID, fx.actorID, "wrong"); err == nil {
+		t.Fatal("accepted stale confirmation")
+	}
+	if err = livePool.QueryRow(ctx, "select count(*) from users where id=$1", fsStaffGUID).Scan(&count); err != nil || count != 0 {
+		t.Fatal("review wrote staff")
+	}
+	if _, err = targetPool.Exec(ctx, "update rewards set name='Changed' where id=7"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = mig.FullMerge(ctx, jobID, fx.actorID, review.Digest); err == nil {
+		t.Fatal("accepted changed snapshot")
+	}
+	if _, err = targetPool.Exec(ctx, "update rewards set name='Sticker' where id=7"); err != nil {
+		t.Fatal(err)
+	}
+	// Fail after staff and rewards were inserted. Neither may survive.
+	if _, err = livePool.Exec(ctx, "alter table redemptions add constraint test_refuse check (id<>11)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = mig.FullMerge(ctx, jobID, fx.actorID, review.Digest); err == nil {
+		t.Fatal("expected redemption error")
+	}
+	if err = livePool.QueryRow(ctx, "select count(*) from users where id=$1", fsStaffGUID).Scan(&count); err != nil || count != 0 {
+		t.Fatal("partial import survived rollback")
+	}
+	if _, err = livePool.Exec(ctx, "alter table redemptions drop constraint test_refuse"); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := mig.FullMerge(ctx, jobID, fx.actorID, review.Digest)
+	if err != nil || !applied.Applied {
+		t.Fatalf("full apply: %v %+v", err, applied)
+	}
+	if _, err = mig.FullMerge(ctx, jobID, fx.actorID, review.Digest); err != nil {
+		t.Fatal(err)
+	}
+	if err = livePool.QueryRow(ctx, `select count(*) from points_ledger p join point_balances b using(student_id)
+ where p.student_id=$1 and p.points=b.balance`, fsStuGUID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("ledger/balance %d %v", count, err)
+	}
+	if err = livePool.QueryRow(ctx, "select count(*) from users where id=$1 and not is_active and must_change_password and password_hash='!'", fsStaffGUID).Scan(&count); err != nil || count != 1 {
+		t.Fatal("unsafe staff import", err)
+	}
 	// Populated rebuild targets remain protected.
 	jobID2, err := mig.StartFullSync(ctx, fx.actorID)
 	if err != nil {

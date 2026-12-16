@@ -385,3 +385,28 @@ it('saves automatic sync only after an administrator chooses a mode and interval
   expect(await screen.findByText('Schedule saved.')).toBeVisible()
   expect(calls.find(call => call.method === 'POST')?.body).toEqual({ mode: 'safe', minutes: 30, revision: 4 })
 })
+
+it('requires a reviewed snapshot and explicit confirmation for a full import of an older rebuild', async () => {
+  const digest = 'a'.repeat(64)
+  const { calls } = stubFetch(path => {
+    if (path === '/migration/jobs') return { status: 200, body: { jobs: [{ kind: 'fullsync', id: 1, status: 'completed', at: '2026-01-01T00:00:00Z' }] } }
+    if (path === '/migration/sync/1') return { status: 200, body: {
+      job_id: 1, kind: 'fullsync', status: 'completed', stage: 'completed', started_at: '2026-01-01T00:00:00Z',
+      report: { entities, quarantine: [] },
+    } }
+    if (path.startsWith('/migration/full-sync/1/')) return { status: 200, body: {
+      job_id: 1, digest, applied: path.endsWith('/apply'), additions: { users: 4, redemptions: 15, points_ledger: 90 },
+    } }
+    return problem(404, 'not stubbed')
+  })
+  renderPage()
+  fireEvent.click(await screen.findByText('View rebuild 1'))
+  fireEvent.click(await screen.findByText('Review full import'))
+  const apply = await screen.findByRole('button', { name: 'Apply everything' })
+  expect(apply).toBeDisabled()
+  expect(calls.some(call => call.path.endsWith('/apply'))).toBe(false)
+  fireEvent.click(screen.getByLabelText(/I reviewed the snapshot date/))
+  fireEvent.click(apply)
+  expect(await screen.findByText('Full import applied')).toBeVisible()
+  expect(calls.find(call => call.path === '/migration/full-sync/1/apply')?.body).toEqual({ digest })
+})

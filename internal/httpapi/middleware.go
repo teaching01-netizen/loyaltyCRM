@@ -272,7 +272,7 @@ func deadlineForPattern(pattern string) (time.Duration, bool) {
 	switch {
 	case pattern == "/healthz" || pattern == "/readyz" || strings.HasSuffix(pattern, "/stream"):
 		return 0, false
-	case strings.Contains(pattern, "/imports/") || strings.HasSuffix(pattern, "/adjustments/import"):
+	case strings.Contains(pattern, "/migration/full-sync/") || strings.Contains(pattern, "/imports/") || strings.HasSuffix(pattern, "/adjustments/import"):
 		return importTimeout, true
 	default:
 		return requestTimeout, true

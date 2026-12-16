@@ -224,3 +224,35 @@ func (s *Server) handleMigrationCancelSync(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusOK, struct{}{})
 }
+
+func (s *Server) handleFullReview(w http.ResponseWriter, r *http.Request) {
+	s.fullMerge(w, r, "")
+}
+func (s *Server) handleFullApply(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Digest string `json:"digest"`
+	}
+	if err := decodeStrict(r, &in); err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	if len(in.Digest) != 64 {
+		writeProblem(w, r, errs.FieldValidation("digest", "Review the full import first."))
+		return
+	}
+	s.fullMerge(w, r, in.Digest)
+}
+func (s *Server) fullMerge(w http.ResponseWriter, r *http.Request, digest string) {
+	id, err := pathInt(r, "jobID")
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	user, _ := UserFrom(r.Context())
+	result, err := s.Migration.FullMerge(r.Context(), id, user.ID, digest)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}

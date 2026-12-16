@@ -112,6 +112,8 @@ var documentedRoutes = []string{
 	"POST /api/v1/migration/connection",
 	"POST /api/v1/migration/sync/{jobID}/cancel",
 	"POST /api/v1/migration/full-sync",
+	"POST /api/v1/migration/full-sync/{jobID}/review",
+	"POST /api/v1/migration/full-sync/{jobID}/apply",
 	"POST /api/v1/migration/sync",
 	"POST /api/v1/migration/sync/{jobID}/apply",
 	"POST /api/v1/migration/upload",

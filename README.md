@@ -146,6 +146,12 @@ Apply migration 0029 before starting the API. In **Migration & Sync**, test the 
 
 The merge can add students, courses, campaigns, course links, enrollments, sessions and check-ins. Existing students, courses and campaigns can receive updates after a matching baseline has been recorded and while their local values remain unchanged. Review discrepancies separately. The merge does not switch databases, delete records, transfer media files, change staff access, or import rewards, redemptions or points history.
 
+### Apply everything from a full rebuild
+
+Open the latest completed rebuild in job history and choose **Review full import**. The app checks the configured target against the original manifest, including the audit entry for older jobs. Review the snapshot date, quarantines, balance differences and proposed additions. Confirm **Apply everything** only if the rebuilt ledger is the intended source for missing points history.
+
+This separate, manual action imports missing business records, media, staff accounts, roles, rewards, redemptions and ledger entries in one transaction. New accounts are disabled. Review each role, reset the password, and activate the account in Staff. Existing accounts retain their access. Matching records are preserved. An identity conflict, inconsistent balance or partially overlapping ledger blocks the import. Resolve the discrepancy before trying again. Reopening a completed import retrieves its receipt.
+
 ## Migration tooling custody (SEC-011)
 
 The legacy load/full-sync tooling works with credential material. Custody rules:

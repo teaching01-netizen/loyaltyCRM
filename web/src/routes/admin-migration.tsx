@@ -12,6 +12,7 @@ import {
   startSync,
   uploadBundle,
 } from '../shared/api/ops/migration'
+import { FullMerge } from './full-merge'
 import { SyncSchedule } from './sync-schedule'
 import { post, problemDetail } from '../shared/api/client'
 import { qk } from '../shared/api/keys'
@@ -697,7 +698,7 @@ export function AdminMigrationRoute() {
                   ) : job.applied_at ? (
                     <p role="status">Applied {new Date(job.applied_at).toLocaleString()}</p>
                   ) : !job.apply_ready ? (
-                    <p className="mt-3 text-sub">No current preview for this job. Use Sync now to compare the latest records before applying.</p>
+                    <p className="mt-3 text-sub">The safe sync preview expired or is unavailable. Use Sync now for a fresh comparison.</p>
                   ) : confirmSync ? (
                     <div className="mt-4 flex flex-wrap items-center gap-2 animate-rise-in">
                       <p className="text-sub text-body">Apply eligible changes from job {job.job_id} to this site? Local edits, points, rewards, redemptions and staff accounts stay unchanged.</p>
@@ -716,6 +717,9 @@ export function AdminMigrationRoute() {
                     </div>
                   )
                 ) : null}
+                {job.kind === 'fullsync' && job.status === 'completed' && (
+                  <FullMerge key={job.job_id} id={job.job_id} disabled={changingJob || syncJob.isError || confirmSync} />
+                )}
               </div>
             ) : null}
           </div>
@@ -729,9 +733,8 @@ export function AdminMigrationRoute() {
       <div className="mt-8 border-t border-line pt-6">
         <h2 className="text-base font-medium text-ink">Full sync (rebuild from the old site)</h2>
         <p className="mt-1 text-sub text-secondary">
-          Builds a separate copy in an empty database. After it finishes, use Apply sync to merge eligible
-          records from the preview within 24 hours. This keeps the current database and excludes points,
-          rewards, redemptions and staff accounts.
+          Builds a separate copy in an empty database. Choose Review full import to include points,
+          rewards, redemptions, media and staff. Apply sync merges only eligible class and student data.
         </p>
         {confirmFullSync ? (
           <div className="mt-4 flex flex-wrap items-center gap-2 animate-rise-in">

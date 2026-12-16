@@ -163,3 +163,11 @@ type Schedule struct {
 	Success   *time.Time `json:"last_success"`
 	Running   *int64     `json:"running"`
 }
+
+// FullMerge is both the review and the durable receipt for a complete import.
+type FullMerge struct {
+	Job     int64            `json:"job_id"`
+	Digest  string           `json:"digest"`
+	Counts  map[string]int64 `json:"additions"`
+	Applied bool             `json:"applied"`
+}

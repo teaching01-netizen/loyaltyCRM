@@ -209,6 +209,8 @@ func (s *Server) staffRoutes() []route {
 		{http.MethodPost, "/migration/schedule", s.handleMigrationSaveSchedule, domain.PermAdministrator},
 		{http.MethodPost, "/migration/connection", s.handleMigrationTestConnection, domain.PermAdministrator},
 		{http.MethodPost, "/migration/sync/{jobID}/cancel", s.handleMigrationCancelSync, domain.PermAdministrator},
+		{http.MethodPost, "/migration/full-sync/{jobID}/review", s.handleFullReview, domain.PermAdministrator},
+		{http.MethodPost, "/migration/full-sync/{jobID}/apply", s.handleFullApply, domain.PermAdministrator},
 		{http.MethodPost, "/migration/full-sync", s.handleMigrationFullSyncStart, domain.PermAdministrator},
 		{http.MethodGet, "/migration/sync/{jobID}", s.handleMigrationSyncJob, domain.PermAdministrator},
 		{http.MethodPost, "/migration/sync/{jobID}/apply", s.handleMigrationSyncApply, domain.PermAdministrator},
