@@ -87,7 +87,7 @@ func Load() (*Config, error) {
 
 	c := &Config{
 		Env:                       env,
-		Addr:                      getEnv("ADDR", ":8080"),
+		Addr:                      os.Getenv("ADDR"),
 		DatabaseURL:               os.Getenv("DATABASE_URL"),
 		StaticDir:                 getEnv("STATIC_DIR", ""),
 		ShutdownGrace:             15 * time.Second,
@@ -117,6 +117,13 @@ func Load() (*Config, error) {
 	}
 
 	var err error
+	if c.Addr == "" {
+		port, err := rangedInt("PORT", 8080, 1, 65535)
+		if err != nil {
+			return nil, err
+		}
+		c.Addr = fmt.Sprintf(":%d", port)
+	}
 	if c.TrustProxy, err = getBool("TRUST_PROXY", false); err != nil {
 		return nil, err
 	}

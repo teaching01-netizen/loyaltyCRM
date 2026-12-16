@@ -238,14 +238,9 @@ func requireCSRF(next http.Handler) http.Handler {
 // clientIP prefers the forwarded header only when the proxy is trusted.
 func clientIP(r *http.Request, trustProxy bool) string {
 	if trustProxy {
-		if v := r.Header.Get("X-Forwarded-For"); v != "" {
-			if i := strings.IndexByte(v, ','); i > 0 {
-				v = v[:i]
-			}
-			return strings.TrimSpace(v)
-		}
-		if v := r.Header.Get("X-Real-Ip"); v != "" {
-			return strings.TrimSpace(v)
+		// Trust only the configured edge’s X-Real-IP. Other forwarding headers may be client supplied.
+		if ip := net.ParseIP(strings.TrimSpace(r.Header.Get("X-Real-IP"))); ip != nil {
+			return ip.String()
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)

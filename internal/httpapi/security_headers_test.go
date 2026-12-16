@@ -230,3 +230,24 @@ func TestLogoutClearsCookiesAndSiteData(t *testing.T) {
 		t.Errorf("student logout clear-site-data: got %q", got)
 	}
 }
+
+func TestClientIPUsesOnlyTrustedEdgeHeader(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "192.0.2.1:1234"
+	r.Header.Set("X-Forwarded-For", "192.0.2.2")
+	r.Header.Set("True-Client-IP", "192.0.2.3")
+	for _, tc := range []struct {
+		trust        bool
+		header, want string
+	}{
+		{false, "192.0.2.4", "192.0.2.1"},
+		{true, "", "192.0.2.1"},
+		{true, "unknown", "192.0.2.1"},
+		{true, "2001:db8::4", "2001:db8::4"},
+	} {
+		r.Header.Set("X-Real-IP", tc.header)
+		if got := clientIP(r, tc.trust); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
+}

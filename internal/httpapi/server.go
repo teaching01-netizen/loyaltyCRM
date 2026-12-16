@@ -281,9 +281,6 @@ func (s *Server) Router() http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(chimw.RequestID)
-	if s.Config.TrustProxy {
-		r.Use(chimw.RealIP)
-	}
 	r.Use(requestID)
 	r.Use(chimw.Recoverer)
 	r.Use(requestLogger(s.Log))

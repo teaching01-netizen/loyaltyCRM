@@ -17,6 +17,32 @@ func loadForTest(t *testing.T) {
 	t.Setenv("MEDIA_SCAN_CMD", "true")
 }
 
+func TestListenAddress(t *testing.T) {
+	loadForTest(t)
+	for _, tc := range []struct{ addr, port, want string }{
+		{"", "", ":8080"},
+		{"", "19437", ":19437"},
+		{"localhost:1234", "19437", "localhost:1234"},
+	} {
+		t.Setenv("ADDR", tc.addr)
+		t.Setenv("PORT", tc.port)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Addr != tc.want {
+			t.Errorf("got %q, want %q", cfg.Addr, tc.want)
+		}
+	}
+	t.Setenv("ADDR", "")
+	for _, port := range []string{"0", "-1", "65536", ":8080"} {
+		t.Setenv("PORT", port)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "PORT") {
+			t.Errorf("PORT=%q: %v", port, err)
+		}
+	}
+}
+
 func TestLoadPoolMaxConnsFromEnv(t *testing.T) {
 	loadForTest(t)
 	t.Setenv("DB_POOL_MAX_CONNS", "25")

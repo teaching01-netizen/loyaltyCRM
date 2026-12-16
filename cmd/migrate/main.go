@@ -168,9 +168,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("database url: %w", err)
 	}
-	// Two connections: golang-migrate holds the advisory lock on one for
-	// the whole run (serializing processes), and the phone backfill between
-	// 0023 and 0024 needs the second. A pool of one deadlocked the backfill.
+	// One session holds the release lock, the second runs the backfill and sweep.
 	cfg.MaxConns = 2
 
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
@@ -189,6 +187,15 @@ func run() error {
 		return fmt.Errorf("migration connection: %w", err)
 	}
 	defer conn.Close()
+
+	// The driver's lock covers individual Migrate/Up calls only. Serialize
+	// from version selection through backfill and sweep so a second runner
+	// cannot target 23 after the first has advanced past it. This dedicated
+	// session ends at pool.Close. Use the two-int namespace, separate from
+	// the driver's bigint lock.
+	if _, err := conn.ExecContext(context.Background(), "select pg_advisory_lock(1128811339, 1)"); err != nil {
+		return fmt.Errorf("release lock: %w", err)
+	}
 
 	driver, err := postgres.WithConnection(context.Background(), conn, &postgres.Config{})
 	if err != nil {
