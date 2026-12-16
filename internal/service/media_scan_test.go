@@ -63,3 +63,18 @@ func TestMediaUploadScannerGate(t *testing.T) {
 		t.Fatalf("unconfigured (dev) upload: %v", err)
 	}
 }
+
+func TestMediaScanBeforeParsingAndRejectTrailingPNGData(t *testing.T) {
+	repo := &fakeMediaRepo{}
+	scanned := false
+	s := NewMediaService(repo, func(_ context.Context, data []byte) (bool, error) {
+		scanned = true
+		return string(data) == "unsafe", nil
+	})
+	if _, err := s.Upload(context.Background(), []byte("unsafe"), "photo.png", domain.User{}); err == nil || !scanned {
+		t.Fatal("non-image payload did not reach scanner")
+	}
+	if _, err := s.Upload(context.Background(), append(testPNG, 1), "photo.png", domain.User{}); err == nil || repo.created != 0 {
+		t.Fatal("accepted appended data")
+	}
+}

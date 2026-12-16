@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"image"
@@ -77,10 +78,6 @@ func (s *MediaService) Upload(ctx context.Context, data []byte, filename string,
 	if len(data) > MaxMediaBytes {
 		return MediaView{}, errs.FieldValidation("file", "That image is larger than 5 MB. Resize it and try again.")
 	}
-	contentType, err := sniffImage(data)
-	if err != nil {
-		return MediaView{}, err
-	}
 	// SEC-006/V5.4.3: antivirus verdict before storage when configured.
 	// Infected uploads are refused with the field named; a scanner failure
 	// is fail-closed (nothing stores unchecked).
@@ -92,6 +89,10 @@ func (s *MediaService) Upload(ctx context.Context, data []byte, filename string,
 		if infected {
 			return MediaView{}, errs.FieldValidation("file", "That file failed the virus check.")
 		}
+	}
+	contentType, err := sniffImage(data)
+	if err != nil {
+		return MediaView{}, err
 	}
 	name := path.Base(strings.TrimSpace(filename))
 	if len(name) > 120 {
@@ -122,12 +123,18 @@ func MediaURL(id uuid.UUID) string {
 }
 
 func sniffImage(data []byte) (string, error) {
-	_, format, err := image.Decode(bytes.NewReader(data))
+	source := bytes.NewReader(data)
+	reader := bufio.NewReader(source)
+	_, format, err := image.Decode(reader)
 	if err != nil {
 		return "", errs.FieldValidation("file", "That file is not a PNG or JPEG image.")
 	}
 	switch format {
 	case "png":
+		// Decoding stops at IEND. A scanner may ignore an appended payload.
+		if reader.Buffered()+source.Len() != 0 {
+			return "", errs.FieldValidation("file", "Unexpected data after the PNG image.")
+		}
 		return "image/png", nil
 	case "jpeg":
 		return "image/jpeg", nil

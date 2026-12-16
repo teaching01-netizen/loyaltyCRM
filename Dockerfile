@@ -20,11 +20,14 @@ RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/ ./c
 FROM --platform=linux/amd64 clamav/clamav:stable AS signatures
 
 FROM alpine:3.25
-RUN apk add --no-cache ca-certificates tzdata clamav-scanner
+RUN apk add --no-cache ca-certificates tzdata clamav-daemon clamav-clamdscan && rm /var/log/apk.log
 COPY --from=signatures /var/lib/clamav/ /var/lib/clamav/
-COPY --from=build /out/ /usr/local/bin/
+COPY deploy/clamd.conf /etc/clamav/clamd.conf
+COPY deploy/start deploy/checkin-scan /usr/local/bin/
+RUN sha256sum /var/lib/clamav/main.cvd /var/lib/clamav/daily.cvd /var/lib/clamav/bytecode.cvd > /etc/clamav/signatures.sha256
 USER 65534:65534
-ENV APP_ENV=prod MEDIA_SCAN_CMD="clamscan --fail-if-cvd-older-than=7"
-RUN test -w /tmp && test -r /usr/share/zoneinfo/Asia/Bangkok && $MEDIA_SCAN_CMD /etc/hosts
+ENV APP_ENV=prod MEDIA_SCAN_CMD=checkin-scan
+RUN test -w /tmp && test -r /usr/share/zoneinfo/Asia/Bangkok && checkin-scan --check-db
+COPY --from=build /out/ /usr/local/bin/
 EXPOSE 8080
-CMD ["/usr/local/bin/api"]
+CMD ["/usr/local/bin/start"]

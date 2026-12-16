@@ -29,3 +29,6 @@
 **/.env*
 **/mig10api*
 **/*.log
+!deploy/start
+!deploy/checkin-scan
+!deploy/clamd.conf

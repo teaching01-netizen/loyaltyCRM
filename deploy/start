@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+# Refuse an incomplete or stale database before accepting traffic.
+checkin-scan --check-db
+clamd --foreground >/dev/null &
+scanner=$!
+trap 'kill "$scanner" 2>/dev/null || true; exit 143' TERM INT
+until clamdscan --ping 1 >/dev/null 2>&1; do
+    kill -0 "$scanner" || exit 1
+    sleep 1
+done
+checkin-scan /etc/hosts >/dev/null
+exec /usr/local/bin/api

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Reserve 1 for a positive verdict. The image's DB is immutable between releases.
+set -eu
+sha256sum -c /etc/clamav/signatures.sha256 >/dev/null || exit 2
+# Field nine of the signed CVD header is its build time in Unix seconds.
+built=$(head -c 512 /var/lib/clamav/daily.cvd | cut -d: -f9 | tr -d ' ')
+now=$(date +%s)
+[ "$built" -le "$now" ] && [ "$built" -gt "$((now - 604800))" ] || exit 2
+[ "$1" != --check-db ] || exit 0
+exec clamdscan --stream --no-summary "$1"
