@@ -226,11 +226,12 @@ func (s *Server) handleMigrationCancelSync(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleFullReview(w http.ResponseWriter, r *http.Request) {
-	s.fullMerge(w, r, "")
+	s.fullMerge(w, r, "", nil)
 }
 func (s *Server) handleFullApply(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Digest string `json:"digest"`
+		Digest  string   `json:"digest"`
+		Matches []string `json:"matched_courses"`
 	}
 	if err := decodeStrict(r, &in); err != nil {
 		writeProblem(w, r, err)
@@ -240,16 +241,16 @@ func (s *Server) handleFullApply(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, errs.FieldValidation("digest", "Review the full import first."))
 		return
 	}
-	s.fullMerge(w, r, in.Digest)
+	s.fullMerge(w, r, in.Digest, in.Matches)
 }
-func (s *Server) fullMerge(w http.ResponseWriter, r *http.Request, digest string) {
+func (s *Server) fullMerge(w http.ResponseWriter, r *http.Request, digest string, matches []string) {
 	id, err := pathInt(r, "jobID")
 	if err != nil {
 		writeProblem(w, r, err)
 		return
 	}
 	user, _ := UserFrom(r.Context())
-	result, err := s.Migration.FullMerge(r.Context(), id, user.ID, digest)
+	result, err := s.Migration.FullMerge(r.Context(), id, user.ID, digest, matches)
 	if err != nil {
 		writeProblem(w, r, err)
 		return

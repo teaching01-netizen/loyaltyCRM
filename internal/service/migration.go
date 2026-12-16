@@ -164,8 +164,17 @@ type Schedule struct {
 	Running   *int64     `json:"running"`
 }
 
+type CourseMatch struct {
+	ID           string `json:"id"`
+	Live         string `json:"live"`
+	Rebuilt      string `json:"rebuilt"`
+	LiveDates    string `json:"live_dates"`
+	RebuiltDates string `json:"rebuilt_dates"`
+}
+
 // FullMerge is both the review and the durable receipt for a complete import.
 type FullMerge struct {
+	Courses []CourseMatch    `json:"course_matches,omitempty"`
 	Job     int64            `json:"job_id"`
 	Digest  string           `json:"digest"`
 	Counts  map[string]int64 `json:"additions"`

@@ -62,7 +62,7 @@ func copySnapshot(ctx context.Context, src, dst pgx.Tx) error {
 	return nil
 }
 
-func (m *Legacy) FullMerge(ctx context.Context, id int64, actor uuid.UUID, confirmation string) (service.FullMerge, error) {
+func (m *Legacy) FullMerge(ctx context.Context, id int64, actor uuid.UUID, confirmation string, matches []string) (service.FullMerge, error) {
 	out := service.FullMerge{Job: id, Counts: map[string]int64{}}
 	key := fmt.Sprint(id)
 	var manifest string
@@ -147,6 +147,14 @@ func (m *Legacy) FullMerge(ctx context.Context, id int64, actor uuid.UUID, confi
 		if confirmation != out.Digest {
 			return errs.Conflict("The data changed. Review the rebuild again.")
 		}
+		if len(matches) != len(out.Courses) {
+			return errs.Conflict("Confirm every course match before importing.")
+		}
+		for i, c := range out.Courses {
+			if matches[i] != c.ID {
+				return errs.Conflict("The confirmed courses differ from the review. Review again.")
+			}
+		}
 		if err := writeFull(ctx, q, out); err != nil {
 			return err
 		}
@@ -165,7 +173,6 @@ var fullChecks = []struct{ sql, message string }{
 	{"select 1 from incoming_users s join users l on s.id=l.id or lower(s.email)=lower(l.email) where s.id<>l.id or lower(s.email)<>lower(l.email)", "A staff email and account ID disagree."},
 	{"select 1 from incoming_students s join students l on s.id=l.id or s.wcode=l.wcode where s.id<>l.id or s.wcode<>l.wcode", "A student code and ID disagree."},
 	{"select 1 from incoming_campaigns s join campaigns l on s.id=l.id or s.code=l.code where s.id<>l.id or s.code is distinct from l.code or s.name<>l.name", "Conflicting campaign IDs or codes."},
-	{"select 1 from incoming_courses s join courses l using(id) where s.name<>l.name", "Conflicting course IDs."},
 	{"select 1 from incoming_rewards s join rewards l using(id) where s.name<>l.name or s.points<>l.points", "Conflicting reward IDs or costs."},
 	{"select 1 from incoming_media_assets s join media_assets l using(id) where s.data<>l.data", "Conflicting media IDs."},
 	{"select 1 from incoming_attendance_sessions s join attendance_sessions l on s.id=l.id or (s.course_id=l.course_id and s.seq=l.seq) where (s.id,s.course_id,s.seq,s.campaign_id) is distinct from (l.id,l.course_id,l.seq,l.campaign_id)", "Conflicting class sessions."},
@@ -192,6 +199,21 @@ func tableFingerprint(ctx context.Context, q store.Querier, name string) (string
 func planFull(ctx context.Context, q store.Querier, out *service.FullMerge, manifest string) error {
 	h := sha256.New()
 	fmt.Fprintln(h, out.Job, manifest)
+	// Never infer a rename from a shared ID. Bind the exact course pairs
+	// displayed to the operator to this approval, including the live side.
+	rows, err := q.Query(ctx, `select s.id::text,l.name,s.name,
+ l.starts_on::text||' – '||l.ends_on::text,s.starts_on::text||' – '||s.ends_on::text
+ from incoming_courses s join courses l using(id) where s.name<>l.name order by s.id`)
+	if err != nil {
+		return err
+	}
+	out.Courses, err = pgx.CollectRows(rows, pgx.RowToStructByPos[service.CourseMatch])
+	if err != nil {
+		return err
+	}
+	if err = json.NewEncoder(h).Encode(out.Courses); err != nil {
+		return err
+	}
 	for _, check := range fullChecks {
 		var bad bool
 		if err := q.QueryRow(ctx, "select exists("+check.sql+")").Scan(&bad); err != nil {

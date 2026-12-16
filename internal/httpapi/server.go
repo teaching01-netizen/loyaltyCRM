@@ -59,7 +59,7 @@ type dbPinger interface {
 // (wired in the composition root). SyncConfigured is deliberately not
 // part of it: its datum rides in Jobs' bool result.
 type MigrationService interface {
-	FullMerge(context.Context, int64, uuid.UUID, string) (service.FullMerge, error)
+	FullMerge(context.Context, int64, uuid.UUID, string, []string) (service.FullMerge, error)
 	Schedule(context.Context) (service.Schedule, error)
 	SaveSchedule(context.Context, service.ScheduleInput, uuid.UUID) error
 	TestConnection(context.Context) error

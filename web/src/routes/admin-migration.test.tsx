@@ -395,7 +395,7 @@ it('requires a reviewed snapshot and explicit confirmation for a full import of 
       report: { entities, quarantine: [] },
     } }
     if (path.startsWith('/migration/full-sync/1/')) return { status: 200, body: {
-      job_id: 1, digest, applied: path.endsWith('/apply'), additions: { users: 4, redemptions: 15, points_ledger: 90 },
+      job_id: 1, digest, course_matches: [{ id: '9', live: 'Local Math', rebuilt: 'Math', live_dates: '2026', rebuilt_dates: '2026' }], applied: path.endsWith('/apply'), additions: { users: 4, redemptions: 15, points_ledger: 90 },
     } }
     return problem(404, 'not stubbed')
   })
@@ -405,8 +405,11 @@ it('requires a reviewed snapshot and explicit confirmation for a full import of 
   const apply = await screen.findByRole('button', { name: 'Apply everything' })
   expect(apply).toBeDisabled()
   expect(calls.some(call => call.path.endsWith('/apply'))).toBe(false)
+  expect(screen.getByText('Local Math')).toBeVisible()
+  expect(screen.getByLabelText(/I reviewed the snapshot date/)).toBeDisabled()
+  fireEvent.click(screen.getByLabelText(/ID 9 is the same course/))
   fireEvent.click(screen.getByLabelText(/I reviewed the snapshot date/))
   fireEvent.click(apply)
   expect(await screen.findByText('Full import applied')).toBeVisible()
-  expect(calls.find(call => call.path === '/migration/full-sync/1/apply')?.body).toEqual({ digest })
+  expect(calls.find(call => call.path === '/migration/full-sync/1/apply')?.body).toEqual({ digest, matched_courses: ['9'] })
 })

@@ -361,15 +361,27 @@ func TestFullSyncRebuildIntegration(t *testing.T) {
 	if _, err = livePool.Exec(ctx, "update sync_jobs set manifest_hash=null,staged_id=null where id=$1", jobID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = livePool.Exec(ctx, "insert into courses(id,name,starts_on,ends_on) values(9,'Local Math','2026-01-01','2026-12-31') on conflict(id) do update set name='Local Math'"); err != nil {
+		t.Fatal(err)
+	}
 	// Review is read-only, approval is bound to the target snapshot.
-	review, err := mig.FullMerge(ctx, jobID, fx.actorID, "")
+	review, err := mig.FullMerge(ctx, jobID, fx.actorID, "", nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(review.Courses) != 1 || review.Courses[0].Live != "Local Math" || review.Courses[0].Rebuilt != "Math" {
+		t.Fatal(review.Courses)
+	}
+	if _, err = mig.FullMerge(ctx, jobID, fx.actorID, review.Digest, nil); err == nil {
+		t.Fatal("accepted unconfirmed match")
+	}
+	if _, err = mig.FullMerge(ctx, jobID, fx.actorID, review.Digest, []string{"10"}); err == nil {
+		t.Fatal("accepted wrong match")
 	}
 	if review.Applied || review.Counts["points_ledger"] != 1 || review.Counts["users"] != 1 || review.Counts["rewards"] != 1 || review.Counts["redemptions"] != 1 {
 		t.Fatalf("review %+v", review)
 	}
-	if _, err = mig.FullMerge(ctx, jobID, fx.actorID, "wrong"); err == nil {
+	if _, err = mig.FullMerge(ctx, jobID, fx.actorID, "wrong", nil); err == nil {
 		t.Fatal("accepted stale confirmation")
 	}
 	if err = livePool.QueryRow(ctx, "select count(*) from users where id=$1", fsStaffGUID).Scan(&count); err != nil || count != 0 {
@@ -378,7 +390,7 @@ func TestFullSyncRebuildIntegration(t *testing.T) {
 	if _, err = targetPool.Exec(ctx, "update rewards set name='Changed' where id=7"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = mig.FullMerge(ctx, jobID, fx.actorID, review.Digest); err == nil {
+	if _, err = mig.FullMerge(ctx, jobID, fx.actorID, review.Digest, []string{"9"}); err == nil {
 		t.Fatal("accepted changed snapshot")
 	}
 	if _, err = targetPool.Exec(ctx, "update rewards set name='Sticker' where id=7"); err != nil {
@@ -388,7 +400,7 @@ func TestFullSyncRebuildIntegration(t *testing.T) {
 	if _, err = livePool.Exec(ctx, "alter table redemptions add constraint test_refuse check (id<>11)"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = mig.FullMerge(ctx, jobID, fx.actorID, review.Digest); err == nil {
+	if _, err = mig.FullMerge(ctx, jobID, fx.actorID, review.Digest, []string{"9"}); err == nil {
 		t.Fatal("expected redemption error")
 	}
 	if err = livePool.QueryRow(ctx, "select count(*) from users where id=$1", fsStaffGUID).Scan(&count); err != nil || count != 0 {
@@ -397,11 +409,11 @@ func TestFullSyncRebuildIntegration(t *testing.T) {
 	if _, err = livePool.Exec(ctx, "alter table redemptions drop constraint test_refuse"); err != nil {
 		t.Fatal(err)
 	}
-	applied, err := mig.FullMerge(ctx, jobID, fx.actorID, review.Digest)
+	applied, err := mig.FullMerge(ctx, jobID, fx.actorID, review.Digest, []string{"9"})
 	if err != nil || !applied.Applied {
 		t.Fatalf("full apply: %v %+v", err, applied)
 	}
-	if _, err = mig.FullMerge(ctx, jobID, fx.actorID, review.Digest); err != nil {
+	if _, err = mig.FullMerge(ctx, jobID, fx.actorID, review.Digest, []string{"9"}); err != nil {
 		t.Fatal(err)
 	}
 	if err = livePool.QueryRow(ctx, `select count(*) from points_ledger p join point_balances b using(student_id)
