@@ -118,6 +118,17 @@ func run() error {
 		return fmt.Errorf("database unreachable: %w", err)
 	}
 
+	// A successful ping can still mean an empty database. Fail before
+	// opening a listener if the release hook was skipped or interrupted.
+	var version int
+	var dirty bool
+	if err := pool.QueryRow(pingCtx, "select version, dirty from schema_migrations").Scan(&version, &dirty); err != nil {
+		return fmt.Errorf("check release schema: %w", err)
+	}
+	if err := checkSchema(version, dirty); err != nil {
+		return err
+	}
+
 	db := store.New(pool)
 
 	// Sync jobs whose lease expired become failed at boot (S19): a live
@@ -268,5 +279,13 @@ func run() error {
 		return fmt.Errorf("shutdown: %w", err)
 	}
 	log.Info("stopped")
+	return nil
+}
+
+// Schema 28 introduced the ledger receipts required by this binary.
+func checkSchema(version int, dirty bool) error {
+	if dirty || version < 28 {
+		return fmt.Errorf("database not ready: schema version %d, dirty %t", version, dirty)
+	}
 	return nil
 }

@@ -20,11 +20,11 @@ import (
 type ctxKey string
 
 const (
-	ctxKeyRequestID   ctxKey = "request_id"
-	ctxKeyUser        ctxKey = "user"
-	ctxKeyCSRF        ctxKey = "csrf"
-	ctxKeySessionID   ctxKey = "session_id"
-	ctxKeyCause       ctxKey = "cause"
+	ctxKeyRequestID ctxKey = "request_id"
+	ctxKeyUser      ctxKey = "user"
+	ctxKeyCSRF      ctxKey = "csrf"
+	ctxKeySessionID ctxKey = "session_id"
+	ctxKeyCause     ctxKey = "cause"
 )
 
 // causeBox carries the error behind a response to the request logger. Without it
@@ -161,19 +161,17 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 			return
 		}
 
-		// Refresh the double-submit cookie from the session token on every
-		// authenticated request, mirroring the student door. The student
-		// door shares this cookie name, so a browser that used it carries a
-		// student token here and every staff mutation 403s until the staff
-		// cookie is rewritten — this response rewrites it, so the next
-		// request (including after a plain page reload) sends the right one.
-		http.SetCookie(w, &http.Cookie{
-			Name:     cookieName(csrfCookie, s.Config.Env != "dev"),
-			Value:    csrf,
-			Path:     "/",
-			Secure:   s.Config.Env != "dev",
-			SameSite: http.SameSiteLaxMode,
-		})
+		// Logout expires both cookies. A simultaneous refresh can survive
+		// deletion in clients that process the headers out of order.
+		if r.URL.Path != "/api/v1/auth/logout" {
+			http.SetCookie(w, &http.Cookie{
+				Name:     cookieName(csrfCookie, s.Config.Env != "dev"),
+				Value:    csrf,
+				Path:     "/",
+				Secure:   s.Config.Env != "dev",
+				SameSite: http.SameSiteLaxMode,
+			})
+		}
 
 		ctx := context.WithValue(r.Context(), ctxKeyUser, user)
 		ctx = context.WithValue(ctx, ctxKeyCSRF, csrf)

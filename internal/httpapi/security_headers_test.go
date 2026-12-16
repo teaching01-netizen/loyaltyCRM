@@ -212,6 +212,9 @@ func TestLogoutClearsCookiesAndSiteData(t *testing.T) {
 	prodRec := httptest.NewRecorder()
 	authzRouterEnv("prod").ServeHTTP(prodRec, prodReq)
 	rec = prodRec
+	if len(rec.Result().Cookies()) != 2 {
+		t.Fatal("logout must only expire the session and CSRF cookies")
+	}
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("prod staff logout: %d (%s)", rec.Code, rec.Body.String())
 	}
