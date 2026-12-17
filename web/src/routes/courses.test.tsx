@@ -51,6 +51,10 @@ describe('Courses rows', () => {
     expect(row).toHaveAttribute('href', '/courses/1')
     expect(row).toHaveTextContent('View classes')
     expect(row).toHaveTextContent('Live')
+    expect(row).not.toHaveTextContent('In cycle')
+    expect(screen.queryByText('Cycle')).toBeNull()
+    expect(screen.queryByText('Join room')).toBeNull()
+    expect(screen.queryByText('Start class')).toBeNull()
   })
 
   it('still opens the class list for a course with no session yet', async () => {
@@ -95,16 +99,17 @@ it('filters live classes while retaining the course link and full list', async (
   await screen.findByText('Verbal')
   fireEvent.click(screen.getByRole('button', { name: 'Live now' }))
   await waitFor(() => expect(screen.queryByText('Verbal')).toBeNull())
-  expect(screen.getByRole('link', { name: 'Join room' })).toHaveAttribute('href', '/rooms/1')
+  expect(screen.queryByText('Join room')).toBeNull()
   expect(screen.getByRole('link', { name: /Math/ })).toHaveAttribute('href', '/courses/10')
   fireEvent.click(screen.getByRole('button', { name: 'All courses' }))
   expect(await screen.findByText('Verbal')).toBeInTheDocument()
 })
 
-it('links a scheduled class directly to its QR start screen',async()=>{
+it('opens the class list for a scheduled class with no Start class shortcut',async()=>{
  stubFetch(()=>({status:200,body:{courses:[{course_id:3,name:'Music',next_session_id:9,cycle_start:'2026-01-01',cycle_end:'2026-12-31',cycle_state:'in_cycle'}],total:1}}))
  renderCourses()
- expect(await screen.findByRole('link',{name:/Start Music/})).toHaveAttribute('href','/rooms/9')
+ expect(await screen.findByRole('link',{name:/Music/})).toHaveAttribute('href','/courses/3')
+ expect(screen.queryByText('Start class')).toBeNull()
 })
 
 it('restores shared attendance filters',async()=>{
@@ -114,13 +119,14 @@ it('restores shared attendance filters',async()=>{
  expect(screen.getByRole('button',{name:/Live/})).toHaveAttribute('aria-pressed','true')
 })
 
-it('keeps the class list but hides live shortcuts without attendance permission',async()=>{
+it('uses whole-row links without room shortcuts even with attendance permission',async()=>{
  const client=new QueryClient()
- client.setQueryData(meQuery.queryKey,{permissions:['home']})
+ client.setQueryData(meQuery.queryKey,{permissions:['class_attendance']})
  stubFetch(()=>({status:200,body:{courses:[{course_id:4,name:'English',cycle_start:'2026-10-01',cycle_end:'2027-01-01',live_session_id:7}],total:1}}))
  render(<QueryClientProvider client={client}><MemoryRouter><CoursesRoute/></MemoryRouter></QueryClientProvider>)
- expect(await screen.findByText('English')).toBeVisible()
+ expect(await screen.findByRole('link',{name:/English/})).toHaveAttribute('href','/courses/4')
  expect(screen.queryByText('Join room')).toBeNull()
+ expect(screen.queryByText('Start class')).toBeNull()
 })
 
 it('searches all pages and returns to page one for a Thai query', async () => {

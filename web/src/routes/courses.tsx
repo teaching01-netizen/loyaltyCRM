@@ -1,16 +1,14 @@
 import { Pagination, usePage, pageSize } from '../shared/ui/pagination'
-import { meQuery } from '../shared/api/ops/session'
 import { useFilter, useListContext } from '../shared/use-filter'
 import { Link } from 'react-router-dom'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { warmClasses, warmRoom } from '../app/attendance-intent'
+import { warmClasses } from '../app/attendance-intent'
 import { SearchField } from '../shared/ui/form'
 import { ChevronRight } from '../shared/ui/icons'
 import { textLinkClass } from '../shared/ui/link'
 
 import { listCourses } from '../shared/api/ops/courses'
 import { qk } from '../shared/api/keys'
-import type { CourseRow } from '../shared/api/types'
 import { formatDate, plural } from '../shared/format'
 import { queryGate } from '../shared/ui/async'
 
@@ -18,7 +16,6 @@ import { queryGate } from '../shared/ui/async'
 // would be a metric nobody acts on at 8:55am.
 export function CoursesRoute() {
   const { linkState } = useListContext()
-  const allowed = useQuery(meQuery).data?.permissions.includes('class_attendance') ?? false
   const [query, setQuery] = useFilter('query')
 
   const [live, setLive] = useFilter('live')
@@ -62,7 +59,7 @@ export function CoursesRoute() {
         {visible.length > 0 && (
           <div aria-hidden="true" className="hidden @[53rem]:block">
             <div className="course-row border-b border-line py-3 text-sub font-medium text-secondary">
-              <span>Course</span><span>Teacher</span><span className="text-right">Enrolled</span><span className="text-right">Cycle</span>
+              <span>Course</span><span>Teacher</span><span className="text-right">Enrolled</span>
             </div>
           </div>
         )}
@@ -108,12 +105,11 @@ export function CoursesRoute() {
                     {formatDate(course.cycle_start)} – {formatDate(course.cycle_end)}
                   </p>
                   <p className="mt-1 text-sub text-secondary @[53rem]:hidden">
-                    {course.teacher && `${course.teacher} · `}{course.enrolled} enrolled · {cycleLabel(course.cycle_state)}
+                    {course.teacher && `${course.teacher} · `}{course.enrolled} enrolled
                   </p>
                 </div>
                 <span className="hidden truncate text-base @[53rem]:block" title={course.teacher}>{course.teacher || '—'}</span>
                 <span className="hidden text-right tabular-nums @[53rem]:block">{course.enrolled}<span className="sr-only"> enrolled</span></span>
-                <span className="hidden text-right text-sub text-secondary @[53rem]:block">{cycleLabel(course.cycle_state)}</span>
                 <span className="sr-only">View classes</span>
                 <ChevronRight className="h-4 w-4 text-muted group-hover:text-tealdeep" />
               </>
@@ -128,13 +124,6 @@ export function CoursesRoute() {
                 >
                   {content}
                 </Link>
-                {!allowed ? null : course.live_session_id ? (
-                  <Link state={linkState} className="room-link" to={`/rooms/${course.live_session_id}`} title={course.name}
-                    onPointerEnter={warmRoom} onFocus={warmRoom}>Join room</Link>
-                ) : course.next_session_id ? (
-                  <Link state={linkState} className="room-link" to={`/rooms/${course.next_session_id}`} aria-label={`Start ${course.name}`}
-                    onPointerEnter={warmRoom} onFocus={warmRoom}>Start class</Link>
-                ) : null}
               </li>
             )
           })}
@@ -155,7 +144,6 @@ function SkeletonRows() {
             <div className="mt-2 h-3 w-1/3 rounded-sm bg-subtle" />
           </div>
           <div className="h-4 w-8 rounded-sm bg-subtle" />
-          <div className="h-7 w-24 rounded-md bg-subtle" />
         </li>
       ))}
     </ul>
@@ -171,16 +159,5 @@ function Live() {
       Live
     </span>
   )
-}
-
-function cycleLabel(state: CourseRow['cycle_state']): string {
-  switch (state) {
-    case 'in_cycle':
-      return 'In cycle'
-    case 'upcoming':
-      return 'Starts soon'
-    case 'ended':
-      return 'Ended'
-  }
 }
 

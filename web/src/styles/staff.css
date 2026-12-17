@@ -43,7 +43,7 @@ body:has(.staff-ui) :is(.staff-ui, [role="dialog"]) :is(input, textarea, select)
 .staff-ui input[type=search]:focus { border-color: var(--color-tealdeep); }
 .staff-ui .course-row { display: grid; align-items: center; gap: 1rem; grid-template-columns: minmax(0,1fr) auto; }
 @container (min-width: 53rem) {
-  .staff-ui .course-row { grid-template-columns: minmax(0,1fr) minmax(7rem, 17%) 5rem 6rem 1.25rem; }
+  .staff-ui .course-row { grid-template-columns: minmax(0,1fr) minmax(7rem, 17%) 5rem 1.25rem; }
 }
 @media (max-width: 48rem) {
   .staff-ui :is(input,textarea,select):not([type=checkbox],[type=radio]) { font-size: 1rem; }
@@ -70,7 +70,7 @@ body:has(.staff-ui) :is(.staff-ui, [role="dialog"]) :is(input, textarea, select)
 }
 .staff-ui .course-line { position: relative; }
 .staff-ui .course-row { padding-block: .875rem; }
-.staff-ui .room-link, .staff-ui .staff-filter, .staff-ui .staff-jumps a {
+.staff-ui .staff-filter, .staff-ui .staff-jumps a {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -84,12 +84,11 @@ body:has(.staff-ui) :is(.staff-ui, [role="dialog"]) :is(input, textarea, select)
   transition: background-color .14s, border-color .14s;
 }
 .staff-ui :is(.staff-filter,.staff-jumps a):hover { border-color: var(--color-muted); }
-.staff-ui .staff-jumps a[aria-current=page], .staff-ui .staff-filter[aria-pressed=true], .staff-ui .room-link {
+.staff-ui .staff-jumps a[aria-current=page], .staff-ui .staff-filter[aria-pressed=true] {
   background: var(--color-ink);
   border-color: var(--color-ink);
   color: white;
 }
-.staff-ui .room-link:hover { background: #39393e; }
 .staff-ui .staff-jumps { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
 .staff-ui .staff-search {
   flex: 1 1 10rem;
@@ -107,14 +106,11 @@ body:has(.staff-ui) :is(.staff-ui, [role="dialog"]) :is(input, textarea, select)
 .staff-ui .student-directory li a { font-weight: 600; }
 .staff-ui .campaigns-list > div { flex-wrap: wrap; gap: .65rem; }
 .staff-ui .campaigns-list > div > div.min-w-0 { min-width: min(11rem,100%); }
-.staff-ui :is(.staff-filter,.staff-search,.room-link,.staff-jumps a):focus-visible {
+.staff-ui :is(.staff-filter,.staff-search,.staff-jumps a):focus-visible {
   outline: 2px solid var(--staff-accent);
   outline-offset: 3px;
 }
 @media (min-width: 48rem) {
-  .staff-ui .staff-list:has(.room-link) .course-row { padding-right: 7rem; }
-  .staff-ui .staff-list:has(.room-link) div.course-row { padding-right: 6.25rem; }
-  .staff-ui .room-link { position: absolute; right: 0; top: 50%; transform: translateY(-50%); }
   body:has(.staff-ui) .staff-dialog {
     top: 0;
     height: fit-content;
@@ -131,7 +127,6 @@ body:has(.staff-ui) :is(.staff-ui, [role="dialog"]) :is(input, textarea, select)
   .qr-presentation .qr-symbol { grid-column: 1; grid-row: 1 / 7; width: min(100%, 96dvh - 2rem); }
 }
 @media (max-width: 47.99rem) {
-  .staff-ui .room-link { margin-bottom: .85rem; }
   .staff-ui .student-directory li { flex-wrap: wrap; gap: .5rem; }
   .staff-ui .student-directory li > div:first-child { flex-basis: 85%; }
   .staff-ui .student-directory li > span { display: block; margin-right: auto; text-align: left; }
@@ -159,7 +154,7 @@ body:has(.staff-ui) :is(.staff-ui, [role="dialog"]) :is(input, textarea, select)
 }
 /* Tablet widths also match desktop breakpoints. Size controls by input capability. */
 @media (min-width: 48rem) and (any-pointer: coarse) {
-  body:has(.staff-ui) :is(.staff-ui, .staff-dialog) :is(button, select, input:not([type=checkbox],[type=radio]), a.inline-flex, .room-link, .staff-jumps a, aside nav a) {
+  body:has(.staff-ui) :is(.staff-ui, .staff-dialog) :is(button, select, input:not([type=checkbox],[type=radio]), a.inline-flex, .staff-jumps a, aside nav a) {
     min-height: 44px;
     min-width: 44px;
   }
