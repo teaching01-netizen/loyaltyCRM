@@ -15,12 +15,10 @@ import { prefetchStudentBag, prefetchStudentCatalogue, prefetchStudentHome } fro
 export function StudentShell({
   children,
   tabs = false,
-  entry = false,
   footer,
 }: {
   children: ReactNode
   tabs?: boolean
-  entry?: boolean
   // Rendered after the page-transition wrapper, never inside it: the tab
   // bar must not re-animate (fade/slide/sticky re-stick) on navigation.
   footer?: ReactNode
@@ -45,7 +43,6 @@ export function StudentShell({
       ref={mainRef}
       className={[
         'student-ui student-shell mx-auto flex min-h-[100dvh] w-full flex-col',
-        entry ? 'student-entry' : '',
         tabs ? 'pb-0' : 'pb-10',
       ].join(' ')}
     >
@@ -493,25 +490,6 @@ export function PassLines() {
         <path key={i} d={`M-10 ${100+i*4} C130 ${260+i*2} 260 ${-74+i*8} 420 ${20+i*3}`} />
       ))}
     </svg>
-  )
-}
-
-export function LandingSpot() {
-  return (
-    <div aria-hidden="true" className="pass-art">
-      <div className="pass-back" />
-      <div className="pass-face">
-        <PassLines />
-        <WarwickLogo className="pass-emblem" />
-        <span className="pass-title">Student Pass</span>
-      </div>
-      <div className="pass-scanner">
-        <svg aria-hidden="true" viewBox="0 0 64 64" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M5 18v-6a7 7 0 0 1 7-7h6m28 0h6a7 7 0 0 1 7 7v6m0 28v6a7 7 0 0 1-7 7h-6m-28 0h-6a7 7 0 0 1-7-7v-6"/>
-          <path d="M18 18h10v10H18zM36 18h10v10H36zM18 36h10v10H18zM36 36h2v2h-2zM46 36v.1M36 46v.1M44 44h2v2h-2z"/>
-        </svg>
-      </div>
-    </div>
   )
 }
 

@@ -26,7 +26,7 @@ const AdminAuditRoute = lazy(() => recoverable(() => import('../routes/admin-aud
 const AdminRolesRoute = lazy(() => recoverable(() => import('../routes/admin-roles').then((m) => ({ default: m.AdminRolesRoute }))))
 const AccountRoute = lazy(() => recoverable(() => import('../routes/account').then((m) => ({ default: m.AccountRoute }))))
 const ChangePasswordRoute = lazy(() => recoverable(() => import('../routes/change-password').then((m) => ({ default: m.ChangePasswordRoute }))))
-const LandingRoute = lazy(() => recoverable(() => import('../routes/landing').then((m) => ({ default: m.LandingRoute }))))
+const RootRoute = lazy(() => recoverable(() => import('../routes/root').then((m) => ({ default: m.RootRoute }))))
 const StudentLoginRoute = lazy(() => recoverable(() => import('../routes/student-login').then((m) => ({ default: m.StudentLoginRoute }))))
 const StudentHomeRoute = lazy(() => recoverable(() => import('../routes/student-home').then((m) => ({ default: m.StudentHomeRoute }))))
 const StudentRewardsRoute = lazy(() => recoverable(() => import('../routes/student-rewards').then((m) => ({ default: m.StudentRewardsRoute }))))
@@ -115,9 +115,9 @@ export const router = createBrowserRouter([
   },
   {
     path: '/',
-    element: page(<LandingRoute />),
+    element: page(<RootRoute />),
     errorElement: <RouteLoadError />,
-    handle: { title: 'Class check-in' },
+    handle: { title: 'Student sign in' },
   },
   {
     element: <AppShell />,

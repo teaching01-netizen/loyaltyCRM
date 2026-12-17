@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { lazy, Suspense, useState } from 'react'
+import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ProblemError } from '../shared/api/client'
 import { signInStudent, useStudentEntry } from '../shared/api/ops/session'
@@ -8,7 +8,6 @@ import { studentDestination } from '../shared/student-intent'
 import { studentProblemCopy } from '../shared/student-copy'
 
 import {
-  BackIcon,
   BrandMark,
   ErrorBanner,
   Field,
@@ -19,11 +18,12 @@ import {
   StudentNumberField,
 } from '../shared/ui/student'
 
-// The student door. A number and a phone, which is the identity the school
-// already holds: no password to invent, reset or forget.
-//
-// It is the second door, not a replacement: scanning a code stays the visit a
-// student makes in a corridor, and this is the one they make at home.
+const QrScanner = lazy(() => import('../shared/ui/qr-scanner').then((m) => ({ default: m.QrScanner })))
+
+// The student door and the front door: a number and a phone, which is the
+// identity the school already holds -- no password to invent, reset or forget.
+// Scanning a code stays available underneath for a student without a
+// registered phone who is standing in a live class.
 export function StudentLoginRoute() {
   const navigate = useNavigate()
   const [params] = useSearchParams()
@@ -35,6 +35,7 @@ export function StudentLoginRoute() {
   const [digits, setDigits] = useState('')
   const [phone, setPhone] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [scanning, setScanning] = useState(false)
 
   const signIn = useMutation({
     networkMode: 'always',
@@ -64,7 +65,7 @@ export function StudentLoginRoute() {
 
   const ready = /^[0-9]{6}$/.test(digits) && /^[0-9]{10}$/.test(phone.replace(/[- ()]/g, ''))
   if (!expired && (session.isPending || session.isFetching)) return (
-    <StudentShell><p role="status">Checking student sign-in…</p><Link className="student-secondary" to="/">Back to start</Link></StudentShell>
+    <StudentShell><p role="status">Checking student sign-in…</p></StudentShell>
   )
   if (!expired && session.isSuccess) return <Navigate to={destination} replace />
   const to = destination.includes('/courses/') ? 'your course' : destination.includes('/bag') ? 'your bag'
@@ -73,13 +74,7 @@ export function StudentLoginRoute() {
   return (
     <StudentShell>
       <div className="student-login mx-auto w-full max-w-pocket">
-        <div className="flex items-center justify-between">
-          <BrandMark />
-          <Link to="/" className="flex min-h-touch items-center gap-1 rounded-md text-base text-secondary transition-colors hover:text-ink">
-            <BackIcon />
-            <span>Back</span>
-          </Link>
-        </div>
+        <BrandMark />
 
         <h1 className="mt-10 text-2xl font-semibold leading-snug tracking-tight text-ink">
           Student sign in
@@ -129,13 +124,30 @@ export function StudentLoginRoute() {
         </form>
 
         <div className="mt-8 border-t border-line pt-3 text-center">
-          <Link to="/" className="inline-flex min-h-touch items-center gap-2 text-base font-semibold text-tealdeep">
+          <button
+            type="button"
+            className="inline-flex min-h-touch items-center gap-2 text-base font-semibold text-tealdeep"
+            onClick={() => setScanning(true)}
+          >
             <QrIcon />
             Check in without a phone number
-          </Link>
+          </button>
           <p className="mt-2 text-base text-secondary">Need help signing in? Ask at the office.</p>
         </div>
       </div>
+
+      {scanning && (
+        <Suspense fallback={<p role="status">Opening scanner…</p>}>
+          <QrScanner
+            open
+            onClose={() => setScanning(false)}
+            onScanned={(token) => {
+              setScanning(false)
+              navigate('/checkin/' + encodeURIComponent(token))
+            }}
+          />
+        </Suspense>
+      )}
     </StudentShell>
   )
 }

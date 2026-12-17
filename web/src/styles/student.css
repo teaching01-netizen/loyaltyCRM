@@ -146,7 +146,7 @@ body:has(main.student-ui) { background: #090909; }
 .student-tabs [data-tab-active], .student-tabs [aria-pressed="true"] { font-weight: 650; }
 .student-tabs [data-tab-active] svg, .student-tab[aria-pressed="true"] svg { stroke-width: 1.85; }
 @media (min-width: 44rem) {
-  .student-shell:not(.student-entry) { padding-top: 2.5rem; }
+  .student-shell { padding-top: 2.5rem; }
   .student-top { margin-bottom: 1.5rem; }
   .student-login { margin-top: 3dvh; }
   .student-wallet { padding: 1.5rem 1.75rem; }
@@ -175,7 +175,6 @@ body:has(main.student-ui) { background: #090909; }
 }
 @media (hover:hover) {
   .student-secondary:hover { background: var(--color-subtle); }
-  .entry-footer a:hover { color: var(--color-tealdeep); }
   .student-course:hover, .reward-card:hover { box-shadow: 0 5px 20px #0006; }
 }
 @media (prefers-reduced-motion: no-preference) {
