@@ -3,12 +3,13 @@ import { newOperationId } from '../shared/operation-id'
 import { snackbar } from '../shared/snackbar'
 import { meQuery } from '../shared/api/ops/session'
 import { useFilter, useListContext } from '../shared/use-filter'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as Dialog from '@radix-ui/react-dialog'
 import { post, problemDetail } from '../shared/api/client'
 import { awardRoomPoints, closeRoom, getRoom, manualRoomCheckIn, openRoom, removeRoomCheckIn, restartRoomQR, rotateRoomQR } from '../shared/api/ops/room'
+import { getCourse } from '../shared/api/ops/courses'
 import { qk } from '../shared/api/keys'
 import type { Room, RosterEntry } from '../shared/api/types'
 import { queryGate } from '../shared/ui/async'
@@ -16,6 +17,7 @@ import { Button, buttonClass } from '../shared/ui/button'
 import { BackLink, TextLink, textLinkClass } from '../shared/ui/link'
 import { BottomDialog } from '../shared/ui/dialog'
 import { SearchField, ConfirmDialog } from '../shared/ui/form'
+import { ChevronRight } from '../shared/ui/icons'
 
 // The room screen. This is the product: one loud object (the code), one loud
 // number (the counter), and a roster where the exception carries the ink.
@@ -42,10 +44,24 @@ export function RoomRoute() {
     refetchInterval: streamOpen ? 30_000 : 10_000,
   })
 
+  // The room payload names the class, not its course. The breadcrumb needs
+  // the course name; the course page usually warmed this cache already.
+  const course = useQuery({
+    queryKey: qk.course(room.data?.session.course_id ?? 0),
+    queryFn: () => getCourse(room.data!.session.course_id),
+    enabled: Boolean(room.data),
+    staleTime: 30_000,
+  })
+
   const queryClient = useQueryClient()
   const [edit, setEdit] = useState<RoomEdit>()
   const [ending, setEnding] = useState(false)
   const [presenting, setPresenting] = useState<number>()
+  // Roster tools sit in the room toolbar above the list, so their state is
+  // owned here; the roster itself only filters the rows it is given.
+  const [search, setSearch] = useFilter('search')
+  const [missingFilter, setMissingFilter] = useFilter('missing')
+  const missing = missingFilter === '1'
   const trigger = useRef<HTMLButtonElement>(null)
   const open = useMutation({
     mutationFn: async () => {
@@ -110,13 +126,13 @@ export function RoomRoute() {
 
   const live = session.status === 'live'
   const showQR = (
-    <Button ref={trigger} size={live ? 'sm' : 'lg'} aria-haspopup="dialog"
+    <Button ref={trigger} size="sm" aria-haspopup="dialog"
       pending={!live && open.isPending} pendingLabel={live ? undefined : "Opening…"}
       onClick={() => {
         setPresenting(sessionId)
         if (!live && !open.isPending) open.mutate()
       }}>
-      {live ? 'Show QR code' : session.status === 'closed' ? 'Open QR code to check in again' : 'Open QR code to check in'}
+      QR Code for Check-In
     </Button>
   )
   const presentation = (
@@ -163,27 +179,35 @@ export function RoomRoute() {
         {presentation}
         {editor}
         {room.isError && queryGate(room, 'the room')}
-        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h1 className="text-lg">{session.name}</h1>
-          <p className="text-sub text-secondary">{session.campaign.name}</p>
-          <div className="flex-1" />
-          <TextLink state={{staffList:source}} to={`/courses/${session.course_id}`}>Class list</TextLink>
+
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <RoomBreadcrumb course={course.data} sessionName={session.name} source={source} />
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            {session.status === 'closed' && (
+              <Link state={linkState} to={`/rooms/${sessionId}/absences`}
+                className={buttonClass({ variant: 'secondary', size: 'xs' })}>
+                Absences
+              </Link>
+            )}
+          </div>
         </div>
 
-        <div className="mt-8 max-w-[32rem] rounded-xl border border-line bg-surface p-6">
-          <p className="text-md font-medium text-ink">
+        <RoomToolbar search={search} onSearch={setSearch} missing={missing}
+          onToggleMissing={() => setMissingFilter(missing ? '' : '1')}>
+          {showQR}
+        </RoomToolbar>
+
+        <p className="mt-3 max-w-content text-sub text-secondary">
+          <span className="font-medium text-ink">
             {session.status === 'closed' ? 'This class is closed' : 'This class has not started'}
-          </p>
-          <p className="mt-1 text-sub text-secondary">
-            {session.status === 'closed'
-              ? 'The roster is kept. Open the class again to show a QR code for check-in.'
-              : 'Open the class to show a QR code and take check-ins.'}
-          </p>
-          {session.status === 'closed' && <TextLink state={linkState} to={`/rooms/${sessionId}/absences`}>Absences</TextLink>}
-          <div className="mt-6">{showQR}</div>
-        </div>
+          </span>.{' '}
+          {session.status === 'closed'
+            ? 'The roster is kept. Open the class again to show a QR code for check-in.'
+            : 'Open the class to show a QR code and take check-ins.'}
+        </p>
 
-        <Roster roster={roster} sessionId={sessionId} readOnly={session.status !== 'closed'} onEdit={setEdit} />
+        <Roster roster={roster} sessionId={sessionId} readOnly={session.status !== 'closed'} onEdit={setEdit}
+          search={search} missing={missing} onReset={() => setSearch('', ['missing'])} />
       </section>
     )
   }
@@ -192,18 +216,9 @@ export function RoomRoute() {
     <section>
       {presentation}
       {editor}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-lg">{session.name}</h1>
-          <p className="break-words text-sub text-secondary">
-            {session.campaign.name} · {session.campaign.points} points per student
-            {session.campaign.limit_per_student
-              ? `, max ${session.campaign.limit_per_student === 1 ? 'once' : `${session.campaign.limit_per_student} times`}`
-              : ''}
-          </p>
-          <ConnectionState streamOpen={streamOpen} />
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <RoomBreadcrumb course={course.data} sessionName={session.name} source={source} />
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <Link
             state={linkState} to={`/rooms/${sessionId}/absences`}
             className={buttonClass({ variant: 'secondary', size: 'xs' })}
@@ -213,20 +228,32 @@ export function RoomRoute() {
           <Button variant="dangerQuiet" size="xs" onClick={() => setEnding(true)}>
             End class
           </Button>
-          <TextLink state={{staffList:source}} to={`/courses/${session.course_id}`}>Class list</TextLink>
         </div>
       </div>
 
+      <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sub text-secondary">
+        <span>
+          {session.campaign.name !== session.name ? `${session.campaign.name} · ` : ''}
+          {session.campaign.points} points per student
+          {session.campaign.limit_per_student
+            ? `, max ${session.campaign.limit_per_student === 1 ? 'once' : `${session.campaign.limit_per_student} times`}`
+            : ''}
+        </span>
+        <ConnectionState streamOpen={streamOpen} />
+      </p>
+
+      <RoomToolbar search={search} onSearch={setSearch} missing={missing}
+        onToggleMissing={() => setMissingFilter(missing ? '' : '1')}>
+        <Button size="sm" variant="secondary" pending={pause.isPending} pendingLabel="Updating…"
+          onClick={() => pause.mutate(Boolean(qr.paused))}>{qr.paused ? 'Resume QR' : 'Pause QR'}</Button>
+        {showQR}
+      </RoomToolbar>
+
+      {pause.isError && <p role="alert" className="mt-2 text-sub text-red">{problemDetail(pause.error,'Could not change QR check-in. Try again.')}</p>}
+      {qr.paused && <p role="status" className="mt-2 text-sub text-secondary">QR check-in is paused. Resume to issue a new code.</p>}
+
       {room.isError && queryGate(room, 'the room')}
       <div className="live-class mt-6 grid gap-6">
-        <div className="flex flex-wrap items-center gap-3">
-          {!qr.paused && showQR}
-          <Button ref={qr.paused ? trigger : undefined} size="sm" variant="secondary" pending={pause.isPending} pendingLabel="Updating…"
-            onClick={() => pause.mutate(Boolean(qr.paused))}>{qr.paused ? 'Resume QR' : 'Pause QR'}</Button>
-          {pause.isError && <p role="alert">{problemDetail(pause.error,'Could not change QR check-in. Try again.')}</p>}
-          {qr.paused && <p role="status">QR check-in is paused. Resume to issue a new code.</p>}
-        </div>
-
         <div>
           <p className="num text-display leading-none tracking-tight text-ink">
             {session.checked_in} / {session.enrolled}
@@ -241,7 +268,8 @@ export function RoomRoute() {
             <p className="mt-1 text-sub text-secondary">Everyone is in</p>
           )}
 
-          <Roster roster={roster} sessionId={sessionId} onEdit={setEdit} />
+          <Roster roster={roster} sessionId={sessionId} onEdit={setEdit}
+            search={search} missing={missing} onReset={() => setSearch('', ['missing'])} />
         </div>
       </div>
 
@@ -260,6 +288,67 @@ export function RoomRoute() {
         onClose={() => setEnding(false)}
       />
     </section>
+  )
+}
+
+// The room's breadcrumb: the course it belongs to, then the class itself.
+// The course links back to its class list; the class is the current page.
+function RoomBreadcrumb({
+  course,
+  sessionName,
+  source,
+}: {
+  course?: { course_id: number; name: string }
+  sessionName: string
+  source?: string
+}) {
+  return (
+    <nav aria-label="Breadcrumb" className="min-w-0">
+      <ol className="flex items-center gap-x-2">
+        {course ? (
+          <>
+            <li className="min-w-0">
+              <Link state={{staffList: source}} to={`/courses/${course.course_id}`}
+                className="block truncate text-lg font-medium text-ink underline-offset-4 hover:underline">
+                {course.name}
+              </Link>
+            </li>
+            <li aria-hidden="true" className="shrink-0 text-muted"><ChevronRight /></li>
+          </>
+        ) : null}
+        <li className="min-w-0">
+          <h1 aria-current="page" className="truncate text-lg! font-normal! tracking-normal! text-secondary">{sessionName}</h1>
+        </li>
+      </ol>
+    </nav>
+  )
+}
+
+// Search and the QR action share one row, search left, action right: the
+// roster below is what the teacher reads, not the chrome above it.
+function RoomToolbar({
+  search,
+  onSearch,
+  missing,
+  onToggleMissing,
+  children,
+}: {
+  search: string
+  onSearch: (value: string) => void
+  missing: boolean
+  onToggleMissing: () => void
+  children: ReactNode
+}) {
+  return (
+    <div className="mt-4 flex flex-wrap items-center gap-2">
+      <div className="w-full min-w-0 md:max-w-search">
+        <SearchField label="Search roster" placeholder="Name or W-code" value={search} onQueryChange={onSearch} />
+      </div>
+      <button type="button" className="staff-filter" aria-pressed={missing}
+        onClick={onToggleMissing}>Missing only</button>
+      <div className="flex-1" />
+      <div className="ml-auto flex flex-wrap items-center gap-2">{children}</div>
+    </div>
   )
 }
 
@@ -968,33 +1057,31 @@ function Roster({
   sessionId,
   readOnly = false,
   onEdit,
+  search,
+  missing,
+  onReset,
 }: {
   roster: RosterEntry[]
   sessionId: number
   readOnly?: boolean
   onEdit: (edit: RoomEdit) => void
+  search: string
+  missing: boolean
+  onReset: () => void
 }) {
   const { linkState } = useListContext()
   const canViewLedger = useQuery(meQuery).data?.permissions.includes('point')
   const notIn = roster.filter((entry) => !entry.checked_in)
   const paging = usePage()
-  const [search, setSearch] = useFilter('search')
-  const [filter, setFilter] = useFilter('missing')
-  const missing = filter === '1'
   const term = search.trim().toLowerCase()
   const matches = (missing ? notIn : roster).filter(entry =>
     `${entry.full_name} ${entry.wcode}`.toLowerCase().includes(term))
 
   return (
     <div className="roster-tools mt-5">
-      <div className="flex flex-wrap items-center gap-2">
-        <SearchField label="Search roster" placeholder="Name or W-code" value={search} onQueryChange={setSearch} />
-        <button type="button" className="staff-filter" aria-pressed={missing}
-          onClick={() => setFilter(missing ? '' : '1')}>Missing only</button>
-      </div>
       {(missing || search) && <div className="mt-3 flex items-center justify-between text-sub">
         <span role="status">{matches.length ? `Showing ${matches.length} of ${roster.length}` : 'No matching students'}</span>
-        <button type="button" className="p-2 underline" onClick={() => { setSearch('', ['missing']) }}>Reset roster</button>
+        <button type="button" className="p-2 underline" onClick={onReset}>Reset roster</button>
       </div>}
     <ul className="mt-3 border-t border-line">
       {pageRows(matches, paging.page).map((entry) => (

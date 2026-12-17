@@ -83,6 +83,9 @@ body:has(.staff-ui) :is(.staff-ui, [role="dialog"]) :is(input, textarea, select)
   padding: .45rem .8rem;
   transition: background-color .14s, border-color .14s;
 }
+@media (max-width: 47.999rem) {
+  .staff-ui :is(.staff-filter,.staff-jumps a) { min-height: 44px; }
+}
 .staff-ui :is(.staff-filter,.staff-jumps a):hover { border-color: var(--color-muted); }
 .staff-ui .staff-jumps a[aria-current=page], .staff-ui .staff-filter[aria-pressed=true] {
   background: var(--color-ink);

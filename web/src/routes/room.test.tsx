@@ -148,6 +148,9 @@ function stubRoom(body = makeRoom()) {
     if (method === 'GET' && path === '/sessions/7') {
       return { status: 200, body }
     }
+    if (method === 'GET' && path === '/courses/3') {
+      return { status: 200, body: { course_id: 3, name: 'IELTS Advanced R&L' } }
+    }
     if (method === 'DELETE' && path === '/sessions/7/checkins/stu-1') {
       return { status: 200, body: {} }
     }
@@ -162,6 +165,9 @@ function stubServerRoom(getRoomBody: () => ReturnType<typeof makeRoom>) {
   return stubFetch((path, method) => {
     if (method === 'GET' && path === '/sessions/7') {
       return { status: 200, body: structuredClone(getRoomBody()) }
+    }
+    if (method === 'GET' && path === '/courses/3') {
+      return { status: 200, body: { course_id: 3, name: 'IELTS Advanced R&L' } }
     }
     return problem(404, 'not stubbed')
   })
@@ -220,6 +226,18 @@ describe('Room closed roster awards', () => {
     expect(screen.queryByRole('button', { name: 'Award points to Ben Boon' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /present manually/ })).toBeInTheDocument()
     expect(screen.getByRole('link',{name:'Absences'})).toHaveAttribute('href','/rooms/7/absences')
+  })
+})
+
+describe('Room breadcrumb', () => {
+  it('links the course and marks the class as the current page', async () => {
+    stubRoom()
+    renderRoom()
+
+    const nav = await screen.findByRole('navigation', { name: 'Breadcrumb' })
+    const course = await within(nav).findByRole('link', { name: 'IELTS Advanced R&L' })
+    expect(course).toHaveAttribute('href', '/courses/3')
+    expect(within(nav).getByRole('heading', { name: 'Class 1' })).toHaveAttribute('aria-current', 'page')
   })
 })
 
@@ -645,7 +663,7 @@ it('shows the last rotation until its own expiry',async()=>{
   room.qr.cycle_exhausted=true
   stubRoom(room)
   renderRoom()
-  fireEvent.click(await screen.findByText('Show QR code'))
+  fireEvent.click(await screen.findByRole('button', { name: /QR Code for Check-In/ }))
   await screen.findByText('Scan with your phone camera to check in')
 })
 it('attempts automatic rotation only once per expired code after failure',async()=>{
@@ -653,7 +671,7 @@ it('attempts automatic rotation only once per expired code after failure',async(
   room.qr.expires_at=new Date(Date.now()-2000).toISOString()
   const { calls }=stubRoom(room)
   renderRoom()
-  fireEvent.click(await screen.findByText('Show QR code'))
+  fireEvent.click(await screen.findByRole('button', { name: /QR Code for Check-In/ }))
   await screen.findByText('Could not refresh. Try again below.')
   await new Promise(resolve=>setTimeout(resolve,80))
   expect(calls.filter(c=>c.path.endsWith('/rotate'))).toHaveLength(1)
@@ -808,10 +826,10 @@ it('opens a closed class once and dismisses the QR without ending attendance', a
     return problem(404, 'unexpected request')
   })
   renderRoom()
-  fireEvent.click(await screen.findByText('Open QR code to check in again'))
+  fireEvent.click(await screen.findByRole('button', { name: /QR Code for Check-In/ }))
   expect(await screen.findByRole('img', {name: 'Class check-in QR code'})).toBeVisible()
   fireEvent.click(screen.getByRole('button', {name: 'Close'}))
-  const show = await screen.findByRole('button', {name: 'Show QR code'})
+  const show = await screen.findByRole('button', {name: /QR Code for Check-In/})
   await waitFor(() => expect(show).toHaveFocus())
   fireEvent.click(show)
   expect(await screen.findByRole('dialog')).toBeVisible()
